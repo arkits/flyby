@@ -13,6 +13,7 @@ import type {
   ManeuverKey,
   CaptureScenario,
   MapVariant,
+  SimulatorSpawnMode,
 } from "./types";
 import { ARS_SOLIDSMOKE, ARS_RIBBONSMOKE, ARS_TRAILSMOKE, ARS_WIRESMOKE } from "./types";
 import { loadSrf } from "./srf-parser";
@@ -20,7 +21,7 @@ import { loadField } from "./fld-parser";
 import { enhanceFieldForMap, resolveFieldFileForMap } from "./airport-enhancement";
 import { resolveMapEnvironment } from "./environment";
 import { Renderer } from "./renderer";
-import { GameRuntime } from "./game-runtime";
+import { createSimulationRuntime } from "./sim/runtime";
 import { initSmokeClass, initSmokeInstance } from "./smoke";
 import { registerInputHandler } from "./input";
 import { flyByMain } from "./flight";
@@ -49,6 +50,30 @@ const SCREENSAVER_AIRCRAFT = [
   "thunder.srf",
   "viggen.srf",
 ];
+
+const LAUNCH_CONFIG_KEY = "flyby.launch-config.v1";
+
+interface StoredLaunchConfig {
+  appMode: AppMode;
+  mode: FlybyMode;
+  mapVariant: MapVariant;
+  spawnMode: SimulatorSpawnMode;
+  forcedAircraftIndex: number | null;
+}
+
+interface AppShellRefs {
+  shell: HTMLDivElement;
+  rendererViewport: HTMLDivElement;
+  canvas: HTMLCanvasElement;
+  debugOverlay: HTMLDivElement;
+  helpOverlay: HTMLDivElement;
+  menuButton: HTMLButtonElement;
+}
+
+interface LauncherOverlayController {
+  open(): void;
+  close(): void;
+}
 
 function parseMode(value: string | null): FlybyMode {
   return value === "flyby2_s" ? "flyby2_s" : "flyby2";
@@ -137,23 +162,171 @@ function parseCaptureScenario(value: string | null): CaptureScenario | null {
   }
 }
 
+function parseSpawnMode(
+  value: string | null,
+  scenario: CaptureScenario | null
+): SimulatorSpawnMode {
+  switch (value) {
+    case "runway":
+    case "ground":
+    case "takeoff":
+      return "runway";
+    case "approach":
+    case "landing":
+    case "final":
+      return "approach";
+    case "airborne":
+    case "free":
+      return "airborne";
+    default:
+      return scenario === "runway" ? "runway" : "airborne";
+  }
+}
+
 function parseNumber(value: string | null): number | null {
   if (value === null || value === "") return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function getRuntimeOptions(): RuntimeOptions {
-  const params = new URLSearchParams(window.location.search);
+function defaultRuntimeOptions(): RuntimeOptions {
   return {
+    appMode: "scriptedFlyby",
+    mode: "flyby2",
+    mapVariant: "airport-improved",
+    seed: null,
+    scenario: null,
+    spawnMode: "airborne",
+    forcedAircraftIndex: null,
+    forcedManeuver: null,
+    smokeOverride: null,
+  };
+}
+
+function readStoredLaunchConfig(): RuntimeOptions | null {
+  try {
+    const raw = window.sessionStorage.getItem(LAUNCH_CONFIG_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredLaunchConfig>;
+    const appMode =
+      parsed.appMode === "freeFlight" || parsed.appMode === "drive"
+        ? parsed.appMode
+        : parsed.appMode === "scriptedFlyby"
+          ? "scriptedFlyby"
+          : null;
+    if (!appMode) return null;
+    return {
+      ...defaultRuntimeOptions(),
+      appMode,
+      mode: parseMode(parsed.mode ?? null),
+      mapVariant: parseMapVariant(parsed.mapVariant ?? null),
+      spawnMode: parseSpawnMode(parsed.spawnMode ?? null, null),
+      forcedAircraftIndex:
+        typeof parsed.forcedAircraftIndex === "number" ? parsed.forcedAircraftIndex : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredLaunchConfig(runtime: RuntimeOptions): void {
+  const config: StoredLaunchConfig = {
+    appMode: runtime.appMode,
+    mode: runtime.mode,
+    mapVariant: runtime.mapVariant,
+    spawnMode: runtime.spawnMode,
+    forcedAircraftIndex: runtime.forcedAircraftIndex,
+  };
+  window.sessionStorage.setItem(LAUNCH_CONFIG_KEY, JSON.stringify(config));
+}
+
+function clearStoredLaunchConfig(): void {
+  window.sessionStorage.removeItem(LAUNCH_CONFIG_KEY);
+}
+
+function getRuntimeOptions(): RuntimeOptions | null {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("app") === null) {
+    return readStoredLaunchConfig();
+  }
+  const scenario = parseCaptureScenario(params.get("scenario"));
+  const runtime = {
     appMode: parseAppMode(params.get("app")),
     mode: parseMode(params.get("mode")),
     mapVariant: parseMapVariant(params.get("map")),
     seed: parseNumber(params.get("seed")),
-    scenario: parseCaptureScenario(params.get("scenario")),
+    scenario,
+    spawnMode: parseSpawnMode(params.get("spawn"), scenario),
     forcedAircraftIndex: parseNumber(params.get("aircraft")),
     forcedManeuver: parseManeuver(params.get("maneuver")),
     smokeOverride: parseSmokeOverride(params.get("smoke")),
+  };
+  writeStoredLaunchConfig(runtime);
+  return runtime;
+}
+
+function launchIntoRuntime(runtime: RuntimeOptions): void {
+  writeStoredLaunchConfig(runtime);
+  window.history.replaceState(null, "", window.location.pathname);
+  window.location.reload();
+}
+
+function createModeCard(
+  id: AppMode,
+  num: string,
+  name: string,
+  desc: string,
+  status: string
+): string {
+  return `
+    <button type="button" class="mode-menu__card" data-mode="${id}" aria-pressed="false">
+      <div class="mode-menu__card-num">${num}</div>
+      <div class="mode-menu__card-name">${name}</div>
+      <div class="mode-menu__card-rule"></div>
+      <div class="mode-menu__card-desc">${desc}</div>
+      <div class="mode-menu__card-status">${status}</div>
+      <div class="mode-menu__card-cta">
+        Arm <i class="mode-menu__card-cta-arrow">→</i>
+      </div>
+    </button>
+  `;
+}
+
+function createAppShell(): AppShellRefs {
+  const app = document.getElementById("app")!;
+  const shell = document.createElement("div");
+  const rendererStage = document.createElement("section");
+  const rendererViewport = document.createElement("div");
+  const canvas = document.createElement("canvas");
+  const debugOverlay = document.createElement("div");
+  const helpOverlay = document.createElement("div");
+  const menuButton = document.createElement("button");
+
+  canvas.className = "flight-canvas";
+  shell.className = "app-shell";
+  rendererStage.className = "flight-stage";
+  rendererViewport.className = "flight-stage__viewport";
+  debugOverlay.className = "debug-console";
+  helpOverlay.className = "help-banner";
+  menuButton.className = "shell-menu-button";
+  menuButton.type = "button";
+  menuButton.textContent = "Flight Deck";
+
+  rendererViewport.appendChild(canvas);
+  rendererViewport.appendChild(helpOverlay);
+  rendererViewport.appendChild(menuButton);
+  rendererStage.appendChild(rendererViewport);
+  shell.appendChild(rendererStage);
+  shell.appendChild(debugOverlay);
+  app.appendChild(shell);
+
+  return {
+    shell,
+    rendererViewport,
+    canvas,
+    debugOverlay,
+    helpOverlay,
+    menuButton,
   };
 }
 
@@ -241,6 +414,7 @@ function buildDiagnostics(stage: string, runtime: RuntimeOptions, error: unknown
     `Mode: ${runtime.mode}`,
     `App mode: ${runtime.appMode}`,
     `Map: ${runtime.mapVariant}`,
+    `Spawn: ${runtime.spawnMode}`,
     `URL: ${window.location.href}`,
     `Timestamp: ${new Date().toLocaleString()}`,
     "",
@@ -515,11 +689,20 @@ async function loadConfig(url: string, mode: FlybyMode): Promise<Config> {
   return config;
 }
 
-function showModeMenu(): void {
-  const app = document.getElementById("app")!;
+function createLauncherOverlay(
+  host: HTMLElement,
+  initialRuntime: RuntimeOptions | null,
+  canClose: boolean
+): LauncherOverlayController {
+  const stored = initialRuntime ?? readStoredLaunchConfig();
+  const initialMode = stored?.appMode ?? "freeFlight";
+  const initialMap = stored?.mapVariant ?? "airport-improved";
+  const initialSpawn = stored?.spawnMode ?? "runway";
+  const initialAircraft = stored?.forcedAircraftIndex ?? 9;
 
   const menu = document.createElement("div");
   menu.className = "mode-menu";
+  menu.hidden = true;
 
   menu.innerHTML = `
     <header class="mode-menu__header">
@@ -529,86 +712,213 @@ function showModeMenu(): void {
         <span class="mode-menu__eyebrow-dot"></span>
       </div>
       <div class="mode-menu__title">FLY<span>BY</span>2</div>
-      <div class="mode-menu__subtitle">Military Aircraft Simulation</div>
+      <div class="mode-menu__subtitle">Flight Deck Launcher</div>
       <div class="mode-menu__divider"></div>
     </header>
 
-    <div class="mode-menu__cards">
-      <a class="mode-menu__card" href="?app=screensaver">
-        <div class="mode-menu__card-num">01 · Auto</div>
-        <div class="mode-menu__card-name">Screensaver</div>
-        <div class="mode-menu__card-rule"></div>
-        <div class="mode-menu__card-desc">
-          Cinematic aircraft flyby with automated maneuvers and smoke effects.
-          Hands-free.
-        </div>
-        <div class="mode-menu__card-cta">
-          Initiate <i class="mode-menu__card-cta-arrow">→</i>
-        </div>
-      </a>
+    <section class="mode-menu__console">
+      <div class="mode-menu__cards">
+        ${createModeCard(
+          "scriptedFlyby",
+          "01 · Auto",
+          "Screensaver",
+          "Run the source-faithful flyby path with automated maneuvers and parity-oriented framing.",
+          "Parity Track"
+        )}
+        ${createModeCard(
+          "freeFlight",
+          "02 · Interactive",
+          "Free Flight",
+          "Launch the third-person simulator path with aircraft selection, runway starts, and approach presets.",
+          "Simulator Track"
+        )}
+        ${createModeCard(
+          "drive",
+          "03 · Ground",
+          "Drive",
+          "Take the ground vehicle sandbox onto the airport layout through the same simulator shell.",
+          "Sandbox Track"
+        )}
+      </div>
 
-      <a class="mode-menu__card" href="?app=freeflight">
-        <div class="mode-menu__card-num">02 · Interactive</div>
-        <div class="mode-menu__card-name">Free Flight</div>
-        <div class="mode-menu__card-rule"></div>
-        <div class="mode-menu__card-desc">
-          Take manual control of an aircraft. Explore the terrain at your own pace.
+      <form class="mode-menu__bay" data-role="launch-form">
+        <div class="mode-menu__bay-header">
+          <div>
+            <div class="mode-menu__bay-eyebrow">Launch Profile</div>
+            <h2 class="mode-menu__bay-title">Configure Sortie</h2>
+          </div>
+          <div class="mode-menu__bay-badge" data-role="mode-badge">Simulator</div>
         </div>
-        <div class="mode-menu__card-cta">
-          Initiate <i class="mode-menu__card-cta-arrow">→</i>
-        </div>
-      </a>
 
-      <a class="mode-menu__card" href="?app=drive">
-        <div class="mode-menu__card-num">03 · Ground</div>
-        <div class="mode-menu__card-name">Drive</div>
-        <div class="mode-menu__card-rule"></div>
-        <div class="mode-menu__card-desc">
-          Command an F1 race car. Navigate the airport circuit at full speed.
+        <div class="mode-menu__bay-grid">
+          <label class="mode-menu__field">
+            <span>Theater</span>
+            <select name="map">
+              <option value="airport">Airport Raw</option>
+              <option value="airport-improved">Airport Improved</option>
+              <option value="airport-night">Airport Night</option>
+              <option value="downtown">Downtown</option>
+              <option value="san-francisco">San Francisco</option>
+            </select>
+          </label>
+
+          <label class="mode-menu__field mode-menu__field--spawn">
+            <span>Start State</span>
+            <select name="spawn">
+              <option value="runway">Runway</option>
+              <option value="approach">Approach</option>
+              <option value="airborne">Airborne</option>
+            </select>
+          </label>
+
+          <label class="mode-menu__field mode-menu__field--aircraft">
+            <span>Aircraft</span>
+            <select name="aircraft">
+              ${SCREENSAVER_AIRCRAFT.map(
+                (file, index) =>
+                  `<option value="${index}">${file.replace(/\.srf$/i, "").toUpperCase()}</option>`
+              ).join("")}
+            </select>
+          </label>
+
+          <label class="mode-menu__field">
+            <span>Flyby Set</span>
+            <select name="mode">
+              <option value="flyby2">FLYBY2</option>
+              <option value="flyby2_s">FLYBY2_S</option>
+            </select>
+          </label>
         </div>
-        <div class="mode-menu__card-cta">
-          Initiate <i class="mode-menu__card-cta-arrow">→</i>
+
+        <p class="mode-menu__bay-copy" data-role="mode-copy">
+          Aircraft simulator mode with runway-aware starts and third-person chase camera.
+        </p>
+
+        <div class="mode-menu__bay-actions">
+          <button type="submit" class="mode-menu__launch">Launch Deck</button>
+          <button type="button" class="mode-menu__ghost" data-role="clear-config">Cold Boot</button>
+          <button type="button" class="mode-menu__ghost" data-role="close-menu"${
+            canClose ? "" : " hidden"
+          }>Resume</button>
         </div>
-      </a>
-    </div>
+      </form>
+    </section>
 
     <footer class="mode-menu__footer">
       <div class="mode-menu__footer-item">WebGPU Renderer</div>
       <div class="mode-menu__footer-item">FLYBY2 Reimplementation</div>
-      <div class="mode-menu__footer-item">Select Operation</div>
+      <div class="mode-menu__footer-item">No Query-String Launch Required</div>
     </footer>
   `;
 
-  app.appendChild(menu);
+  host.appendChild(menu);
+
+  const modeButtons = Array.from(menu.querySelectorAll<HTMLButtonElement>("[data-mode]"));
+  const form = menu.querySelector<HTMLFormElement>('[data-role="launch-form"]')!;
+  const mapSelect = form.elements.namedItem("map") as HTMLSelectElement;
+  const spawnSelect = form.elements.namedItem("spawn") as HTMLSelectElement;
+  const aircraftSelect = form.elements.namedItem("aircraft") as HTMLSelectElement;
+  const modeSelect = form.elements.namedItem("mode") as HTMLSelectElement;
+  const modeBadge = menu.querySelector<HTMLElement>('[data-role="mode-badge"]')!;
+  const modeCopy = menu.querySelector<HTMLElement>('[data-role="mode-copy"]')!;
+  const clearButton = menu.querySelector<HTMLButtonElement>('[data-role="clear-config"]')!;
+  const closeButton = menu.querySelector<HTMLButtonElement>('[data-role="close-menu"]')!;
+
+  let selectedMode: AppMode = initialMode;
+  mapSelect.value = initialMap;
+  spawnSelect.value = initialSpawn;
+  aircraftSelect.value = String(initialAircraft);
+  modeSelect.value = stored?.mode ?? "flyby2";
+
+  function syncModeUI(): void {
+    modeButtons.forEach((button) => {
+      const active = button.dataset.mode === selectedMode;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+
+    const simulatorMode = selectedMode !== "scriptedFlyby";
+    const freeFlightMode = selectedMode === "freeFlight";
+    form.classList.toggle("is-screensaver", selectedMode === "scriptedFlyby");
+    form.classList.toggle("is-drive", selectedMode === "drive");
+    modeBadge.textContent =
+      selectedMode === "scriptedFlyby"
+        ? "Parity"
+        : selectedMode === "drive"
+          ? "Ground"
+          : "Simulator";
+    modeCopy.textContent =
+      selectedMode === "scriptedFlyby"
+        ? "Launch the classic automated flyby runtime. Theater selection stays available, simulator-only controls stay hidden."
+        : selectedMode === "drive"
+          ? "Launch the ground sandbox through the shared simulator shell. Aircraft and spawn-specific controls are suppressed."
+          : "Launch the third-person simulator path with runway-aware starts, aircraft choice, and camera control.";
+    spawnSelect.disabled = !freeFlightMode;
+    aircraftSelect.disabled = !freeFlightMode;
+    modeSelect.disabled = !simulatorMode;
+  }
+
+  modeButtons.forEach((button) => {
+    button.addEventListener("click", () => {
+      selectedMode = button.dataset.mode as AppMode;
+      syncModeUI();
+    });
+  });
+
+  clearButton.addEventListener("click", () => {
+    clearStoredLaunchConfig();
+    selectedMode = "freeFlight";
+    mapSelect.value = "airport-improved";
+    spawnSelect.value = "runway";
+    aircraftSelect.value = "9";
+    modeSelect.value = "flyby2";
+    syncModeUI();
+  });
+
+  closeButton.addEventListener("click", () => {
+    menu.classList.remove("is-visible");
+    menu.hidden = true;
+  });
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    launchIntoRuntime({
+      ...defaultRuntimeOptions(),
+      appMode: selectedMode,
+      mode: modeSelect.value as FlybyMode,
+      mapVariant: mapSelect.value as MapVariant,
+      spawnMode: spawnSelect.value as SimulatorSpawnMode,
+      forcedAircraftIndex: selectedMode === "freeFlight" ? Number(aircraftSelect.value) : null,
+    });
+  });
+
+  syncModeUI();
+
+  return {
+    open(): void {
+      menu.hidden = false;
+      window.requestAnimationFrame(() => menu.classList.add("is-visible"));
+    },
+    close(): void {
+      menu.classList.remove("is-visible");
+      menu.hidden = true;
+    },
+  };
 }
 
 async function main(): Promise<void> {
-  const params = new URLSearchParams(window.location.search);
-  if (params.get("app") === null) {
-    showModeMenu();
+  const runtime = getRuntimeOptions();
+  const { shell, rendererViewport, canvas, debugOverlay, helpOverlay, menuButton } =
+    createAppShell();
+  const launcher = createLauncherOverlay(rendererViewport, runtime, runtime !== null);
+  if (runtime === null) {
+    menuButton.hidden = true;
+    launcher.open();
     return;
   }
-
-  const runtime = getRuntimeOptions();
-  const app = document.getElementById("app")!;
-  const shell = document.createElement("div");
-  const rendererStage = document.createElement("section");
-  const rendererViewport = document.createElement("div");
-  const canvas = document.createElement("canvas");
-  canvas.className = "flight-canvas";
-  const debugOverlay = document.createElement("div");
-  const helpOverlay = document.createElement("div");
-  shell.className = "app-shell";
-  rendererStage.className = "flight-stage";
-  rendererViewport.className = "flight-stage__viewport";
-  debugOverlay.className = "debug-console";
-  helpOverlay.className = "help-banner";
-  rendererViewport.appendChild(canvas);
-  rendererViewport.appendChild(helpOverlay);
-  rendererStage.appendChild(rendererViewport);
-  shell.appendChild(rendererStage);
-  shell.appendChild(debugOverlay);
-  app.appendChild(shell);
+  menuButton.addEventListener("click", () => {
+    launcher.open();
+  });
   const faultOverlay = createFaultOverlay(shell, rendererViewport, runtime);
   let bootStage = "Checking browser WebGPU support";
   attachGlobalErrorHandlers(faultOverlay, runtime, () => bootStage);
@@ -688,7 +998,13 @@ async function main(): Promise<void> {
 
     bootStage = "Starting runtime";
     if (runtime.appMode !== "scriptedFlyby") {
-      const game = new GameRuntime({
+      const selectedAircraftFile =
+        runtime.forcedAircraftIndex !== null &&
+        runtime.forcedAircraftIndex >= 0 &&
+        runtime.forcedAircraftIndex < aircraftLabels.length
+          ? aircraftLabels[runtime.forcedAircraftIndex]
+          : null;
+      const simulation = createSimulationRuntime({
         appMode: runtime.appMode,
         renderer,
         canvas,
@@ -698,9 +1014,11 @@ async function main(): Promise<void> {
         field,
         gpuField,
         initialAltitude: config.altitude,
+        spawnMode: runtime.spawnMode,
+        selectedAircraftFile,
         modelsByFile,
       });
-      game.start();
+      simulation.start();
       return;
     }
 

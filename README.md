@@ -12,10 +12,10 @@ and draw the field/terrain scene in the browser. Camera/framing and final
 rendering equivalence are still being validated against the original source and
 captured frames.
 
-The browser build now also includes non-parity sandbox modes on top of the
+The browser build now also includes non-parity simulator modes on top of the
 original screensaver path:
 
-- `?app=freeflight` for a controllable third-person aircraft sandbox
+- `?app=freeflight` for a controllable third-person aircraft simulator path
 - `?app=drive` for a controllable third-person car sandbox
 
 These new modes are browser-only adaptations intended to turn the port into a
@@ -41,6 +41,8 @@ bun run capture:parity -- http://127.0.0.1:4180/ parity-shot-webgpu.png
 
 # browser-only sandbox modes
 # http://127.0.0.1:4180/?app=freeflight
+# http://127.0.0.1:4180/?app=freeflight&spawn=runway
+# http://127.0.0.1:4180/?app=freeflight&spawn=approach&aircraft=20
 # http://127.0.0.1:4180/?app=drive
 ```
 
