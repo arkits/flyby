@@ -76,6 +76,22 @@ run on a separate fixed-step simulation/camera/input stack. They are useful for
 turning the port into a vehicle-sim foundation; they are not part of the
 original screensaver contract.
 
+The gameplay path now also has the first explicit simulator-oriented runtime
+seams:
+
+- gameplay boot now enters through `src/sim/runtime.ts`
+- simulator input lives under `src/sim/input.ts`
+- vehicle definitions are owned by `src/sim/vehicle-registry.ts`
+- camera, HUD, and spawn logic have dedicated simulator modules
+
+The current browser simulator path is still early, but it is no longer just one
+hardcoded airborne sandbox. It now supports:
+
+- explicit spawn presets via `?spawn=airborne|runway|approach`
+- small-fleet aircraft selection via `?aircraft=<index>`
+- runway-region extraction from `airport.fld` `RGN "RW"` entries
+- HUD runway telemetry for centerline offset, threshold distance, and heading alignment
+
 Scripted flyby mode now also exposes browser-only debug camera selectors
 (`Director`, `Third Person`, `Top Down Follow`, `Top Down Static`) in the
 debug HUD. The default `Director` path remains the only parity target for

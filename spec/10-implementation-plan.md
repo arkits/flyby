@@ -40,12 +40,23 @@ to `FLYBY2`.
   every frame
 - gameplay modes now use a fixed-step vehicle/camera/input runtime separate
   from the scripted screensaver loop
+- simulator boot, input, camera, HUD, spawn logic, and vehicle registry now
+  have dedicated `src/sim/` modules instead of living entirely inside
+  `GameRuntime`
+- gameplay modes now support explicit simulator spawn presets (`airborne`,
+  `runway`, `approach`) and runway-aware HUD telemetry built from `RGN "RW"`
+  region data
+- the simulator path can now select multiple aircraft models instead of always
+  forcing the hardcoded F-16 path
 
 ### Immediate Problems
 
 - the renderer is CPU-bound because it rebuilds most geometry every frame
 - live browser recapture is still needed after the dynamic-actor uniform fix
 - low-FPS cadence still differs from the original draw-per-step flow
+- aircraft systems are still shallow: no gear/flaps/airbrake/config-state layer
+- gameplay still revolves around one active player actor rather than a fuller
+  multi-actor scenario model
 
 ## Phase 0: Restore an Honest Baseline
 

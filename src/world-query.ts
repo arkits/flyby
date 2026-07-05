@@ -1,6 +1,16 @@
-import type { Axis, Field, FieldSrf, PosAtt, Vec3 } from "./types";
+import type {
+  Axis,
+  Field,
+  FieldRgn,
+  FieldSrf,
+  PosAtt,
+  RunwayApproachState,
+  RunwayDefinition,
+  Vec3,
+} from "./types";
 import { getFieldElevation } from "./field-runtime";
-import { convLtoG, makeTrigonomy, rotFastLtoG, vec3, vectorToAngle } from "./math";
+import { convGtoL, convLtoG, makeTrigonomy, rotFastLtoG, vec3, vectorToAngle } from "./math";
+import { wrapAngle16 } from "./input";
 
 interface StaticObstacle {
   id: string;
@@ -88,6 +98,13 @@ function composePosAtt(local: PosAtt, parent: PosAtt): PosAtt {
 function buildObstacleId(path: string, fsrf: FieldSrf, index: number): string {
   const tag = fsrf.tag ? `:${fsrf.tag}` : "";
   return `${path}srf#${index}${tag}`;
+}
+
+function normalizeTag(tag: string): string {
+  return tag
+    .replace(/^"+|"+$/g, "")
+    .trim()
+    .toUpperCase();
 }
 
 function pushObstacle(obstacles: StaticObstacle[], id: string, bbox: Vec3[], pos: PosAtt): void {
@@ -192,11 +209,38 @@ export class WorldQueryService {
 
   readonly obstacles: StaticObstacle[];
 
+  readonly runways: RunwayDefinition[];
+
   constructor(field: Field) {
     this.field = field;
     const obstacles: StaticObstacle[] = [];
     flattenObstacles(field, this.root, obstacles, "");
     this.obstacles = obstacles;
+    this.runways = field.rgn
+      .filter((region) => normalizeTag(region.tag) === "RW")
+      .map((region, index) => this.buildRunwayDefinition(region, index));
+  }
+
+  private buildRunwayDefinition(region: FieldRgn, index: number): RunwayDefinition {
+    const axis: Axis = {
+      p: { ...region.pos.p },
+      a: { ...region.pos.a },
+      t: makeTrigonomy(region.pos.a),
+    };
+    const start = vec3(0, 0, 0);
+    const end = vec3(0, 0, 0);
+    convLtoG(start, { x: 0, y: 0, z: region.min.y }, axis);
+    convLtoG(end, { x: 0, y: 0, z: region.max.y }, axis);
+    return {
+      key: `rw${index + 1}`,
+      tag: normalizeTag(region.tag),
+      center: { ...region.pos.p },
+      heading: region.pos.a.h,
+      width: Math.abs(region.max.x - region.min.x),
+      length: Math.abs(region.max.y - region.min.y),
+      start,
+      end,
+    };
   }
 
   sampleGround(point: Vec3): GroundSample {
@@ -272,6 +316,64 @@ export class WorldQueryService {
       return terrainHit;
     }
     return nearestObstacle;
+  }
+
+  describeRunwayState(point: Vec3, heading: number): RunwayApproachState {
+    if (this.runways.length === 0) {
+      return {
+        runway: null,
+        lateralOffset: Number.POSITIVE_INFINITY,
+        distanceToThreshold: Number.POSITIVE_INFINITY,
+        headingErrorDeg: 0,
+      };
+    }
+
+    let bestRunway: RunwayDefinition | null = null;
+    let bestLocal = vec3(0, 0, 0);
+    let bestDistance = Number.POSITIVE_INFINITY;
+
+    for (const runway of this.runways) {
+      const local = vec3(0, 0, 0);
+      convGtoL(local, point, {
+        p: runway.center,
+        a: { h: runway.heading, p: 0, b: 0 },
+        t: makeTrigonomy({ h: runway.heading, p: 0, b: 0 }),
+      });
+      const lateral = Math.abs(local.x);
+      const thresholdDistance = Math.min(
+        Math.abs(runway.length * 0.5 - local.z),
+        Math.abs(-runway.length * 0.5 - local.z)
+      );
+      const score = lateral + thresholdDistance * 0.1;
+      if (score < bestDistance) {
+        bestDistance = score;
+        bestRunway = runway;
+        bestLocal = local;
+      }
+    }
+
+    if (!bestRunway) {
+      return {
+        runway: null,
+        lateralOffset: Number.POSITIVE_INFINITY,
+        distanceToThreshold: Number.POSITIVE_INFINITY,
+        headingErrorDeg: 0,
+      };
+    }
+
+    let headingDelta = wrapAngle16(heading - bestRunway.heading);
+    if (headingDelta > 0x8000) {
+      headingDelta -= 0x10000;
+    }
+    return {
+      runway: bestRunway,
+      lateralOffset: bestLocal.x,
+      distanceToThreshold: Math.min(
+        Math.abs(bestRunway.length * 0.5 - bestLocal.z),
+        Math.abs(-bestRunway.length * 0.5 - bestLocal.z)
+      ),
+      headingErrorDeg: (headingDelta / 0x10000) * 360,
+    };
   }
 
   resolveCameraDistance(target: Vec3, desiredCamera: Vec3, safety = 1.2): number {

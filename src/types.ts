@@ -309,6 +309,7 @@ export type FlybyCameraView = "director" | "thirdPerson" | "topDown";
 export type FlybyTopDownMode = "follow" | "static";
 export type CameraMode = "chase" | "orbit" | "cockpit";
 export type VehicleKind = "aircraft" | "car";
+export type SimulatorSpawnMode = "airborne" | "runway" | "approach";
 
 export interface SkySettings {
   mode: SkyMode;
@@ -402,6 +403,7 @@ export interface RuntimeOptions {
   mapVariant: MapVariant;
   seed: number | null;
   scenario: CaptureScenario | null;
+  spawnMode: SimulatorSpawnMode;
   forcedAircraftIndex: number | null;
   forcedManeuver: ManeuverKey | null;
   smokeOverride: number | null;
@@ -495,6 +497,24 @@ export interface VehicleState {
   aoaDeg: number;
   wheelCompression: number[];
   wheelGrounded: boolean[];
+}
+
+export interface RunwayDefinition {
+  key: string;
+  tag: string;
+  center: Vec3;
+  heading: number;
+  width: number;
+  length: number;
+  start: Vec3;
+  end: Vec3;
+}
+
+export interface RunwayApproachState {
+  runway: RunwayDefinition | null;
+  lateralOffset: number;
+  distanceToThreshold: number;
+  headingErrorDeg: number;
 }
 
 export interface CameraPose {
