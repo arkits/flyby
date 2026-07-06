@@ -15,7 +15,7 @@ describe("partitionFieldForLod", () => {
     const field = emptyField();
     const posAt = (x: number) => ({ p: { x, y: 0, z: 0 }, a: { h: 0, p: 0, b: 0 } });
     field.srf.push(
-      { fn: "a.srf", id: 1, tag: "a", pos: posAt(0), lodDist: 0, srf: emptySrfModel() },
+      { fn: "a.srf", id: 1, tag: "a", pos: posAt(0), lodDist: 10000000, srf: emptySrfModel() },
       { fn: "b.srf", id: 2, tag: "b", pos: posAt(500), lodDist: 3000, srf: emptySrfModel() }
     );
     const { base, lodChunks } = partitionFieldForLod(field);
@@ -24,6 +24,28 @@ describe("partitionFieldForLod", () => {
     expect(lodChunks[0].lodDist).toBe(3000);
     expect(lodChunks[0].center.x).toBe(500);
     expect(lodChunks[0].field.srf[0].id).toBe(2);
+  });
+
+  it("treats lodDist=0 as LOD-limited (visible only at distance 0), not unlimited", () => {
+    // Matches BiCheckLod/isWithinLod semantics: lodDist=0 means "never visible"
+    // (except exactly at the object's own position), so it must become its own
+    // chunk rather than being folded into the always-rendered base geometry.
+    const field = emptyField();
+    const posAt = (x: number) => ({ p: { x, y: 0, z: 0 }, a: { h: 0, p: 0, b: 0 } });
+    field.srf.push({
+      fn: "zero.srf",
+      id: 6,
+      tag: "z",
+      pos: posAt(200),
+      lodDist: 0,
+      srf: emptySrfModel(),
+    });
+    const { base, lodChunks } = partitionFieldForLod(field);
+    expect(base.srf).toHaveLength(0);
+    expect(lodChunks).toHaveLength(1);
+    expect(lodChunks[0].lodDist).toBe(0);
+    expect(lodChunks[0].center.x).toBe(200);
+    expect(lodChunks[0].field.srf[0].id).toBe(6);
   });
 
   it("treats the real-data default LOD sentinel (10,000,000) as unlimited", () => {
@@ -54,7 +76,7 @@ describe("partitionFieldForLod", () => {
       srf: emptySrfModel(),
     });
     const field = emptyField();
-    field.fld.push({ fn: "child.fld", pos: posAt(1000), lodDist: 0, fld: inner });
+    field.fld.push({ fn: "child.fld", pos: posAt(1000), lodDist: 10000000, fld: inner });
 
     const { base, lodChunks } = partitionFieldForLod(field);
     // The unlimited-LOD fld wrapper survives in base only if it still has content;

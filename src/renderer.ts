@@ -2089,11 +2089,14 @@ export function isWithinLod(pos: PosAtt, lodDist: number, eye: PosAtt): boolean 
 
 // Matches BiReadSrf/BiReadTer/BiReadPc2/BiReadFld defaults in ifield.c, which set
 // lodDist=10000000.0F ("10000 km") when no LOD keyword is present in the .fld file.
-// A lodDist of 0/undefined is also treated as "no limit" (see renderer-lod.test.ts).
-const UNLIMITED_LOD_DIST = 10_000_000;
+// This is the "no LOD tag" sentinel, NOT lodDist<=0: per BiCheckLod/isWithinLod
+// (renderer.ts:2079), lodDist=0 means "visible only at distance 0" (essentially
+// never), so it must fall through to the normal per-chunk distance test rather
+// than being treated as unlimited.
+const UNLIMITED_LOD_DISTANCE = 10_000_000;
 
 function isUnlimitedLod(lodDist: number): boolean {
-  return !Number.isFinite(lodDist) || lodDist <= 0 || lodDist >= UNLIMITED_LOD_DIST;
+  return !Number.isFinite(lodDist) || lodDist >= UNLIMITED_LOD_DISTANCE;
 }
 
 const DUMMY_FIELD_COLOR: Color = { r: 0, g: 0, b: 0 };

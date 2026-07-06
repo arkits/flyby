@@ -331,7 +331,7 @@ git commit -m "perf(smoke): reuse Float32 staging writers instead of per-frame a
 
 **Interfaces:**
 
-- Produces: exported pure function `partitionFieldForLod(field: Field): { base: Field; lodChunks: Array<{ center: Vec3; lodDist: number; field: Field }> }`. Objects whose `lodDist` is 0/undefined (always visible — match whatever sentinel `isWithinLod` treats as "no limit"; read that function first) go into `base`; each LOD-limited top-level object becomes a single-object chunk `Field` recording its world center and `lodDist`. Nested `FLD` children with their own LOD land in chunks recursively with composed transforms.
+- Produces: exported pure function `partitionFieldForLod(field: Field): { base: Field; lodChunks: Array<{ center: Vec3; lodDist: number; field: Field }> }`. Objects whose `lodDist` is unlimited go into `base`; each LOD-limited top-level object becomes a single-object chunk `Field` recording its world center and `lodDist`. Nested `FLD` children with their own LOD land in chunks recursively with composed transforms. Note: the "unlimited" sentinel is `lodDist` unset/non-finite or `>= 10000000` — the FLD parser default for "no LOD keyword present" (matches `BiReadSrf`/`BiReadTer`/`BiReadPc2`/`BiReadFld` in ifield.c). `lodDist <= 0` is NOT unlimited: per `BiCheckLod`/`isWithinLod` (renderer.ts), `lodDist = 0` means "visible only at distance 0" (effectively never), so it must fall through to the normal per-chunk distance test like any other finite value.
 - `GpuField` gains `lodChunks: Array<{ center: Vec3; lodDist: number; sceneLit: GpuPrimitive; sceneShadow: GpuPrimitive; sceneUnlit: GpuPrimitive; sceneLines: GpuPrimitive; scenePoints: GpuPrimitive; overlayUnlit: GpuPrimitive; overlayLines: GpuPrimitive; overlayPoints: GpuPrimitive }>`. Existing top-level primitives now hold only `base` geometry.
 - `render()` draws base primitives as today, then for each chunk where `distance(eye.p, chunk.center) <= chunk.lodDist` draws that chunk's non-empty primitives with the same pipelines and ordering (overlays with overlays, scene with scene — preserve the existing overlay-before-scene pass order for every chunk).
 
@@ -355,7 +355,13 @@ describe("partitionFieldForLod", () => {
     const field = emptyField();
     const posAt = (x: number) => ({ p: { x, y: 0, z: 0 }, a: { h: 0, p: 0, b: 0 } });
     field.srf.push(
-      { fn: "a.srf", id: "a", pos: posAt(0), lodDist: 0, srf: { vertices: [], polygons: [] } },
+      {
+        fn: "a.srf",
+        id: "a",
+        pos: posAt(0),
+        lodDist: 10000000,
+        srf: { vertices: [], polygons: [] },
+      },
       { fn: "b.srf", id: "b", pos: posAt(500), lodDist: 3000, srf: { vertices: [], polygons: [] } }
     );
     const { base, lodChunks } = partitionFieldForLod(field);
