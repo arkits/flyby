@@ -22,6 +22,7 @@ import {
   BiOrgP,
 } from "./types";
 import { vec3, addV3, subV3, mulV3, pntAngToAxis, rotFastLtoG } from "./math";
+import type { FloatWriter } from "./float-writer";
 
 const RIBBON_MAX_ALPHA = 0.32;
 const RIBBON_MIN_ALPHA = 0.06;
@@ -156,7 +157,7 @@ function smokeAlpha(
   return minAlpha + (maxAlpha - minAlpha) * fade;
 }
 
-function pushTri(verts: number[], p0: Vec3, p1: Vec3, p2: Vec3, c: Color, alpha: number): void {
+function pushTri(verts: FloatWriter, p0: Vec3, p1: Vec3, p2: Vec3, c: Color, alpha: number): void {
   // position(3) + shadeNormal(3) + cullNormal(3) + color(3) + bright(1) = 13 floats per vertex
   const nx = (p1.y - p0.y) * (p2.z - p0.z) - (p1.z - p0.z) * (p2.y - p0.y);
   const ny = (p1.z - p0.z) * (p2.x - p0.x) - (p1.x - p0.x) * (p2.z - p0.z);
@@ -170,7 +171,7 @@ function pushTri(verts: number[], p0: Vec3, p1: Vec3, p2: Vec3, c: Color, alpha:
   }
 }
 
-function pushLine(verts: number[], p0: Vec3, p1: Vec3, c: Color): void {
+function pushLine(verts: FloatWriter, p0: Vec3, p1: Vec3, c: Color): void {
   verts.push(p0.x, p0.y, p0.z, c.r, c.g, c.b);
   verts.push(p1.x, p1.y, p1.z, c.r, c.g, c.b);
 }
@@ -181,7 +182,7 @@ function insRibbonSmoke(
   n0: number,
   n1: number,
   t: number,
-  verts: number[]
+  verts: FloatWriter
 ): void {
   const rt0 = t - node[n0].t;
   const rt1 = t - node[n1].t;
@@ -210,7 +211,7 @@ function insTrailSmoke(
   n0: number,
   n1: number,
   t: number,
-  lineVerts: number[]
+  lineVerts: FloatWriter
 ): void {
   const rt0 = t - node[n0].t;
   const rt1 = t - node[n1].t;
@@ -238,7 +239,7 @@ function insWireSmoke(
   n0: number,
   n1: number,
   t: number,
-  lineVerts: number[]
+  lineVerts: FloatWriter
 ): void {
   const rt0 = t - node[n0].t;
   const rt1 = t - node[n1].t;
@@ -256,7 +257,7 @@ function insSolidSmoke(
   n0: number,
   n1: number,
   t: number,
-  verts: number[]
+  verts: FloatWriter
 ): void {
   const rt0 = t - node[n0].t;
   const rt1 = t - node[n1].t;
@@ -334,7 +335,7 @@ function insSolidSmoke(
   pushLitVert(verts, vtx[0], nom[0], c, alpha);
 }
 
-function pushLitVert(verts: number[], p: Vec3, n: Vec3, c: Color, alpha: number): void {
+function pushLitVert(verts: FloatWriter, p: Vec3, n: Vec3, c: Color, alpha: number): void {
   verts.push(p.x, p.y, p.z, n.x, n.y, n.z, n.x, n.y, n.z, c.r, c.g, c.b, alpha);
 }
 
@@ -345,8 +346,8 @@ function insSmokeTips(
   nSta: number,
   ctim: number,
   eyePos: Vec3,
-  litVerts: number[],
-  lineVerts: number[]
+  litVerts: FloatWriter,
+  lineVerts: FloatWriter
 ): void {
   if (cla.sw & ARS_SOLIDSMOKE) {
     let n = nSta;
@@ -397,20 +398,19 @@ export function drawSmoke(
   cla: SmokeClass,
   inst: SmokeInst,
   ctim: number,
-  eye: PosAtt
+  eye: PosAtt,
+  litWriter: FloatWriter,
+  lineWriter: FloatWriter
 ): { lit: Float32Array; lines: Float32Array } {
-  const litVerts: number[] = [];
-  const lineVerts: number[] = [];
+  litWriter.reset();
+  lineWriter.reset();
   const eyePos = eye.p;
   for (let i = 0; i < inst.nTip; i++) {
     const nSta = inst.tip[i * 2 + 1];
     const nEnd = inst.tip[i * 2];
     if (nSta > nEnd && inst.pth.length > 0) {
-      insSmokeTips(cla, inst, nEnd, nSta, ctim, eyePos, litVerts, lineVerts);
+      insSmokeTips(cla, inst, nEnd, nSta, ctim, eyePos, litWriter, lineWriter);
     }
   }
-  return {
-    lit: new Float32Array(litVerts),
-    lines: new Float32Array(lineVerts),
-  };
+  return { lit: litWriter.view(), lines: lineWriter.view() };
 }

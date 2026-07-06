@@ -50,6 +50,7 @@ import {
   endAppendSmokeNode,
   drawSmoke,
 } from "./smoke";
+import { FloatWriter } from "./float-writer";
 
 let lastTime = 0;
 let timeScale = 1.0;
@@ -1524,6 +1525,11 @@ export function flyByMain(
   requestAnimationFrame(mainLoop);
 }
 
+const smokeLitWriter = new FloatWriter();
+const smokeLineWriter = new FloatWriter();
+const vaporLitWriter = new FloatWriter();
+const vaporLineWriter = new FloatWriter();
+
 function drawScreen(state: AppState, renderer: Renderer): void {
   if (state.helpCount > 0) {
     state.helpCount -= 1;
@@ -1609,8 +1615,22 @@ function drawScreen(state: AppState, renderer: Renderer): void {
     : "-";
   state.renderDebug.referenceScreens = referenceScreens.join(" ");
 
-  const smokeVerts = drawSmoke(state.smokeClass, state.smokeInst, state.currentTime, renderEye);
-  const vaporVerts = drawSmoke(state.vaporClass, state.vaporInst, state.currentTime, renderEye);
+  const smokeVerts = drawSmoke(
+    state.smokeClass,
+    state.smokeInst,
+    state.currentTime,
+    renderEye,
+    smokeLitWriter,
+    smokeLineWriter
+  );
+  const vaporVerts = drawSmoke(
+    state.vaporClass,
+    state.vaporInst,
+    state.currentTime,
+    renderEye,
+    vaporLitWriter,
+    vaporLineWriter
+  );
 
   const snapshot: WorldSnapshot = {
     camera: renderEye,

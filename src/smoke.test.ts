@@ -11,6 +11,7 @@ import {
 } from "./smoke";
 import { ARS_RIBBONSMOKE, ARS_TRAILSMOKE, ARS_WIRESMOKE, ARS_SOLIDSMOKE } from "./types";
 import { vec3 } from "./math";
+import { FloatWriter } from "./float-writer";
 
 describe("Smoke System", () => {
   describe("Initialization", () => {
@@ -215,7 +216,7 @@ describe("Smoke System", () => {
       const smokeInst = initSmokeInstance(100, 10);
       const eye: PosAtt = { p: vec3(0, 0, 0), a: { h: 0, p: 0, b: 0 } };
 
-      const result = drawSmoke(smokeClass, smokeInst, 0, eye);
+      const result = drawSmoke(smokeClass, smokeInst, 0, eye, new FloatWriter(), new FloatWriter());
 
       expect(result.lit.length).toBe(0);
       expect(result.lines.length).toBe(0);
@@ -239,7 +240,14 @@ describe("Smoke System", () => {
       appendSmokeNode(smokeInst, { p: vec3(10, 0, 0), a: { h: 0, p: 0, b: 0 } }, 50); // time 50
       endAppendSmokeNode(smokeInst);
 
-      const result = drawSmoke(smokeClass, smokeInst, 50, eye);
+      const result = drawSmoke(
+        smokeClass,
+        smokeInst,
+        50,
+        eye,
+        new FloatWriter(),
+        new FloatWriter()
+      );
 
       // Debug: let's see what we got
       console.log(
@@ -277,7 +285,14 @@ describe("Smoke System", () => {
       appendSmokeNode(smokeInst, { p: vec3(0, 20, 0), a: { h: 0, p: 0, b: 0 } }, 150); // t=150 (age 50, should be red-ish)
       endAppendSmokeNode(smokeInst);
 
-      const result = drawSmoke(smokeClass, smokeInst, 200, eye);
+      const result = drawSmoke(
+        smokeClass,
+        smokeInst,
+        200,
+        eye,
+        new FloatWriter(),
+        new FloatWriter()
+      );
 
       // Should have generated some lit vertices (triangles)
       expect(result.lit.length).toBeGreaterThan(0);
@@ -301,7 +316,7 @@ describe("Smoke System", () => {
       ribbonClass.rbn.maxw = 5;
       ribbonClass.rbn.t0 = 0; // Valid from t=0
       ribbonClass.rbn.t1 = 100; // Valid until t=100
-      let result = drawSmoke(ribbonClass, smokeInst, 50, eye);
+      let result = drawSmoke(ribbonClass, smokeInst, 50, eye, new FloatWriter(), new FloatWriter());
       expect(result.lit.length).toBeGreaterThan(0);
 
       // Test trail smoke
@@ -310,7 +325,7 @@ describe("Smoke System", () => {
       trailClass.trl.maxw = 5;
       trailClass.trl.t0 = 0;
       trailClass.trl.t1 = 100;
-      result = drawSmoke(trailClass, smokeInst, 50, eye);
+      result = drawSmoke(trailClass, smokeInst, 50, eye, new FloatWriter(), new FloatWriter());
       expect(result.lines.length).toBeGreaterThan(0);
 
       // Test wire smoke
@@ -319,7 +334,7 @@ describe("Smoke System", () => {
       wireClass.wir.maxw = 5;
       wireClass.wir.t0 = 0;
       wireClass.wir.t1 = 100;
-      result = drawSmoke(wireClass, smokeInst, 50, eye);
+      result = drawSmoke(wireClass, smokeInst, 50, eye, new FloatWriter(), new FloatWriter());
       expect(result.lines.length).toBeGreaterThan(0);
 
       // Test solid smoke
@@ -328,7 +343,7 @@ describe("Smoke System", () => {
       solidClass.sld.maxw = 5;
       solidClass.sld.t0 = 0;
       solidClass.sld.t1 = 100;
-      result = drawSmoke(solidClass, smokeInst, 50, eye);
+      result = drawSmoke(solidClass, smokeInst, 50, eye, new FloatWriter(), new FloatWriter());
       expect(result.lit.length).toBeGreaterThan(0);
     });
   });
