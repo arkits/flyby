@@ -52,16 +52,44 @@ to `FLYBY2`.
   instead of rebuilding aircraft world-space geometry every frame
 - the camera-centered browser support-ground ring now reuses its vertex buffer
   while the camera remains in the same snapped 120-unit cell
+- per-draw uniform rebuilds are gone: frame-constant uniform data is computed
+  once per `render()` call and only the model matrix is patched per draw
+- runtime LOD distance-culling is structurally restored via chunked GPU
+  buffers (dormant with current data — no shipped asset uses the `LOD`
+  keyword)
+- the fixed-step maneuver loop now draws once per accepted `0.02s` slice,
+  matching `FLYBY.C`'s draw-then-advance order (residual: only the last draw
+  in an overloaded frame is presented)
+- aircraft/car physics stepping is now pure functions under
+  `src/sim/physics/`, with `GameRuntime` reduced to a thin `PhysicsWorld`
+  adapter
+- aircraft attitude now integrates body-axis angular rates (Rodrigues
+  rotation) instead of direct Euler-rate summation, removing the vehicle
+  pitch clamp and enabling loops
+- touchdown classification now detects crashes (hard sink rate, excessive
+  bank, nose-first pitch, fast off-runway contact) with an `R`-reset recovery
+  flow
+- `GameRuntime` now owns a list of simulator actors instead of a single
+  hardcoded player field, with a (UI-unwired) API to add traffic actors
 
 ### Immediate Problems
 
-- live browser recapture is still needed after the dynamic-actor uniform fix
-- low-FPS cadence still differs from the original draw-per-step flow
-- dynamic smoke / vapor geometry still rebuilds and uploads every frame
-- per-draw uniform data is still rewritten every frame
+- draw cadence now matches the original draw-then-advance-per-slice order
+  (confirmed with 2026-07-05 deterministic captures); the residual is that an
+  overloaded RAF still only presents its last accepted-slice draw
+- dynamic smoke / vapor vertex data still recomputed every frame, though
+  staging arrays are now reused (`FloatWriter`) instead of reallocated
+- per-draw uniform data is no longer rewritten from scratch: frame-constant
+  uniforms are now built once per `render()` call and only the model matrix
+  is patched per draw
 - aircraft systems are still shallow: no gear/flaps/airbrake/config-state layer
-- gameplay still revolves around one active player actor rather than a fuller
-  multi-actor scenario model
+- `GameRuntime` now owns an `actors: SimActor[]` list (multi-actor snapshots,
+  `addTrafficActor` API) instead of a single hardcoded player field, but
+  gameplay still has no scenario/traffic content driving additional actors —
+  the API exists without UI wiring
+- runtime LOD distance-culling is structurally restored but dormant: no
+  shipped `.fld` asset has an LOD-tagged entry, so it changes no visible
+  behavior yet (see `spec/validation-report.md` Finding 13)
 
 ## Phase 0: Restore an Honest Baseline
 
@@ -126,11 +154,21 @@ and paying for work it already knows how to avoid.
 - Reuse the camera-centered support-ground geometry while its snapped cell and
   color are unchanged. **Current status:** the ground ring now caches by snapped
   120-unit center and ground color.
-- Reuse typed arrays or staging arenas for dynamic geometry.
+- Reuse typed arrays or staging arenas for dynamic geometry. **Current
+  status:** smoke/vapor now write into four reusable `FloatWriter` staging
+  buffers (`src/float-writer.ts`) instead of allocating fresh `Float32Array`s
+  per frame; the underlying vertex data is still recomputed every frame.
 - Add viewport / bounding-box rejection before tessellating off-screen SRF and
   terrain content.
-- Collapse redundant per-frame uniform uploads.
-- Reduce per-frame debug HUD DOM churn during normal playback.
+- Collapse redundant per-frame uniform uploads. **Current status:** done —
+  `buildFrameUniformTemplate` computes frame-constant uniform data once per
+  `render()` call; each draw only patches the model-matrix floats into a
+  reused scratch buffer.
+- Reduce per-frame debug HUD DOM churn during normal playback. **Current
+  status:** the `freeFlight`/`drive` game HUD (`GameHudView` in
+  `src/sim/hud.ts`) now builds its DOM once and patches `textContent` per
+  changed field. The `scriptedFlyby` debug-HUD overlay in `src/main.ts` is
+  unchanged and still rebuilds per frame.
 
 **Done when**
 
@@ -242,8 +280,15 @@ After each non-trivial phase:
 1. Add a raw no-augmentation airport mode for honest parity capture.
 2. Re-run deterministic signal / loop captures after the runway-overlay
    painter-order fix.
-3. Move aircraft and static field geometry out of the per-frame rebuild path.
-4. Add earlier viewport/bounding-box rejection before CPU tessellation.
+3. Add earlier viewport/bounding-box rejection before CPU tessellation
+   (the last remaining item from the original "move aircraft and static
+   field geometry out of the per-frame rebuild path" step — that part is
+   done; visibility rejection is not).
+4. Add an `.fld` asset with a real `LOD` keyword so the restored runtime LOD
+   path (structural since this branch) can be capture-verified against
+   actual culling behavior instead of remaining dormant.
+5. Address the remaining smoke/vapor per-frame vertex recomputation and the
+   single-frame-presentation cadence residual described above.
 
-Those four steps unlock both trustworthy parity work and the browser-max
+Those steps unlock both trustworthy parity work and the browser-max
 rendering path you want.

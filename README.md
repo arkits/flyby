@@ -20,7 +20,8 @@ original screensaver path:
 
 These new modes are browser-only adaptations intended to turn the port into a
 vehicle-sim foundation. The original parity work remains under the default
-`scriptedFlyby` path.
+`scriptedFlyby` path. In `freeflight`/`drive`, a hard landing or crash now
+freezes the vehicle and shows "crashed — press R" until you reset with `R`.
 
 See [`spec/validation-report.md`](./spec/validation-report.md) for the current
 parity status and [`spec/10-implementation-plan.md`](./spec/10-implementation-plan.md)
