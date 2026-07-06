@@ -9,12 +9,14 @@ import type {
   Color,
   Vec3,
   Field,
+  FieldFld,
   Pc2,
   Pc2Object,
   Axis,
   Projection,
   GpuSrf,
   GpuField,
+  GpuFieldLodChunk,
   Terrain,
   GpuPrimitive,
   MapEnvironment,
@@ -778,7 +780,34 @@ export class Renderer {
 
   buildFieldGpuBuffer(field: Field, lightDirection: Vec3): GpuField {
     try {
-      const staticScene = buildFieldSceneGeometry(field, null, lightDirection);
+      const { base, lodChunks } = partitionFieldForLod(field);
+      const staticScene = buildFieldSceneGeometry(base, null, lightDirection);
+      const gpuLodChunks: GpuFieldLodChunk[] = [];
+      for (const chunk of lodChunks) {
+        const chunkScene = buildFieldSceneGeometry(chunk.field, null, lightDirection);
+        const totalVertexFloats =
+          chunkScene.scene.lit.length +
+          chunkScene.scene.shadow.length +
+          chunkScene.scene.unlit.length +
+          chunkScene.scene.lines.length +
+          chunkScene.scene.points.length +
+          chunkScene.overlay.unlit.length +
+          chunkScene.overlay.lines.length +
+          chunkScene.overlay.points.length;
+        if (totalVertexFloats === 0) continue;
+        gpuLodChunks.push({
+          center: chunk.center,
+          lodDist: chunk.lodDist,
+          sceneLit: this.createPrimitive(chunkScene.scene.lit, LIT_STRIDE),
+          sceneShadow: this.createPrimitive(chunkScene.scene.shadow, UNLIT_STRIDE),
+          sceneUnlit: this.createPrimitive(chunkScene.scene.unlit, UNLIT_STRIDE),
+          sceneLines: this.createPrimitive(chunkScene.scene.lines, UNLIT_STRIDE),
+          scenePoints: this.createPrimitive(chunkScene.scene.points, UNLIT_STRIDE),
+          overlayUnlit: this.createPrimitive(chunkScene.overlay.unlit, UNLIT_STRIDE),
+          overlayLines: this.createPrimitive(chunkScene.overlay.lines, UNLIT_STRIDE),
+          overlayPoints: this.createPrimitive(chunkScene.overlay.points, UNLIT_STRIDE),
+        });
+      }
       return {
         sceneLit: this.createPrimitive(staticScene.scene.lit, LIT_STRIDE),
         sceneShadow: this.createPrimitive(staticScene.scene.shadow, UNLIT_STRIDE),
@@ -796,6 +825,7 @@ export class Renderer {
         overlayUnlitBufferSize: Math.max(16, staticScene.overlay.unlit.byteLength),
         overlayLinesBufferSize: Math.max(16, staticScene.overlay.lines.byteLength),
         overlayPointsBufferSize: Math.max(16, staticScene.overlay.points.byteLength),
+        lodChunks: gpuLodChunks,
       };
     } catch (error) {
       const wrapped = new Error("Failed to assemble field GPU buffers.");
@@ -925,6 +955,12 @@ export class Renderer {
       passEncoder.draw(this.groundVertCount);
     }
 
+    // Distance-cull each LOD chunk once per frame; reused by both the overlay
+    // and scene draw sections below to preserve painter ordering.
+    const chunkVisible = fieldGpu.lodChunks.map(
+      (chunk) => distanceSquared(eye.p, chunk.center) <= chunk.lodDist * chunk.lodDist
+    );
+
     // --- Draw field overlays before inserted scene objects ---
     if (fieldGpu.overlayUnlit.vertexCount > 0) {
       this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
@@ -943,6 +979,29 @@ export class Renderer {
       passEncoder.setPipeline(this.overlayPointPipeline);
       passEncoder.setVertexBuffer(0, fieldGpu.overlayPoints.buffer);
       passEncoder.draw(fieldGpu.overlayPoints.vertexCount);
+    }
+
+    for (let i = 0; i < fieldGpu.lodChunks.length; i++) {
+      if (!chunkVisible[i]) continue;
+      const chunk = fieldGpu.lodChunks[i];
+      if (chunk.overlayUnlit.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.overlayPipeline);
+        passEncoder.setVertexBuffer(0, chunk.overlayUnlit.buffer);
+        passEncoder.draw(chunk.overlayUnlit.vertexCount);
+      }
+      if (chunk.overlayLines.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.overlayLinePipeline);
+        passEncoder.setVertexBuffer(0, chunk.overlayLines.buffer);
+        passEncoder.draw(chunk.overlayLines.vertexCount);
+      }
+      if (chunk.overlayPoints.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.overlayPointPipeline);
+        passEncoder.setVertexBuffer(0, chunk.overlayPoints.buffer);
+        passEncoder.draw(chunk.overlayPoints.vertexCount);
+      }
     }
 
     // --- Draw grid (lines) ---
@@ -983,6 +1042,41 @@ export class Renderer {
       passEncoder.setPipeline(this.shadowPipeline);
       passEncoder.setVertexBuffer(0, fieldGpu.sceneShadow.buffer);
       passEncoder.draw(fieldGpu.sceneShadow.vertexCount);
+    }
+
+    for (let i = 0; i < fieldGpu.lodChunks.length; i++) {
+      if (!chunkVisible[i]) continue;
+      const chunk = fieldGpu.lodChunks[i];
+      if (chunk.sceneUnlit.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.unlitPipeline);
+        passEncoder.setVertexBuffer(0, chunk.sceneUnlit.buffer);
+        passEncoder.draw(chunk.sceneUnlit.vertexCount);
+      }
+      if (chunk.sceneLines.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.linePipeline);
+        passEncoder.setVertexBuffer(0, chunk.sceneLines.buffer);
+        passEncoder.draw(chunk.sceneLines.vertexCount);
+      }
+      if (chunk.scenePoints.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.pointPipeline);
+        passEncoder.setVertexBuffer(0, chunk.scenePoints.buffer);
+        passEncoder.draw(chunk.scenePoints.vertexCount);
+      }
+      if (chunk.sceneLit.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.litPipeline);
+        passEncoder.setVertexBuffer(0, chunk.sceneLit.buffer);
+        passEncoder.draw(chunk.sceneLit.vertexCount);
+      }
+      if (chunk.sceneShadow.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.shadowPipeline);
+        passEncoder.setVertexBuffer(0, chunk.sceneShadow.buffer);
+        passEncoder.draw(chunk.sceneShadow.vertexCount);
+      }
     }
 
     // --- Draw dynamic actors before smoke, matching FLYBY.C ---
@@ -1991,6 +2085,179 @@ export function isWithinLod(pos: PosAtt, lodDist: number, eye: PosAtt): boolean 
   }
   const safeLodDist = Math.max(0, lodDist);
   return distanceSquared(pos.p, eye.p) <= safeLodDist * safeLodDist;
+}
+
+// Matches BiReadSrf/BiReadTer/BiReadPc2/BiReadFld defaults in ifield.c, which set
+// lodDist=10000000.0F ("10000 km") when no LOD keyword is present in the .fld file.
+// A lodDist of 0/undefined is also treated as "no limit" (see renderer-lod.test.ts).
+const UNLIMITED_LOD_DIST = 10_000_000;
+
+function isUnlimitedLod(lodDist: number): boolean {
+  return !Number.isFinite(lodDist) || lodDist <= 0 || lodDist >= UNLIMITED_LOD_DIST;
+}
+
+const DUMMY_FIELD_COLOR: Color = { r: 0, g: 0, b: 0 };
+
+function makeEmptyField(): Field {
+  return {
+    sky: DUMMY_FIELD_COLOR,
+    gnd: DUMMY_FIELD_COLOR,
+    srf: [],
+    ter: [],
+    pc2: [],
+    plt: [],
+    rgn: [],
+    fld: [],
+  };
+}
+
+function fieldHasContent(field: Field): boolean {
+  return (
+    field.srf.length > 0 ||
+    field.ter.length > 0 ||
+    field.pc2.length > 0 ||
+    field.plt.length > 0 ||
+    field.fld.length > 0
+  );
+}
+
+// Re-wraps a leaf Field inside the chain of unlimited-LOD FLD ancestors it was
+// found under, so that buildFieldSceneGeometry(chunk.field, null, ...) — which
+// always starts traversal from an identity root — reproduces the exact same
+// composed transform the leaf would have received in the original tree.
+function wrapWithAncestors(ancestors: FieldFld[], leaf: Field): Field {
+  let current = leaf;
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const wrapper = makeEmptyField();
+    wrapper.fld = [{ ...ancestors[i], fld: current }];
+    current = wrapper;
+  }
+  return current;
+}
+
+export function partitionFieldForLod(field: Field): {
+  base: Field;
+  lodChunks: Array<{ center: Vec3; lodDist: number; field: Field }>;
+} {
+  const lodChunks: Array<{ center: Vec3; lodDist: number; field: Field }> = [];
+  const root: PosAtt = { p: vec3(0, 0, 0), a: { h: 0, p: 0, b: 0 } };
+  const base = partitionFieldRecursive(field, root, [], lodChunks);
+  base.rgn = field.rgn;
+  return { base, lodChunks };
+}
+
+function partitionFieldRecursive(
+  field: Field,
+  worldPos: PosAtt,
+  ancestors: FieldFld[],
+  lodChunks: Array<{ center: Vec3; lodDist: number; field: Field }>
+): Field {
+  const base = makeEmptyField();
+
+  for (const fsrf of field.srf) {
+    if (isUnlimitedLod(fsrf.lodDist)) {
+      base.srf.push(fsrf);
+      continue;
+    }
+    const objPos = composePosAttSafe(fsrf.pos, worldPos, `srf:${fsrf.fn}:${fsrf.id}`);
+    if (objPos === null) continue;
+    const leaf = makeEmptyField();
+    leaf.srf.push(fsrf);
+    lodChunks.push({
+      center: objPos.p,
+      lodDist: fsrf.lodDist,
+      field: wrapWithAncestors(ancestors, leaf),
+    });
+  }
+
+  for (const fter of field.ter) {
+    if (isUnlimitedLod(fter.lodDist)) {
+      base.ter.push(fter);
+      continue;
+    }
+    const objPos = composePosAttSafe(fter.pos, worldPos, `ter:${fter.fn}:${fter.id}`);
+    if (objPos === null) continue;
+    const leaf = makeEmptyField();
+    leaf.ter.push(fter);
+    lodChunks.push({
+      center: objPos.p,
+      lodDist: fter.lodDist,
+      field: wrapWithAncestors(ancestors, leaf),
+    });
+  }
+
+  for (const fplt of field.plt) {
+    if (isUnlimitedLod(fplt.lodDist)) {
+      base.plt.push(fplt);
+      continue;
+    }
+    const objPos = composePosAttSafe(fplt.pos, worldPos, `plt:${fplt.fn}`);
+    if (objPos === null) continue;
+    const leaf = makeEmptyField();
+    leaf.plt.push(fplt);
+    lodChunks.push({
+      center: objPos.p,
+      lodDist: fplt.lodDist,
+      field: wrapWithAncestors(ancestors, leaf),
+    });
+  }
+
+  for (const fpc2 of field.pc2) {
+    if (isUnlimitedLod(fpc2.lodDist)) {
+      base.pc2.push(fpc2);
+      continue;
+    }
+    const objPos = composePosAttSafe(fpc2.pos, worldPos, `pc2:${fpc2.fn}`);
+    if (objPos === null) continue;
+    const leaf = makeEmptyField();
+    leaf.pc2.push(fpc2);
+    lodChunks.push({
+      center: objPos.p,
+      lodDist: fpc2.lodDist,
+      field: wrapWithAncestors(ancestors, leaf),
+    });
+  }
+
+  for (const child of field.fld) {
+    if (!child.fld) {
+      warnFieldGeometryOnce(
+        `fld:${child.fn}:missing`,
+        `[renderer] Skipping nested field with missing payload (${child.fn}).`,
+        child
+      );
+      continue;
+    }
+    const objPos = composePosAttSafe(child.pos, worldPos, `fld:${child.fn}`);
+    if (objPos === null) continue;
+
+    if (isUnlimitedLod(child.lodDist)) {
+      // Unlimited-LOD wrapper: recurse to pull any LOD-limited descendants into
+      // their own chunks, keeping only the (possibly pruned) remainder in base.
+      const childBase = partitionFieldRecursive(
+        child.fld,
+        objPos,
+        [...ancestors, child],
+        lodChunks
+      );
+      if (fieldHasContent(childBase)) {
+        base.fld.push({ ...child, fld: childBase });
+      }
+      continue;
+    }
+
+    // LOD-limited FLD: the entire subtree (unmodified) becomes a single chunk;
+    // nested LOD tags deeper inside are not independently evaluated because
+    // the whole subtree already shares this one distance gate.
+    const leaf = makeEmptyField();
+    leaf.fld.push(child);
+    lodChunks.push({
+      center: objPos.p,
+      lodDist: child.lodDist,
+      field: wrapWithAncestors(ancestors, leaf),
+    });
+  }
+
+  return base;
 }
 
 export function createPrimitiveBuckets(): PrimitiveBuckets {

@@ -260,6 +260,19 @@ export interface GpuSrf {
   twoSided: GpuPrimitive;
 }
 
+export interface GpuFieldLodChunk {
+  center: Vec3;
+  lodDist: number;
+  sceneLit: GpuPrimitive;
+  sceneShadow: GpuPrimitive;
+  sceneUnlit: GpuPrimitive;
+  sceneLines: GpuPrimitive;
+  scenePoints: GpuPrimitive;
+  overlayUnlit: GpuPrimitive;
+  overlayLines: GpuPrimitive;
+  overlayPoints: GpuPrimitive;
+}
+
 export interface GpuField {
   sceneLit: GpuPrimitive;
   sceneShadow: GpuPrimitive;
@@ -277,6 +290,7 @@ export interface GpuField {
   overlayUnlitBufferSize: number;
   overlayLinesBufferSize: number;
   overlayPointsBufferSize: number;
+  lodChunks: GpuFieldLodChunk[];
 }
 
 export interface GpuPrimitive {
