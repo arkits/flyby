@@ -1,4 +1,6 @@
-import { GameRuntime, type GameRuntimeOptions } from "../game-runtime";
+import { GameRuntime, type GameRuntimeOptions, type SimActor } from "../game-runtime";
+
+export type { GameRuntime, SimActor };
 
 export interface SimulationRuntime {
   start(): void;

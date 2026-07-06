@@ -165,4 +165,14 @@ describe("stepAircraftPhysics", () => {
     expect(v.grounded).toBe(true);
     expect(v.condition).toBe("ok");
   });
+
+  it("two aircraft step independently through the same pure function", () => {
+    const a = airborneAircraftFixture();
+    const b = airborneAircraftFixture();
+    b.position.x += 200;
+    stepAircraftPhysics(a, fullThrottleCommand(), 1 / 120, flatWorld);
+    stepAircraftPhysics(b, idleCommand(), 1 / 120, flatWorld);
+    expect(a.position.x).not.toBe(b.position.x);
+    expect(a.throttle).not.toBe(b.throttle);
+  });
 });

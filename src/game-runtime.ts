@@ -8,6 +8,8 @@ import type {
   MapEnvironment,
   PosAtt,
   SimulatorSpawnMode,
+  VehicleCommand,
+  VehicleKind,
   VehicleSpec,
   VehicleState,
   WorldSnapshot,
@@ -55,6 +57,43 @@ function emptySmokeGeometry(): { lit: Float32Array; lines: Float32Array } {
   };
 }
 
+// Sustained-cruise command applied to non-player actors each fixed step. Aircraft hold a
+// steady partial throttle with no control input; cars simply idle since traffic driving
+// behavior is out of scope for this task (spec/scenario wiring comes later).
+function neutralCommand(kind: VehicleKind): VehicleCommand {
+  return {
+    throttle: kind === "aircraft" ? 0.6 : 0,
+    brake: 0,
+    steer: 0,
+    pitch: 0,
+    roll: 0,
+    yaw: 0,
+    handbrake: 0,
+    boost: 0,
+    reset: false,
+  };
+}
+
+export interface SimActor {
+  vehicle: VehicleState;
+  previousPose: PosAtt;
+  snapshot: DynamicActorSnapshot;
+}
+
+function makeActor(spec: VehicleSpec, asset: ModelAsset, vehicle: VehicleState): SimActor {
+  const pose = posAttFromState(vehicle);
+  return {
+    vehicle,
+    previousPose: pose,
+    snapshot: {
+      key: spec.key,
+      kind: spec.kind,
+      gpuModel: asset.gpu,
+      transform: pose,
+    },
+  };
+}
+
 export class GameRuntime {
   private readonly options: GameRuntimeOptions;
 
@@ -68,11 +107,9 @@ export class GameRuntime {
 
   private readonly asset: ModelAsset;
 
-  private readonly actor: DynamicActorSnapshot;
-
-  private vehicle: VehicleState;
-
-  private previousPose: PosAtt;
+  // actors[0] is always the player: input-driven, and the one the camera/HUD/reset follow.
+  // Additional actors (added via addTrafficActor) are stepped with a neutral command.
+  private actors: SimActor[];
 
   private cameraMode: CameraMode = "chase";
 
@@ -86,41 +123,25 @@ export class GameRuntime {
 
   private readonly hudView: GameHudView;
 
-  private readonly physicsWorld: PhysicsWorld;
-
   constructor(options: GameRuntimeOptions) {
     this.options = options;
     this.worldQuery = new WorldQueryService(options.field);
-    this.physicsWorld = {
-      sampleGround: (point) => this.worldQuery.sampleGround(point),
-      resolveObstacle: (from, to) => this.worldQuery.raycastSegment(from, to, 28),
-      constrainPointAboveGround: (point, clearance) =>
-        this.worldQuery.constrainPointAboveGround(point, clearance),
-      isOnRunway: (point) =>
-        this.worldQuery.describeRunwayState(point, this.vehicle.attitude.h).runway !== null,
-    };
     this.gameplayInput = new GameplayInputController();
     this.debugInput = new DebugInputController(options.canvas);
     this.spec = resolveVehicleSpec(options.appMode, options.selectedAircraftFile);
     this.asset = fallbackAsset(this.spec, options.modelsByFile);
-    this.vehicle = createInitialVehicleState({
+    const vehicle = createInitialVehicleState({
       spec: this.spec,
       initialAltitude: options.initialAltitude,
       spawnMode: options.spawnMode,
       worldQuery: this.worldQuery,
     });
-    this.previousPose = posAttFromState(this.vehicle);
+    this.actors = [makeActor(this.spec, this.asset, vehicle)];
     this.cameraPose = {
-      posAtt: posAttFromState(this.vehicle),
-      target: { ...this.vehicle.position },
+      posAtt: posAttFromState(vehicle),
+      target: { ...vehicle.position },
       distance: this.spec.camera.chaseDistance,
       zoom: 1,
-    };
-    this.actor = {
-      key: this.spec.key,
-      kind: this.spec.kind,
-      gpuModel: this.asset.gpu,
-      transform: posAttFromState(this.vehicle),
     };
     this.options.hudRoot.className = "game-console";
     this.hudView = new GameHudView(this.options.hudRoot);
@@ -145,7 +166,9 @@ export class GameRuntime {
     if (!this.paused) {
       this.accumulator += frameDt;
       while (this.accumulator >= FIXED_STEP) {
-        this.previousPose = posAttFromState(this.vehicle);
+        for (const actor of this.actors) {
+          actor.previousPose = posAttFromState(actor.vehicle);
+        }
         this.step(FIXED_STEP);
         this.accumulator -= FIXED_STEP;
       }
@@ -168,57 +191,82 @@ export class GameRuntime {
     }
     if (this.debugInput.consumeResetVehicle()) {
       this.debugInput.resetCameraTrim();
-      this.vehicle = createInitialVehicleState({
+      const player = this.actors[0];
+      player.vehicle = createInitialVehicleState({
         spec: this.spec,
         initialAltitude: this.options.initialAltitude,
         spawnMode: this.options.spawnMode,
         worldQuery: this.worldQuery,
       });
-      this.previousPose = posAttFromState(this.vehicle);
+      player.previousPose = posAttFromState(player.vehicle);
     }
   }
 
+  // Builds a fresh PhysicsWorld bound to the given actor's vehicle so isOnRunway resolves
+  // heading against the actor currently being stepped, not just the player.
+  private makePhysicsWorld(vehicle: VehicleState): PhysicsWorld {
+    return {
+      sampleGround: (point) => this.worldQuery.sampleGround(point),
+      resolveObstacle: (from, to) => this.worldQuery.raycastSegment(from, to, 28),
+      constrainPointAboveGround: (point, clearance) =>
+        this.worldQuery.constrainPointAboveGround(point, clearance),
+      isOnRunway: (point) =>
+        this.worldQuery.describeRunwayState(point, vehicle.attitude.h).runway !== null,
+    };
+  }
+
   private step(dt: number): void {
-    if (this.vehicle.condition !== "crashed") {
-      const command = this.gameplayInput.sample(this.vehicle.spec.kind);
-      if (this.vehicle.spec.kind === "aircraft") {
-        stepAircraftPhysics(this.vehicle, command, dt, this.physicsWorld);
-      } else {
-        stepCarPhysics(this.vehicle, command, dt, this.physicsWorld);
+    this.actors.forEach((actor, index) => {
+      const vehicle = actor.vehicle;
+      if (vehicle.condition !== "crashed") {
+        const command =
+          index === 0
+            ? this.gameplayInput.sample(vehicle.spec.kind)
+            : neutralCommand(vehicle.spec.kind);
+        const world = this.makePhysicsWorld(vehicle);
+        if (vehicle.spec.kind === "aircraft") {
+          stepAircraftPhysics(vehicle, command, dt, world);
+        } else {
+          stepCarPhysics(vehicle, command, dt, world);
+        }
       }
-    }
+    });
+
+    const player = this.actors[0].vehicle;
     this.cameraPose = updateVehicleCamera({
       cameraMode: this.cameraMode,
       cameraPose: this.cameraPose,
-      vehiclePose: posAttFromState(this.vehicle),
-      vehicleVelocity: this.vehicle.linearVelocity,
-      vehicleSpec: this.vehicle.spec,
+      vehiclePose: posAttFromState(player),
+      vehicleVelocity: player.linearVelocity,
+      vehicleSpec: player.spec,
       debugTrim: this.debugInput.cameraTrim,
       worldQuery: this.worldQuery,
       dt,
     });
   }
 
-  private interpolatedTransform(alpha: number): PosAtt {
-    const current = posAttFromState(this.vehicle);
+  private interpolatedTransform(alpha: number, actor: SimActor): PosAtt {
+    const current = posAttFromState(actor.vehicle);
     return {
-      p: lerpVec3(this.previousPose.p, current.p, alpha),
+      p: lerpVec3(actor.previousPose.p, current.p, alpha),
       a: {
-        h: Math.round(lerpAngle16(this.previousPose.a.h, current.a.h, alpha)),
-        p: Math.round(lerpAngle16(this.previousPose.a.p, current.a.p, alpha)),
-        b: Math.round(lerpAngle16(this.previousPose.a.b, current.a.b, alpha)),
+        h: Math.round(lerpAngle16(actor.previousPose.a.h, current.a.h, alpha)),
+        p: Math.round(lerpAngle16(actor.previousPose.a.p, current.a.p, alpha)),
+        b: Math.round(lerpAngle16(actor.previousPose.a.b, current.a.b, alpha)),
       },
     };
   }
 
   private buildSnapshot(alpha: number): WorldSnapshot {
-    this.actor.transform = this.interpolatedTransform(alpha);
+    for (const actor of this.actors) {
+      actor.snapshot.transform = this.interpolatedTransform(alpha, actor);
+    }
     return {
       camera: this.cameraPose.posAtt,
       cameraZoom: this.cameraPose.zoom,
       environment: this.options.environment,
       gpuField: this.options.gpuField,
-      dynamicActors: [this.actor],
+      dynamicActors: this.actors.map((actor) => actor.snapshot),
       smokeGeometry: emptySmokeGeometry(),
       vaporGeometry: emptySmokeGeometry(),
     };
@@ -226,17 +274,22 @@ export class GameRuntime {
 
   private render(alpha: number): void {
     this.options.renderer.render(this.buildSnapshot(alpha));
+    const player = this.actors[0].vehicle;
     this.hudView.update({
-      vehicle: this.vehicle,
+      vehicle: player,
       cameraMode: this.cameraMode,
       paused: this.paused,
       spawnMode: this.options.spawnMode,
       aircraftName: this.spec.label,
       cameraDistance: this.cameraPose.distance,
-      runwayState: this.worldQuery.describeRunwayState(
-        this.vehicle.position,
-        this.vehicle.attitude.h
-      ),
+      runwayState: this.worldQuery.describeRunwayState(player.position, player.attitude.h),
     });
+  }
+
+  // Appends a non-player actor stepped with a neutral (sustained-cruise) command each fixed
+  // step. No UI wiring yet — this proves the runtime is multi-actor for later scenario/spec
+  // phases (spec/11+) that will spawn traffic.
+  addTrafficActor(spec: VehicleSpec, asset: ModelAsset, state: VehicleState): void {
+    this.actors.push(makeActor(spec, asset, state));
   }
 }
