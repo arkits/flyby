@@ -31,12 +31,19 @@ Verification performed in this audit:
   centerline and threshold markings again
 - smoke traversal order in `src/smoke.ts` matches the local `ASMOKE.C`
 - static field geometry is now uploaded once and reused across frames
+- dynamic aircraft / simulator actors now draw from prebuilt GPU SRF buffers
+  with per-actor model matrices
+- the browser support-ground ring now reuses its GPU buffer while the camera
+  remains inside the same snapped 120-unit cell
 - browser-only `freeFlight` and `drive` modes now sit on a separate fixed-step
   runtime instead of mutating the scripted flyby loop
 
 ### Current Blockers
 
 - low-FPS cadence still differs from the original draw-per-step flow
+- smoke / vapor geometry still rebuilds and uploads every rendered frame
+- broader runtime performance work remains for dynamic uploads, uniform churn,
+  and visibility rejection
 - the new browser vehicle modes are useful foundations, but they are adaptation
   work and should not be mistaken for parity evidence
 
@@ -188,28 +195,33 @@ uses depth testing to decide whether each ribbon or vapor segment belongs in
 front of or behind the aircraft instead of forcing the aircraft to sit on top
 of every smoke pass.
 
-### 4. Static Scene Rendering Is Still CPU-Rebuilt Every Frame
+### 4. Static Scene Rendering Has Been Split From Dynamic Runtime Work
 
-`src/renderer.ts` currently rebuilds:
+`src/renderer.ts` now uploads the static field scene once through
+`buildFieldGpuBuffer(...)`, and dynamic actors draw from prebuilt `GpuSrf`
+buffers using model matrices.
 
-- full field scene geometry
-- aircraft world-space geometry
+The renderer still rebuilds or rewrites:
+
 - camera-centered ground support geometry
 - smoke and vapor upload arrays
+- per-draw uniform blocks
 
-on every render step.
+The support-ground path now avoids that rebuild while the camera remains in the
+same snapped 120-unit cell with the same ground color.
 
-This leaves the browser path heavily CPU-bound and creates avoidable
-`Float32Array` churn on the hottest path.
+This is progress, but the browser path can still create avoidable `Float32Array`
+and uniform upload churn on the hottest path.
 
-### 5. The Code Already Pays for Prebuilt Aircraft GPU Buffers, but Does Not Use Them
+### 5. Prebuilt Aircraft GPU Buffers Are Now Used
 
-`src/main.ts` still prebuilds `GpuSrf` buffers for every aircraft at load time,
-and `state.gpuAircraft` is still tracked, but the renderer path consumes the
-CPU model and rebuilds transformed aircraft vertices per frame instead.
+`src/main.ts` prebuilds `GpuSrf` buffers for every aircraft at load time, and
+`src/flight.ts` passes the selected `state.gpuAircraft` into the
+`WorldSnapshot.dynamicActors` list. `src/renderer.ts` binds those GPU buffers
+and applies the actor transform through the model matrix uniform.
 
-This means startup cost is paid up front without getting the intended runtime
-benefit.
+That removes the earlier aircraft world-space rebuild path from the scripted
+flyby hot loop.
 
 ### 6. The Default Airport Raw Path Is Restored
 

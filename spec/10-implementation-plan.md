@@ -48,12 +48,17 @@ to `FLYBY2`.
   region data
 - the simulator path can now select multiple aircraft models instead of always
   forcing the hardcoded F-16 path
+- dynamic actors now draw from prebuilt SRF GPU buffers with model matrices
+  instead of rebuilding aircraft world-space geometry every frame
+- the camera-centered browser support-ground ring now reuses its vertex buffer
+  while the camera remains in the same snapped 120-unit cell
 
 ### Immediate Problems
 
-- the renderer is CPU-bound because it rebuilds most geometry every frame
 - live browser recapture is still needed after the dynamic-actor uniform fix
 - low-FPS cadence still differs from the original draw-per-step flow
+- dynamic smoke / vapor geometry still rebuilds and uploads every frame
+- per-draw uniform data is still rewritten every frame
 - aircraft systems are still shallow: no gear/flaps/airbrake/config-state layer
 - gameplay still revolves around one active player actor rather than a fuller
   multi-actor scenario model
@@ -114,9 +119,13 @@ and paying for work it already knows how to avoid.
 
 - Stop rebuilding static field geometry every frame.
 - Keep aircraft meshes in model space and draw them with model matrices or
-  instances instead of CPU-regenerating world-space vertices.
+  instances instead of CPU-regenerating world-space vertices. **Current status:**
+  dynamic actors now use prebuilt `GpuSrf` buffers and per-actor model matrices.
 - Keep dynamic smoke / vapor uploads on distinct GPU buffers and continue
   reducing per-frame buffer churn.
+- Reuse the camera-centered support-ground geometry while its snapped cell and
+  color are unchanged. **Current status:** the ground ring now caches by snapped
+  120-unit center and ground color.
 - Reuse typed arrays or staging arenas for dynamic geometry.
 - Add viewport / bounding-box rejection before tessellating off-screen SRF and
   terrain content.

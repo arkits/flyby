@@ -2,10 +2,40 @@
 
 import { describe, it, expect } from "vitest";
 import type { Color, PosAtt } from "./types";
-import { buildGroundRingGeometry } from "./renderer";
+import { buildGroundRingGeometry, makeGroundRingKey, snapGroundRingCoord } from "./renderer";
 import { vec3 } from "./math";
 
 describe("Ground ring geometry", () => {
+  it("uses the same cache key inside one snapped cell", () => {
+    const groundColor: Color = { r: 0.2, g: 0.4, b: 0.6 };
+    const first: PosAtt = {
+      p: vec3(10, 0, 20),
+      a: { h: 0, p: 0, b: 0 },
+    };
+    const second: PosAtt = {
+      p: vec3(35, 100, 45),
+      a: { h: 1000, p: 2000, b: 3000 },
+    };
+
+    expect(snapGroundRingCoord(first.p.x)).toBe(0);
+    expect(snapGroundRingCoord(second.p.x)).toBe(0);
+    expect(makeGroundRingKey(first, groundColor)).toBe(makeGroundRingKey(second, groundColor));
+  });
+
+  it("changes the cache key when the snapped cell changes", () => {
+    const groundColor: Color = { r: 0.2, g: 0.4, b: 0.6 };
+    const first: PosAtt = {
+      p: vec3(59, 0, 0),
+      a: { h: 0, p: 0, b: 0 },
+    };
+    const second: PosAtt = {
+      p: vec3(61, 0, 0),
+      a: { h: 0, p: 0, b: 0 },
+    };
+
+    expect(makeGroundRingKey(first, groundColor)).not.toBe(makeGroundRingKey(second, groundColor));
+  });
+
   it("generates geometry for camera at origin", () => {
     const eye: PosAtt = {
       p: vec3(0, 0, 0),
