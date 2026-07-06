@@ -1,11 +1,9 @@
 // Pure aircraft physics step, extracted verbatim from GameRuntime.stepAircraft (Task 6).
 
 import type { VehicleCommand, VehicleState } from "../../types";
-import { clampCameraPitch, wrapAngle16 } from "../../input";
 import {
   addVec3,
   clamp,
-  degreesToAngle16,
   expDamp,
   lengthVec3,
   lerp,
@@ -16,6 +14,7 @@ import {
   transformDirection,
   type PhysicsWorld,
 } from "./physics-math";
+import { integrateBodyRates } from "./attitude";
 
 export type { PhysicsWorld } from "./physics-math";
 
@@ -50,15 +49,16 @@ export function stepAircraftPhysics(
   vehicle.angularVelocity.y = expDamp(vehicle.angularVelocity.y, targetPitchRate, 5, dt);
   vehicle.angularVelocity.z = expDamp(vehicle.angularVelocity.z, targetRollRate, 6, dt);
 
-  vehicle.attitude.h = wrapAngle16(
-    vehicle.attitude.h + degreesToAngle16(vehicle.angularVelocity.x * dt)
+  const nextAttitude = integrateBodyRates(
+    vehicle.attitude,
+    vehicle.angularVelocity.x,
+    vehicle.angularVelocity.y,
+    vehicle.angularVelocity.z,
+    dt
   );
-  vehicle.attitude.p = clampCameraPitch(
-    vehicle.attitude.p + degreesToAngle16(vehicle.angularVelocity.y * dt)
-  );
-  vehicle.attitude.b = wrapAngle16(
-    vehicle.attitude.b + degreesToAngle16(vehicle.angularVelocity.z * dt)
-  );
+  vehicle.attitude.h = nextAttitude.h;
+  vehicle.attitude.p = nextAttitude.p;
+  vehicle.attitude.b = nextAttitude.b;
 
   const thrust = spec.thrust * vehicle.throttle + spec.boostThrust * vehicle.boost;
   const liftScale = clamp(1 - stall * 0.9, 0.08, 1);
