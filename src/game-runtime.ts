@@ -96,6 +96,8 @@ export class GameRuntime {
       resolveObstacle: (from, to) => this.worldQuery.raycastSegment(from, to, 28),
       constrainPointAboveGround: (point, clearance) =>
         this.worldQuery.constrainPointAboveGround(point, clearance),
+      isOnRunway: (point) =>
+        this.worldQuery.describeRunwayState(point, this.vehicle.attitude.h).runway !== null,
     };
     this.gameplayInput = new GameplayInputController();
     this.debugInput = new DebugInputController(options.canvas);
@@ -177,11 +179,13 @@ export class GameRuntime {
   }
 
   private step(dt: number): void {
-    const command = this.gameplayInput.sample(this.vehicle.spec.kind);
-    if (this.vehicle.spec.kind === "aircraft") {
-      stepAircraftPhysics(this.vehicle, command, dt, this.physicsWorld);
-    } else {
-      stepCarPhysics(this.vehicle, command, dt, this.physicsWorld);
+    if (this.vehicle.condition !== "crashed") {
+      const command = this.gameplayInput.sample(this.vehicle.spec.kind);
+      if (this.vehicle.spec.kind === "aircraft") {
+        stepAircraftPhysics(this.vehicle, command, dt, this.physicsWorld);
+      } else {
+        stepCarPhysics(this.vehicle, command, dt, this.physicsWorld);
+      }
     }
     this.cameraPose = updateVehicleCamera({
       cameraMode: this.cameraMode,

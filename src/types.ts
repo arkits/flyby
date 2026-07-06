@@ -511,6 +511,7 @@ export interface VehicleState {
   aoaDeg: number;
   wheelCompression: number[];
   wheelGrounded: boolean[];
+  condition: "ok" | "crashed";
 }
 
 export interface RunwayDefinition {

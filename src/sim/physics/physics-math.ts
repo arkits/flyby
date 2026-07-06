@@ -97,6 +97,7 @@ export interface PhysicsWorld {
   // Raw raycast between two points; returns null (or a non-obstacle hit) when unblocked.
   resolveObstacle(from: Vec3, to: Vec3): ObstacleHit | null;
   constrainPointAboveGround(point: Vec3, clearance: number): Vec3;
+  isOnRunway(point: Vec3): boolean;
 }
 
 // Moved from GameRuntime.resolveObstacleCollision. Mutates vehicle.linearVelocity

@@ -15,10 +15,20 @@ import {
   type PhysicsWorld,
 } from "./physics-math";
 import { integrateBodyRates } from "./attitude";
+import { classifyTouchdown } from "./touchdown";
 
 export type { PhysicsWorld } from "./physics-math";
 
 const RAD_TO_DEG = 180 / Math.PI;
+const ANGLE16_PER_DEGREE = 0x10000 / 360;
+
+// Converts an angle16 value (0..0xffff, wrapping) to signed degrees in [-180, 180).
+function angle16ToSignedDeg(angle16: number): number {
+  let wrapped = angle16 % 0x10000;
+  if (wrapped < 0) wrapped += 0x10000;
+  if (wrapped >= 0x8000) wrapped -= 0x10000;
+  return wrapped / ANGLE16_PER_DEGREE;
+}
 
 export function stepAircraftPhysics(
   vehicle: VehicleState,
@@ -82,11 +92,28 @@ export function stepAircraftPhysics(
     vehicle.linearVelocity = mulVec3(normalizeVec3(vehicle.linearVelocity), maxSpeed);
   }
 
+  const wasGrounded = vehicle.grounded;
+  const sinkRate = -vehicle.linearVelocity.y;
+
   const ground = world.sampleGround(vehicle.position);
   let nextPosition = addVec3(vehicle.position, mulVec3(vehicle.linearVelocity, dt));
   nextPosition = resolveObstacleCollision(vehicle, nextPosition, 3.5, world);
   if (ground.hit && nextPosition.y <= ground.height + 6) {
     nextPosition.y = ground.height + 6;
+
+    if (!wasGrounded) {
+      const groundSpeed = Math.hypot(vehicle.linearVelocity.x, vehicle.linearVelocity.z);
+      const bankDeg = Math.abs(angle16ToSignedDeg(vehicle.attitude.b));
+      const pitchDeg = angle16ToSignedDeg(vehicle.attitude.p);
+      const onRunway = world.isOnRunway(nextPosition);
+      const result = classifyTouchdown({ sinkRate, groundSpeed, bankDeg, pitchDeg, onRunway });
+      if (result === "crashed") {
+        vehicle.condition = "crashed";
+        vehicle.linearVelocity = { x: 0, y: 0, z: 0 };
+        vehicle.angularVelocity = { x: 0, y: 0, z: 0 };
+      }
+    }
+
     vehicle.linearVelocity.y = Math.max(0, vehicle.linearVelocity.y);
     vehicle.grounded = true;
   } else {

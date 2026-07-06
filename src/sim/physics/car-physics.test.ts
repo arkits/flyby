@@ -58,6 +58,7 @@ function groundedCarFixture(): VehicleState {
     aoaDeg: 0,
     wheelCompression: [0, 0, 0, 0],
     wheelGrounded: [true, true, true, true],
+    condition: "ok",
   };
 }
 
@@ -93,6 +94,7 @@ const flatWorld: PhysicsWorld = {
   sampleGround: () => ({ hit: true, height: 0 }),
   resolveObstacle: () => null,
   constrainPointAboveGround: (point) => point,
+  isOnRunway: () => true,
 };
 
 describe("stepCarPhysics", () => {
@@ -131,6 +133,7 @@ describe("stepCarPhysics", () => {
         kind: "obstacle",
       }),
       constrainPointAboveGround: (point) => point,
+      isOnRunway: () => true,
     };
     stepCarPhysics(v, idleCommand(), 1 / 120, blockedWorld);
     expect(v.position.x).toBeCloseTo(-1.5 + -1 * 1.5, 5);

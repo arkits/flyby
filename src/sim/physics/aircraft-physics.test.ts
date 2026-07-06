@@ -53,6 +53,7 @@ function airborneAircraftFixture(): VehicleState {
     aoaDeg: 0,
     wheelCompression: [],
     wheelGrounded: [],
+    condition: "ok",
   };
 }
 
@@ -88,6 +89,7 @@ const flatWorld: PhysicsWorld = {
   sampleGround: () => ({ hit: true, height: 0 }),
   resolveObstacle: () => null,
   constrainPointAboveGround: (point) => point,
+  isOnRunway: () => true,
 };
 
 describe("stepAircraftPhysics", () => {
@@ -132,6 +134,7 @@ describe("stepAircraftPhysics", () => {
         kind: "obstacle",
       }),
       constrainPointAboveGround: (point) => point,
+      isOnRunway: () => true,
     };
     stepAircraftPhysics(v, idleCommand(), 1 / 120, blockedWorld);
     // Position is derived directly from the hit point + normal * clearance,
@@ -141,5 +144,25 @@ describe("stepAircraftPhysics", () => {
     const postHitSpeed = Math.hypot(v.linearVelocity.x, v.linearVelocity.y, v.linearVelocity.z);
     expect(postHitSpeed).toBeLessThan(preHitSpeed * 0.3);
     expect(v.linearVelocity.y).toBeGreaterThanOrEqual(0);
+  });
+
+  it("crashes on a steep dive into flat ground and zeroes velocity", () => {
+    const v = airborneAircraftFixture();
+    v.position.y = 5;
+    v.linearVelocity = { x: 0, y: -50, z: 60 };
+    stepAircraftPhysics(v, idleCommand(), 1 / 120, flatWorld);
+    expect(v.grounded).toBe(true);
+    expect(v.condition).toBe("crashed");
+    expect(v.linearVelocity).toEqual({ x: 0, y: 0, z: 0 });
+    expect(v.angularVelocity).toEqual({ x: 0, y: 0, z: 0 });
+  });
+
+  it("leaves condition ok on a gentle on-runway touchdown", () => {
+    const v = airborneAircraftFixture();
+    v.position.y = 5;
+    v.linearVelocity = { x: 0, y: -2, z: 20 };
+    stepAircraftPhysics(v, idleCommand(), 1 / 120, flatWorld);
+    expect(v.grounded).toBe(true);
+    expect(v.condition).toBe("ok");
   });
 });

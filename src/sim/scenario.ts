@@ -39,6 +39,7 @@ export function createInitialVehicleState(options: VehicleSpawnOptions): Vehicle
         aoaDeg: 0,
         wheelCompression: [],
         wheelGrounded: [],
+        condition: "ok",
       };
     }
 
@@ -69,6 +70,7 @@ export function createInitialVehicleState(options: VehicleSpawnOptions): Vehicle
         aoaDeg: 0,
         wheelCompression: [],
         wheelGrounded: [],
+        condition: "ok",
       };
     }
 
@@ -89,6 +91,7 @@ export function createInitialVehicleState(options: VehicleSpawnOptions): Vehicle
       aoaDeg: 0,
       wheelCompression: [],
       wheelGrounded: [],
+      condition: "ok",
     };
   }
 
@@ -113,5 +116,6 @@ export function createInitialVehicleState(options: VehicleSpawnOptions): Vehicle
     aoaDeg: 0,
     wheelCompression: Array.from({ length: spec.car?.wheels.length ?? 0 }, () => 0),
     wheelGrounded: Array.from({ length: spec.car?.wheels.length ?? 0 }, () => true),
+    condition: "ok",
   };
 }

@@ -12,6 +12,7 @@ function model(): GameHudModel {
       stall: 0.125,
       steer: 0,
       wheelCompression: [0, 0, 0, 0],
+      condition: "ok",
     } as GameHudModel["vehicle"],
     cameraMode: "chase",
     paused: false,
@@ -31,5 +32,12 @@ describe("buildGameHudStrings", () => {
     expect(s.primary).toBe("alt 152.3 m | spawn runway");
     expect(s.secondary).toBe("aoa 4.3 deg | stall 13%");
     expect(s.runway).toBe("rw off-field");
+  });
+
+  it("shows the crashed state and reset hint when the vehicle has crashed", () => {
+    const m = model();
+    m.vehicle.condition = "crashed";
+    const s = buildGameHudStrings(m);
+    expect(s.state).toBe("crashed — press R");
   });
 });

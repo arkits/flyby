@@ -50,7 +50,7 @@ export function buildGameHudStrings(model: GameHudModel): GameHudStrings {
     badge: cameraMode,
     speed: `${speedString(vehicle)} m/s`,
     rpm: vehicle.engineRpm.toFixed(0),
-    state: paused ? "paused" : "live",
+    state: vehicle.condition === "crashed" ? "crashed — press R" : paused ? "paused" : "live",
     camera: `${cameraDistance.toFixed(1)} m`,
     primary,
     secondary,
