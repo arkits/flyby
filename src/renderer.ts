@@ -49,13 +49,14 @@ const SHADOW_GROUND_Y = 0.05;
 const SHADOW_COLOR: Color = { r: 0.05, g: 0.08, b: 0.05 };
 const GROUND_RING_SEGMENTS = [14, 16, 18, 20];
 const GROUND_RING_RADII = [480, 1400, 3600, 8600];
+const GROUND_RING_SNAP = 120;
 
 const srfTriangulationCache = new WeakMap<SrfPolygon, number[]>();
 const pc2TriangulationCache = new WeakMap<Pc2Object, number[]>();
 const fieldGeometryWarnings = new Set<string>();
 
 export class Renderer {
-  private static readonly UNIFORM_FLOAT_COUNT = 140;
+  static readonly UNIFORM_FLOAT_COUNT = 140;
   private static readonly UNIFORM_BYTE_SIZE = Renderer.UNIFORM_FLOAT_COUNT * 4;
   private static readonly MAX_UNIFORM_DRAWS = 64;
 
@@ -91,6 +92,7 @@ export class Renderer {
   groundBuffer!: GPUBuffer;
   groundVertCount = 0;
   groundBufferSize = { value: 0 };
+  private groundRingKey = "";
 
   // Ring buffer system for smoke/vapor to eliminate per-frame reallocation
   private readonly RING_BUFFER_COUNT = 3;
@@ -102,6 +104,9 @@ export class Renderer {
 
   private width = 0;
   private height = 0;
+
+  private frameTemplate: Float32Array | null = null;
+  private drawScratch = new Float32Array(Renderer.UNIFORM_FLOAT_COUNT);
 
   private initRingBuffers(): void {
     this.smokeBufferRing = Array(this.RING_BUFFER_COUNT)
@@ -808,120 +813,30 @@ export class Renderer {
 
   // --- Uniform Updates ---
 
-  private makeUniformData(
-    viewProj: Float32Array,
-    model: Float32Array,
-    eye: PosAtt,
-    prj: Projection,
-    environment: MapEnvironment
-  ): Float32Array {
-    const basis = getCameraBasis(eye);
-    const data = new Float32Array(Renderer.UNIFORM_FLOAT_COUNT);
-    data.set(viewProj, 0);
-    data.set(model, 16);
-
-    writeVec4(data, 32, basis.right.x, basis.right.y, basis.right.z, 0);
-    writeVec4(data, 36, basis.up.x, basis.up.y, basis.up.z, 0);
-    writeVec4(data, 40, basis.forward.x, basis.forward.y, basis.forward.z, 0);
-    writeVec4(data, 44, eye.p.x, eye.p.y, eye.p.z, 0);
-    writeVec4(
-      data,
-      48,
-      (this.width * 0.5) / prj.magx,
-      (this.height * 0.5) / prj.magy,
-      this.width,
-      this.height
-    );
-    writeVec4(
-      data,
-      52,
-      environment.keyLight.direction.x,
-      environment.keyLight.direction.y,
-      environment.keyLight.direction.z,
-      environment.keyLight.intensity
-    );
-    writeColor4(data, 56, environment.keyLight.color, environment.keyLight.shadowStrength);
-    writeColor4(data, 60, environment.hemisphere.skyColor, environment.hemisphere.intensity);
-    writeColor4(data, 64, environment.hemisphere.groundColor, environment.hemisphere.balance);
-    writeColor4(data, 68, environment.fog.color, 0);
-    writeVec4(
-      data,
-      72,
-      environment.fog.start,
-      environment.fog.end,
-      environment.fog.density,
-      environment.fog.heightFalloff
-    );
-    writeColor4(data, 76, environment.sky.topColor, 0);
-    writeColor4(data, 80, environment.sky.horizonColor, 0);
-    writeColor4(data, 84, environment.sky.bottomColor, 0);
-    writeVec4(data, 88, environment.sky.curve, environment.sky.glow, skyModeId(environment), 0);
-    writeColor4(data, 92, environment.cloud.color, 0);
-    writeColor4(data, 96, environment.cloud.shadowColor, 0);
-    writeVec4(
-      data,
-      100,
-      environment.cloud.coverage,
-      environment.cloud.softness,
-      environment.cloud.scale,
-      environment.cloud.bandScale
-    );
-    writeVec4(
-      data,
-      104,
-      environment.cloud.speed,
-      environment.cloud.density,
-      environment.cloud.height,
-      0
-    );
-    writeColor4(data, 108, environment.ground.primary, 0);
-    writeColor4(data, 112, environment.ground.secondary, 0);
-    writeColor4(data, 116, environment.ground.accent, 0);
-    writeColor4(data, 120, environment.ground.paved, 0);
-    writeVec4(
-      data,
-      124,
-      environment.ground.detailScale,
-      environment.ground.breakupScale,
-      environment.ground.stripScale,
-      environment.ground.patchScale
-    );
-    writeVec4(
-      data,
-      128,
-      environment.ground.pavementBias,
-      environment.ground.shoulderDepth,
-      mapVariantId(environment),
-      0
-    );
-    writeColor4(data, 132, environment.emissive.color, 0);
-    writeVec4(
-      data,
-      136,
-      environment.emissive.strength,
-      environment.emissive.threshold,
-      environment.emissive.saturationBoost,
-      0
-    );
-    return data;
-  }
-
   private bindFrameUniforms(
     passEncoder: GPURenderPassEncoder,
     slotRef: { value: number },
-    viewProj: Float32Array,
+    _viewProj: Float32Array,
     model: Float32Array,
-    eye: PosAtt,
-    prj: Projection,
-    environment: MapEnvironment
+    _eye: PosAtt,
+    _prj: Projection,
+    _environment: MapEnvironment
   ): void {
     const slot = slotRef.value;
     if (slot >= Renderer.MAX_UNIFORM_DRAWS) {
       throw new Error(`Frame exceeded uniform draw budget (${Renderer.MAX_UNIFORM_DRAWS})`);
     }
-    const data = this.makeUniformData(viewProj, model, eye, prj, environment);
+    if (!this.frameTemplate) {
+      throw new Error("bindFrameUniforms called before frameTemplate was built for this frame");
+    }
+    this.drawScratch.set(this.frameTemplate);
+    this.drawScratch.set(model, 16);
     const offset = slot * this.uniformStride;
-    this.device.queue.writeBuffer(this.uniformBuffer, offset, data as Float32Array<ArrayBuffer>);
+    this.device.queue.writeBuffer(
+      this.uniformBuffer,
+      offset,
+      this.drawScratch as Float32Array<ArrayBuffer>
+    );
     passEncoder.setBindGroup(0, this.uniformBindGroup, [offset]);
     slotRef.value += 1;
   }
@@ -948,20 +863,32 @@ export class Renderer {
     const viewProj = buildViewProjMatrix(eye, prj);
     const identity = buildModelMatrix({ p: vec3(0, 0, 0), a: { h: 0, p: 0, b: 0 } });
     const uniformSlot = { value: 0 };
+    this.frameTemplate = buildFrameUniformTemplate(
+      viewProj,
+      eye,
+      prj,
+      environment,
+      this.width,
+      this.height
+    );
 
     const commandEncoder = this.device.createCommandEncoder();
     const textureView = this.context.getCurrentTexture().createView();
-    const groundPlaneVerts = buildGroundRingGeometry(eye, environment.ground.primary);
-    if (groundPlaneVerts.length > 0) {
-      this.groundBuffer = this.updateOrCreateBuffer(
-        groundPlaneVerts,
-        this.groundBuffer,
-        this.groundBufferSize,
-        "ground-plane"
-      );
-      this.groundVertCount = groundPlaneVerts.length / UNLIT_STRIDE;
-    } else {
-      this.groundVertCount = 0;
+    const groundRingKey = makeGroundRingKey(eye, environment.ground.primary);
+    if (groundRingKey !== this.groundRingKey) {
+      const groundPlaneVerts = buildGroundRingGeometry(eye, environment.ground.primary);
+      if (groundPlaneVerts.length > 0) {
+        this.groundBuffer = this.updateOrCreateBuffer(
+          groundPlaneVerts,
+          this.groundBuffer,
+          this.groundBufferSize,
+          "ground-plane"
+        );
+        this.groundVertCount = groundPlaneVerts.length / UNLIT_STRIDE;
+      } else {
+        this.groundVertCount = 0;
+      }
+      this.groundRingKey = groundRingKey;
     }
 
     const passEncoder = commandEncoder.beginRenderPass({
@@ -1345,10 +1272,102 @@ export function getCameraBasis(eye: PosAtt): { right: Vec3; up: Vec3; forward: V
   return { right, up, forward };
 }
 
+export function buildFrameUniformTemplate(
+  viewProj: Float32Array,
+  eye: PosAtt,
+  prj: Projection,
+  environment: MapEnvironment,
+  width: number,
+  height: number
+): Float32Array {
+  const basis = getCameraBasis(eye);
+  const data = new Float32Array(Renderer.UNIFORM_FLOAT_COUNT);
+  data.set(viewProj, 0);
+  // floats 16..31 (model matrix) intentionally left zero; patched per draw
+
+  writeVec4(data, 32, basis.right.x, basis.right.y, basis.right.z, 0);
+  writeVec4(data, 36, basis.up.x, basis.up.y, basis.up.z, 0);
+  writeVec4(data, 40, basis.forward.x, basis.forward.y, basis.forward.z, 0);
+  writeVec4(data, 44, eye.p.x, eye.p.y, eye.p.z, 0);
+  writeVec4(data, 48, (width * 0.5) / prj.magx, (height * 0.5) / prj.magy, width, height);
+  writeVec4(
+    data,
+    52,
+    environment.keyLight.direction.x,
+    environment.keyLight.direction.y,
+    environment.keyLight.direction.z,
+    environment.keyLight.intensity
+  );
+  writeColor4(data, 56, environment.keyLight.color, environment.keyLight.shadowStrength);
+  writeColor4(data, 60, environment.hemisphere.skyColor, environment.hemisphere.intensity);
+  writeColor4(data, 64, environment.hemisphere.groundColor, environment.hemisphere.balance);
+  writeColor4(data, 68, environment.fog.color, 0);
+  writeVec4(
+    data,
+    72,
+    environment.fog.start,
+    environment.fog.end,
+    environment.fog.density,
+    environment.fog.heightFalloff
+  );
+  writeColor4(data, 76, environment.sky.topColor, 0);
+  writeColor4(data, 80, environment.sky.horizonColor, 0);
+  writeColor4(data, 84, environment.sky.bottomColor, 0);
+  writeVec4(data, 88, environment.sky.curve, environment.sky.glow, skyModeId(environment), 0);
+  writeColor4(data, 92, environment.cloud.color, 0);
+  writeColor4(data, 96, environment.cloud.shadowColor, 0);
+  writeVec4(
+    data,
+    100,
+    environment.cloud.coverage,
+    environment.cloud.softness,
+    environment.cloud.scale,
+    environment.cloud.bandScale
+  );
+  writeVec4(
+    data,
+    104,
+    environment.cloud.speed,
+    environment.cloud.density,
+    environment.cloud.height,
+    0
+  );
+  writeColor4(data, 108, environment.ground.primary, 0);
+  writeColor4(data, 112, environment.ground.secondary, 0);
+  writeColor4(data, 116, environment.ground.accent, 0);
+  writeColor4(data, 120, environment.ground.paved, 0);
+  writeVec4(
+    data,
+    124,
+    environment.ground.detailScale,
+    environment.ground.breakupScale,
+    environment.ground.stripScale,
+    environment.ground.patchScale
+  );
+  writeVec4(
+    data,
+    128,
+    environment.ground.pavementBias,
+    environment.ground.shoulderDepth,
+    mapVariantId(environment),
+    0
+  );
+  writeColor4(data, 132, environment.emissive.color, 0);
+  writeVec4(
+    data,
+    136,
+    environment.emissive.strength,
+    environment.emissive.threshold,
+    environment.emissive.saturationBoost,
+    0
+  );
+  return data;
+}
+
 export function buildGroundRingGeometry(eye: PosAtt, groundColor: Color): Float32Array {
   const verts: number[] = [];
-  const centerX = Math.round(eye.p.x / 120) * 120;
-  const centerZ = Math.round(eye.p.z / 120) * 120;
+  const centerX = snapGroundRingCoord(eye.p.x);
+  const centerZ = snapGroundRingCoord(eye.p.z);
   const y = -0.08;
 
   let inner = 0;
@@ -1381,6 +1400,20 @@ export function buildGroundRingGeometry(eye: PosAtt, groundColor: Color): Float3
   }
 
   return new Float32Array(verts);
+}
+
+export function snapGroundRingCoord(value: number): number {
+  return Math.round(value / GROUND_RING_SNAP) * GROUND_RING_SNAP;
+}
+
+export function makeGroundRingKey(eye: PosAtt, groundColor: Color): string {
+  return [
+    snapGroundRingCoord(eye.p.x),
+    snapGroundRingCoord(eye.p.z),
+    groundColor.r,
+    groundColor.g,
+    groundColor.b,
+  ].join(":");
 }
 
 function pushSrfVertex(
