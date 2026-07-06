@@ -51,11 +51,13 @@ import {
   drawSmoke,
 } from "./smoke";
 import { FloatWriter } from "./float-writer";
+import { planFrameSteps } from "./frame-pacing";
 
 let lastTime = 0;
 let timeScale = 1.0;
 let timeAccumulator = 0;
 const SIMULATION_STEP = 0.02;
+const MAX_STEPS_PER_FRAME = 5;
 const CAMERA_CONTROL_TILT_LIMIT_DEG = 80;
 const CAMERA_CONTROL_ZOOM_STEP = 0.1;
 const TELEMETRY_CHARTS = [
@@ -1505,13 +1507,14 @@ export function flyByMain(
         timeAccumulator += frameDt;
       }
 
-      if (timeAccumulator >= SIMULATION_STEP) {
-        drawScreen(state, renderer);
+      const plan = planFrameSteps(timeAccumulator, SIMULATION_STEP, MAX_STEPS_PER_FRAME);
+      if (plan.steps > 0) {
         updateDebugOverlay(state, timeAccumulator);
-        while (!state.quitFlag && timeAccumulator >= SIMULATION_STEP) {
+        for (let i = 0; i < plan.steps && !state.quitFlag; i++) {
+          drawScreen(state, renderer); // draw the current state, then advance — FLYBY.C order
           stepSimulation(state, SIMULATION_STEP);
-          timeAccumulator -= SIMULATION_STEP;
         }
+        timeAccumulator = plan.remainder;
       }
     }
 

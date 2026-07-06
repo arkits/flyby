@@ -140,27 +140,27 @@ not parity evidence.
 
 ## Parity Matrix
 
-| Area                             | Original                                                                  | Current Port                                                                                             | Status                   |
-| -------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------ |
-| `flyby.inf` loading              | field, smoke mode, altitude, aircraft list                                | Ported                                                                                                   | Good                     |
-| Maneuver scripts                 | straight, roll, loop, climb, eight, 360                                   | Ported structurally                                                                                      | Good                     |
-| Motion constants                 | `100 units/sec`, original pitch/bank/turn rates                           | Ported                                                                                                   | Needs runtime validation |
-| Camera look-at                   | `BiVectorToHeadPitch` every frame                                         | Ported; debug HUD also exposes non-parity `Third Person`, `Top Down Follow`, and `Top Down Static` views | Needs visual validation  |
-| Fixed-step pacing                | `PassedTime()` waits for at least `0.02s` and each accepted step is drawn | Browser fixed-step accumulator exists, but batched stepping still coalesces draws                        | Partial parity           |
-| SRF parser                       | vertices, faces, normals, twist, bbox                                     | Ported                                                                                                   | Good                     |
-| FLD parser                       | `SRF`, `TER`, `PC2`, `PLT`, `RGN`, `FLD`, `LOD`                           | Ported                                                                                                   | Good                     |
-| PC2 parser                       | `PST`, `PLL`, `LSQ`, `PLG`, `DST`                                         | Ported                                                                                                   | Good                     |
-| Terrain parser                   | block mesh + side walls                                                   | Ported                                                                                                   | Good                     |
-| Recursive field traversal        | nested `FLD` composition                                                  | Ported                                                                                                   | Good                     |
-| `PC2` vs `PLT` draw path         | overlay vs inserted scene object, with painter-ordered PC2 map drawing    | Ported                                                                                                   | Good                     |
-| Field runtime helpers            | region, elevation, SRF collision                                          | Implemented                                                                                              | Partial parity           |
-| Smoke class / instance model     | Aurora-style data layout                                                  | Ported                                                                                                   | Good                     |
-| Smoke traversal order            | backward stepping over tips in `ASMOKE.C`                                 | Matches local source                                                                                     | Good                     |
-| Smoke color transition edge path | literal `ASMOKE.C` branch semantics                                       | Current code uses a safer browser interpretation                                                         | Unvalidated edge case    |
-| Raw default airport              | original `AIRPORT.FLD` layout and colors                                  | Default browser airport now uses raw asset counts                                                        | Partial parity           |
-| Default lighting / ground-sky    | field colors + split horizon + eye-relative light                         | Environment descriptor, procedural sky, fog, and directional light                                       | Browser adaptation       |
-| `flyby2_s` aircraft inventory    | `FLYBY2_S.INF` list                                                       | Source list now matches original 22-aircraft bundle                                                      | Good                     |
-| Browser build                    | should compile cleanly                                                    | Verified with `bun run build`                                                                            | Good                     |
+| Area                             | Original                                                                  | Current Port                                                                                                                                                                       | Status                   |
+| -------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| `flyby.inf` loading              | field, smoke mode, altitude, aircraft list                                | Ported                                                                                                                                                                             | Good                     |
+| Maneuver scripts                 | straight, roll, loop, climb, eight, 360                                   | Ported structurally                                                                                                                                                                | Good                     |
+| Motion constants                 | `100 units/sec`, original pitch/bank/turn rates                           | Ported                                                                                                                                                                             | Needs runtime validation |
+| Camera look-at                   | `BiVectorToHeadPitch` every frame                                         | Ported; debug HUD also exposes non-parity `Third Person`, `Top Down Follow`, and `Top Down Static` views                                                                           | Needs visual validation  |
+| Fixed-step pacing                | `PassedTime()` waits for at least `0.02s` and each accepted step is drawn | Draws per accepted `0.02s` slice via `planFrameSteps`, capped at 5/frame; only the last draw in an overloaded RAF is presented (residual adaptation); capture verification pending | Partial parity           |
+| SRF parser                       | vertices, faces, normals, twist, bbox                                     | Ported                                                                                                                                                                             | Good                     |
+| FLD parser                       | `SRF`, `TER`, `PC2`, `PLT`, `RGN`, `FLD`, `LOD`                           | Ported                                                                                                                                                                             | Good                     |
+| PC2 parser                       | `PST`, `PLL`, `LSQ`, `PLG`, `DST`                                         | Ported                                                                                                                                                                             | Good                     |
+| Terrain parser                   | block mesh + side walls                                                   | Ported                                                                                                                                                                             | Good                     |
+| Recursive field traversal        | nested `FLD` composition                                                  | Ported                                                                                                                                                                             | Good                     |
+| `PC2` vs `PLT` draw path         | overlay vs inserted scene object, with painter-ordered PC2 map drawing    | Ported                                                                                                                                                                             | Good                     |
+| Field runtime helpers            | region, elevation, SRF collision                                          | Implemented                                                                                                                                                                        | Partial parity           |
+| Smoke class / instance model     | Aurora-style data layout                                                  | Ported                                                                                                                                                                             | Good                     |
+| Smoke traversal order            | backward stepping over tips in `ASMOKE.C`                                 | Matches local source                                                                                                                                                               | Good                     |
+| Smoke color transition edge path | literal `ASMOKE.C` branch semantics                                       | Current code uses a safer browser interpretation                                                                                                                                   | Unvalidated edge case    |
+| Raw default airport              | original `AIRPORT.FLD` layout and colors                                  | Default browser airport now uses raw asset counts                                                                                                                                  | Partial parity           |
+| Default lighting / ground-sky    | field colors + split horizon + eye-relative light                         | Environment descriptor, procedural sky, fog, and directional light                                                                                                                 | Browser adaptation       |
+| `flyby2_s` aircraft inventory    | `FLYBY2_S.INF` list                                                       | Source list now matches original 22-aircraft bundle                                                                                                                                | Good                     |
+| Browser build                    | should compile cleanly                                                    | Verified with `bun run build`                                                                                                                                                      | Good                     |
 
 ## Source-Audited Findings
 
@@ -285,6 +285,21 @@ coalesces multiple simulation advances behind a single presented frame.
 
 The fixed-step browser loop is better than tying motion directly to every RAF,
 but it is still only partial parity with the original cadence.
+
+**Update (Task 5):** `mainLoop` in `src/flight.ts` now calls `planFrameSteps`
+(`src/frame-pacing.ts`) and, for each accepted `0.02s` slice (capped at
+`MAX_STEPS_PER_FRAME = 5`), draws the current state and then advances the
+simulation — matching the `DrawScreen` → `PassedTime()` → advance order in
+`FlyByAhead`/`FlyByPitch`/`FlyByBank`/`FlyByTurn` in `FLYBY2/flyby2/FLYBY.C`.
+The residual adaptation: a single RAF can only present one frame, so when more
+than one slice is accepted in the same RAF (i.e. `overloaded` or multiple
+steps), only the last of the per-step draws is actually visible on screen —
+the earlier draws in that batch are overwritten before the browser presents.
+This differs from the original, which runs on a loop where every `DrawScreen`
+call reaches the display. Deterministic before/after parity captures
+(`bun run capture:parity`) to confirm identical single-step frames are still
+pending and are expected to be run as part of the live-capture pass (see Task
+10); this note records the code-level change only.
 
 ### 10. Smoke Traversal Itself Is Not the Missing Parity Item Previously Claimed
 
