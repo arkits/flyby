@@ -19,7 +19,7 @@ import { convLtoG, cos16, makeTrigonomy, rotFastLtoG, rotGtoL, sin16, vec3 } fro
 import { clampCameraPitch, downloadFrame, wrapAngle16 } from "./input";
 import { Renderer } from "./renderer";
 import { updateVehicleCamera } from "./sim/camera";
-import { buildGameHudMarkup } from "./sim/hud";
+import { GameHudView } from "./sim/hud";
 import { DebugInputController, GameplayInputController } from "./sim/input";
 import { createInitialVehicleState } from "./sim/scenario";
 import { fallbackAsset, type ModelAsset, resolveVehicleSpec } from "./sim/vehicle-registry";
@@ -164,6 +164,8 @@ export class GameRuntime {
 
   private lastTime = 0;
 
+  private readonly hudView: GameHudView;
+
   constructor(options: GameRuntimeOptions) {
     this.options = options;
     this.worldQuery = new WorldQueryService(options.field);
@@ -191,6 +193,7 @@ export class GameRuntime {
       transform: posAttFromState(this.vehicle),
     };
     this.options.hudRoot.className = "game-console";
+    this.hudView = new GameHudView(this.options.hudRoot);
     this.options.helpOverlay.textContent =
       "P pause  C camera  drag trim  wheel zoom  R reset  T capture";
     this.options.helpOverlay.classList.add("is-visible");
@@ -512,7 +515,7 @@ export class GameRuntime {
 
   private render(alpha: number): void {
     this.options.renderer.render(this.buildSnapshot(alpha));
-    this.options.hudRoot.innerHTML = buildGameHudMarkup({
+    this.hudView.update({
       vehicle: this.vehicle,
       cameraMode: this.cameraMode,
       paused: this.paused,

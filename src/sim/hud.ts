@@ -18,7 +18,19 @@ export interface GameHudModel {
   runwayState: RunwayApproachState;
 }
 
-export function buildGameHudMarkup(model: GameHudModel): string {
+export interface GameHudStrings {
+  title: string;
+  badge: string;
+  speed: string;
+  rpm: string;
+  state: string;
+  camera: string;
+  primary: string;
+  secondary: string;
+  runway: string;
+}
+
+export function buildGameHudStrings(model: GameHudModel): GameHudStrings {
   const { vehicle, cameraMode, paused, spawnMode, aircraftName, cameraDistance, runwayState } =
     model;
   const primary =
@@ -33,19 +45,60 @@ export function buildGameHudMarkup(model: GameHudModel): string {
     ? `rw ${runwayState.runway.key} | ctr ${runwayState.lateralOffset.toFixed(1)} m | thr ${runwayState.distanceToThreshold.toFixed(0)} m | hdg ${runwayState.headingErrorDeg.toFixed(1)} deg`
     : "rw off-field";
 
-  return `
-    <div class="game-console__header">
-      <span class="game-console__title">${aircraftName}</span>
-      <span class="game-console__badge">${cameraMode}</span>
-    </div>
-    <div class="game-console__grid">
-      <div><span>speed</span><strong>${speedString(vehicle)} m/s</strong></div>
-      <div><span>rpm</span><strong>${vehicle.engineRpm.toFixed(0)}</strong></div>
-      <div><span>state</span><strong>${paused ? "paused" : "live"}</strong></div>
-      <div><span>camera</span><strong>${cameraDistance.toFixed(1)} m</strong></div>
-    </div>
-    <div class="game-console__line">${primary}</div>
-    <div class="game-console__line">${secondary}</div>
-    <div class="game-console__line">${runwayLine}</div>
-  `;
+  return {
+    title: aircraftName,
+    badge: cameraMode,
+    speed: `${speedString(vehicle)} m/s`,
+    rpm: vehicle.engineRpm.toFixed(0),
+    state: paused ? "paused" : "live",
+    camera: `${cameraDistance.toFixed(1)} m`,
+    primary,
+    secondary,
+    runway: runwayLine,
+  };
+}
+
+export class GameHudView {
+  private readonly els: Record<keyof GameHudStrings, HTMLElement>;
+  private last: Partial<GameHudStrings> = {};
+
+  constructor(root: HTMLElement) {
+    root.innerHTML = `
+      <div class="game-console__header">
+        <span class="game-console__title" data-hud="title"></span>
+        <span class="game-console__badge" data-hud="badge"></span>
+      </div>
+      <div class="game-console__grid">
+        <div><span>speed</span><strong data-hud="speed"></strong></div>
+        <div><span>rpm</span><strong data-hud="rpm"></strong></div>
+        <div><span>state</span><strong data-hud="state"></strong></div>
+        <div><span>camera</span><strong data-hud="camera"></strong></div>
+      </div>
+      <div class="game-console__line" data-hud="primary"></div>
+      <div class="game-console__line" data-hud="secondary"></div>
+      <div class="game-console__line" data-hud="runway"></div>
+    `;
+    const pick = (key: string) => root.querySelector<HTMLElement>(`[data-hud="${key}"]`)!;
+    this.els = {
+      title: pick("title"),
+      badge: pick("badge"),
+      speed: pick("speed"),
+      rpm: pick("rpm"),
+      state: pick("state"),
+      camera: pick("camera"),
+      primary: pick("primary"),
+      secondary: pick("secondary"),
+      runway: pick("runway"),
+    };
+  }
+
+  update(model: GameHudModel): void {
+    const next = buildGameHudStrings(model);
+    for (const key of Object.keys(next) as Array<keyof GameHudStrings>) {
+      if (this.last[key] !== next[key]) {
+        this.els[key].textContent = next[key];
+        this.last[key] = next[key];
+      }
+    }
+  }
 }
