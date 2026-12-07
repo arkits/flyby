@@ -1,3 +1,10 @@
+# Rust / web build output
+/target
+/web/flyby2.wasm
+/tools/ref/build/
+/tools/ref/mathlib/Cargo.lock
+*.ppm
+
 # Logs
 logs
 *.log
