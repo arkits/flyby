@@ -2,6 +2,7 @@
 /target
 /web/flyby2.wasm
 /web/pkg/
+/web/pkg-mt/
 /tools/ref/build/
 /tools/ref/mathlib/Cargo.lock
 *.ppm

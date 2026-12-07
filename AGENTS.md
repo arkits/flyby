@@ -22,7 +22,9 @@ re-running the parity checks.
   original C code (`tests/golden_frames.txt`).
 - `cargo fmt` and `cargo clippy --release --all-targets` – keep both clean.
 - `./scripts/build-web.sh` – build `web/pkg` (needs `wasm-bindgen-cli`
-  0.2.130); serve `web/` statically.  `?gpu=webgl` / `?gpu=0` force the
+  0.2.130) and, with a nightly toolchain + `rust-src`, the threaded
+  `web/pkg-mt`; serve `web/` statically, or with `scripts/serve-web.py`
+  (COOP/COEP) to get the threaded build (`?threads=0` opts out).  `?gpu=webgl` / `?gpu=0` force the
   WebGL2 / 2D-canvas paths, `?worker=0` the main-thread loop (otherwise it
   runs in `web/worker.js`; `web/runtime.js` is shared).  Headless Chrome's
   `--virtual-time-budget` does not wait for workers; drive it over the
@@ -67,6 +69,11 @@ The GPU renderer (`src/gpu/`) is also an engine addition: `scene.rs` turns
 `scene_renderer.rs` draws them with wgpu, `mod.rs` owns the device/surface,
 uploads and the UI-overlay composite.  It never changes simulation state;
 the software renderer remains the reference.
+
+Threads: `src/par.rs` (`rows_mut`) is the only place work is spread over
+rayon (feature `threads`, default natively; `wasm-threads` for the browser).
+Use it only for row-independent stages so output stays identical; keep the
+ported rasteriser single-threaded.
 
 ## Working rules
 

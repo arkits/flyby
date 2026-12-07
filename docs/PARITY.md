@@ -74,6 +74,11 @@ and is kept outside the ported code:
   when available (`web/runtime.js` is the same loop on either side; the page
   forwards input and handles downloads and `localStorage`).  This only moves
   where the frame loop runs.
+* CPU image stages that work row by row (supersample downsampling, scaling,
+  post-processing) run on a rayon pool natively and in the browser's
+  threaded build (`web/pkg-mt`, cross-origin-isolated pages only).  Rows are
+  independent, so output is identical to the single-threaded build (checked
+  natively and in Chrome); the ported rasteriser stays single-threaded.
 * The wasm build enables SIMD (`simd128`); auto-vectorisation does not
   reassociate floating point, and the software frames were checked
   byte-identical to the native build.

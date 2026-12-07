@@ -11,11 +11,34 @@
 // {type: "button", down}, {type: "wheel", lines},
 // {type: "resize", width, height, ratio}.
 
-import init, { WebApp, create_gpu, create_gpu_offscreen } from "./pkg/flyby2.js";
+// The threaded build (web/pkg-mt: rayon on Web Workers for the CPU image
+// stages) needs a cross-origin-isolated page for SharedArrayBuffer, and runs
+// only in the worker: rayon blocks with Atomics.wait, which the page's main
+// thread may not do.  Anything else uses the single-threaded web/pkg.
+async function loadPackage(params, offscreen) {
+  let note = "";
+  const isolated = self.crossOriginIsolated && typeof SharedArrayBuffer !== "undefined";
+  if (offscreen && isolated && params.get("threads") !== "0") {
+    try {
+      const pkg = await import("./pkg-mt/flyby2.js");
+      const wasm = await pkg.default();
+      const n = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
+      await pkg.initThreadPool(n);
+      return { pkg, wasm, shared: true };
+    } catch (e) {
+      note = "threaded build failed: " + e;
+    }
+  } else {
+    note = !offscreen ? "main thread" : !isolated ? "page not cross-origin isolated" : "threads=0";
+  }
+  const pkg = await import("./pkg/flyby2.js");
+  return { pkg, wasm: await pkg.default(), shared: false, note };
+}
 
 export async function start({ canvas, width, height, ratio, query, savedConfig, offscreen, post, freshCanvas }) {
   const params = new URLSearchParams(query);
-  const wasm = await init();
+  const { pkg, wasm, shared, note } = await loadPackage(params, offscreen);
+  const { WebApp, create_gpu, create_gpu_offscreen } = pkg;
   const seedParam = params.get("seed");
   const seed =
     seedParam === null ? 1 : seedParam === "time" ? Math.floor(Date.now() / 1000) >>> 0 : Number(seedParam) >>> 0;
@@ -46,7 +69,7 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
     }
   }
   const ctx = app.backend() ? null : canvas.getContext("2d", { alpha: false });
-  post({ type: "ready", backend: app.backend() || "canvas2d" });
+  post({ type: "ready", backend: app.backend() || "canvas2d", threads: pkg.thread_count(), note });
 
   if (savedConfig) app.exec(savedConfig, true);
   const smoke = params.get("smoke");
@@ -74,7 +97,9 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
     if (!onGpu) {
       const fw = app.width();
       const fh = app.height();
-      const px = new Uint8ClampedArray(wasm.memory.buffer, app.rgba_ptr(), fw * fh * 4);
+      let px = new Uint8ClampedArray(wasm.memory.buffer, app.rgba_ptr(), fw * fh * 4);
+      // ImageData cannot wrap shared memory (threaded build): copy it out
+      if (shared) px = px.slice();
       ctx.putImageData(new ImageData(px, fw, fh), 0, 0);
     }
     const want = app.wants_cursor();

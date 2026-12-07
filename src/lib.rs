@@ -19,6 +19,7 @@ pub mod engine;
 pub mod flyby;
 pub mod gpu;
 pub mod impulse;
+pub mod par;
 pub mod present;
 pub mod rng;
 pub mod ui;

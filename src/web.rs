@@ -9,6 +9,17 @@
 use wasm_bindgen::prelude::*;
 
 use crate::engine::{Engine, Input};
+
+/// The threaded build's `initThreadPool(n)` (rayon on Web Workers).
+#[cfg(feature = "wasm-threads")]
+#[allow(unused_imports)] // links the export; the module itself is private
+pub use wasm_bindgen_rayon::init_thread_pool;
+
+/// Worker threads the CPU image stages use (1 in the single-threaded build).
+#[wasm_bindgen]
+pub fn thread_count() -> usize {
+    crate::par::threads()
+}
 use crate::gpu::Gpu;
 
 /// A GPU device bound to the page's canvas.

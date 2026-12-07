@@ -14,7 +14,17 @@ path = "src/lib.rs"
 name = "flyby2"
 path = "src/main.rs"
 
+[features]
+default = ["threads"]
+# Row-parallel CPU image stages (rayon).  On by default natively; the
+# browser build turns it off unless it is the threaded build below.
+threads = ["dep:rayon"]
+# The browser's threaded build: rayon on Web Workers (needs nightly,
+# atomics and a cross-origin-isolated page; see scripts/build-web.sh).
+wasm-threads = ["threads", "dep:wasm-bindgen-rayon"]
+
 [dependencies]
+rayon = { version = "1.12", optional = true }
 # One math library on every target (musl's algorithms in pure Rust), so web
 # and native builds produce bit-identical frames.
 libm = "0.2.16"
@@ -34,6 +44,7 @@ pollster = "0.4"
 # WebGPU where available, WebGL2 otherwise.
 wgpu = { version = "31", features = ["webgl"] }
 wasm-bindgen = "=0.2.130"
+wasm-bindgen-rayon = { version = "1.3", optional = true }
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "OffscreenCanvas", "Performance"] }

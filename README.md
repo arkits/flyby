@@ -76,8 +76,9 @@ sources compiled on the same machine (see [Parity](#parity)).
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.130 --locked   # once
-./scripts/build-web.sh          # wasm32 build + wasm-bindgen into web/pkg
-cd web && python3 -m http.server 8000
+rustup toolchain install nightly --component rust-src         # once, for the threaded build
+./scripts/build-web.sh          # web/pkg, and web/pkg-mt (threaded) when nightly is present
+python3 scripts/serve-web.py    # serves web/ cross-origin isolated (needed for threads)
 ```
 
 Open `http://localhost:8000/`.  T downloads `flyby.tif`; double-click toggles
@@ -92,7 +93,11 @@ The page uses WebGPU where available, otherwise WebGL2, otherwise the
 software renderer in a 2D canvas (`?gpu=webgl` forces WebGL2, `?gpu=0` the
 2D canvas).  Where the browser supports `OffscreenCanvas` the engine runs in
 a web worker (`web/worker.js`) so the page never blocks; `?worker=0` keeps it
-on the main thread, which is also the fallback.  `web/` is a static site; the only build step is
+on the main thread, which is also the fallback.  On a cross-origin-isolated
+page (COOP/COEP headers, as `scripts/serve-web.py` sends) the worker loads the
+threaded build, which spreads the CPU image stages (supersample downsampling,
+scaling, post-processing) over Web Workers with rayon; `?threads=0` opts out.
+Any static server works without those headers, single-threaded.  `web/` is a static site; the only build step is
 `wasm-bindgen`.
 
 ### Native (macOS / Linux / Windows)

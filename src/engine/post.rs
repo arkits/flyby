@@ -23,27 +23,24 @@ pub fn downsample(src: &[u32], stride: usize, k: usize, w: usize, h: usize, out:
     out.resize(w * h, 0);
     if k == 2 {
         // The common case: average 2x2 blocks with a carry-free lane trick.
-        for y in 0..h {
+        crate::par::rows_mut(&mut out[..w * h], w, |y, dst| {
             let r0 = &src[2 * y * stride..][..2 * w];
             let r1 = &src[(2 * y + 1) * stride..][..2 * w];
-            let dst = &mut out[y * w..(y + 1) * w];
             for ((d, a), b) in dst.iter_mut().zip(r0.chunks_exact(2)).zip(r1.chunks_exact(2)) {
                 let rb = (a[0] & 0xff00ff) + (a[1] & 0xff00ff) + (b[0] & 0xff00ff) + (b[1] & 0xff00ff) + 0x20002;
                 let g = (a[0] & 0xff00) + (a[1] & 0xff00) + (b[0] & 0xff00) + (b[1] & 0xff00) + 0x200;
                 *d = ((rb >> 2) & 0xff00ff) | ((g >> 2) & 0xff00);
             }
-        }
+        });
         return;
     }
     let n = (k * k) as u32;
     let half = n / 2;
     // Channels are accumulated two at a time in one u32 (red+blue in the
     // 0xff00ff lanes, green alone); with k <= 4 the sums fit in 16 bits.
-    let mut rb = vec![0u32; w];
-    let mut g = vec![0u32; w];
-    for y in 0..h {
-        rb.fill(0);
-        g.fill(0);
+    crate::par::rows_mut(&mut out[..w * h], w, |y, dst| {
+        let mut rb = vec![0u32; w];
+        let mut g = vec![0u32; w];
         for sy in 0..k {
             let row = &src[(y * k + sy) * stride..][..w * k];
             for (x, block) in row.chunks_exact(k).enumerate() {
@@ -56,14 +53,13 @@ pub fn downsample(src: &[u32], stride: usize, k: usize, w: usize, h: usize, out:
                 g[x] += c;
             }
         }
-        let dst = &mut out[y * w..(y + 1) * w];
         for x in 0..w {
             let r = ((rb[x] >> 16) + half) / n;
             let b = ((rb[x] & 0xffff) + half) / n;
             let gg = ((g[x] >> 8) + half) / n;
             dst[x] = (r << 16) | (gg << 8) | b;
         }
-    }
+    });
 }
 
 #[derive(Default)]
@@ -96,22 +92,22 @@ impl Post {
             return;
         }
         if sw == dw && sh == dh {
-            for y in 0..dh {
-                dst[y * dw..(y + 1) * dw].copy_from_slice(&src[y * stride..y * stride + dw]);
-            }
+            crate::par::rows_mut(&mut dst[..dw * dh], dw, |y, out| {
+                out.copy_from_slice(&src[y * stride..y * stride + dw]);
+            });
             return;
         }
         if !bilinear {
             self.xmap.clear();
             self.xmap.extend((0..dw).map(|x| ((x * sw) / dw) as u32));
-            for y in 0..dh {
+            let xmap = &self.xmap;
+            crate::par::rows_mut(&mut dst[..dw * dh], dw, |y, out| {
                 let sy = (y * sh) / dh;
                 let row = &src[sy * stride..];
-                let out = &mut dst[y * dw..(y + 1) * dw];
-                for (o, &sx) in out.iter_mut().zip(&self.xmap) {
+                for (o, &sx) in out.iter_mut().zip(xmap) {
                     *o = row[sx as usize];
                 }
-            }
+            });
             return;
         }
         // Bilinear, 8-bit fixed point, sampling pixel centres.
@@ -121,12 +117,11 @@ impl Post {
             (i, ((p - i as f64) * 256.0) as u32)
         };
         let xs: Vec<(usize, u32)> = (0..dw).map(|x| fx(x, sw, dw)).collect();
-        for y in 0..dh {
+        crate::par::rows_mut(&mut dst[..dw * dh], dw, |y, out| {
             let (y0, wy) = fx(y, sh, dh);
             let y1 = (y0 + 1).min(sh - 1);
             let r0 = &src[y0 * stride..];
             let r1 = &src[y1 * stride..];
-            let out = &mut dst[y * dw..(y + 1) * dw];
             for (o, &(x0, wx)) in out.iter_mut().zip(&xs) {
                 let x1 = (x0 + 1).min(sw - 1);
                 let (a, b, c, d) = (r0[x0], r0[x1], r1[x0], r1[x1]);
@@ -138,7 +133,7 @@ impl Post {
                 };
                 *o = mix(16) << 16 | mix(8) << 8 | mix(0);
             }
-        }
+        });
     }
 
     /// Apply the post-processing in place.
@@ -174,9 +169,9 @@ impl Post {
             self.vignette_size = (w, h);
         }
         let period = if h > 1100 { 3 } else { 2 };
-        for y in 0..h {
+        let (lut, vignette) = (&self.lut, &self.vignette);
+        crate::par::rows_mut(&mut px[..w * h], w, |y, row| {
             let scan = p.scanlines && y % period == period - 1;
-            let row = &mut px[y * w..(y + 1) * w];
             for (x, q) in row.iter_mut().enumerate() {
                 let (mut r, mut g, mut b) = ((*q >> 16 & 255) as i32, (*q >> 8 & 255) as i32, (*q & 255) as i32);
                 if p.color_mode != 0 {
@@ -188,11 +183,11 @@ impl Post {
                         _ => ((l * 300) >> 8, (l * 190) >> 8, (l * 40) >> 8),
                     };
                 }
-                let mut r = self.lut[r.clamp(0, 255) as usize] as u32;
-                let mut g = self.lut[g.clamp(0, 255) as usize] as u32;
-                let mut b = self.lut[b.clamp(0, 255) as usize] as u32;
+                let mut r = lut[r.clamp(0, 255) as usize] as u32;
+                let mut g = lut[g.clamp(0, 255) as usize] as u32;
+                let mut b = lut[b.clamp(0, 255) as usize] as u32;
                 if p.vignette {
-                    let m = self.vignette[y * w + x] as u32;
+                    let m = vignette[y * w + x] as u32;
                     r = (r * m) >> 8;
                     g = (g * m) >> 8;
                     b = (b * m) >> 8;
@@ -204,6 +199,6 @@ impl Post {
                 }
                 *q = r << 16 | g << 8 | b;
             }
-        }
+        });
     }
 }

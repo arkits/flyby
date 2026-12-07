@@ -23,6 +23,8 @@
 //                   ?gpu=0        do not use the GPU at all (2D canvas)
 //                   ?gpu=webgl    use WebGL2 even where WebGPU is available
 //                   ?worker=0     run on the main thread (no web worker)
+//                   ?threads=0    single-threaded build even when the page is
+//                                 cross-origin isolated (scripts/serve-web.py)
 //                   ?exec=CMDS    console commands to run at start
 //                   ?config=0     ignore (and do not save) stored settings
 
@@ -73,7 +75,12 @@ function onEngine(m) {
   switch (m.type) {
     case "ready":
       canvas.dataset.backend = m.backend;
-      console.info("FLYBY2 renderer:", m.backend, worker ? "(worker)" : "(main thread)");
+      console.info(
+        "FLYBY2 renderer:",
+        m.backend,
+        worker ? "(worker)" : "(main thread)",
+        m.threads > 1 ? `${m.threads} CPU threads` : `single-threaded${m.note ? " (" + m.note + ")" : ""}`
+      );
       break;
     case "cursor":
       showCursor = m.show;

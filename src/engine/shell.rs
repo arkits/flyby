@@ -1328,9 +1328,12 @@ fn draw_perf(ui: &mut Ui, e: &Engine) {
             ui,
             &mut y,
             &if e.gpu_mode() {
-                format!("GPU {}  {sw}×{sh}", e.gpu_info)
+                format!("GPU {}  {sw}×{sh}  cpu threads {}", e.gpu_info, crate::par::threads())
             } else {
-                format!("software  render {rw}×{rh}  display {sw}×{sh}")
+                format!(
+                    "software  render {rw}×{rh}  display {sw}×{sh}  threads {}",
+                    crate::par::threads()
+                )
             },
             OFF_WHITE,
         );
