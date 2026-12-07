@@ -65,6 +65,10 @@ and is kept outside the ported code:
   0.8 s and needs 24 px of travel so fullscreen transitions don't end it).
   It adds one independent show per monitor.  `/p` (preview in the control
   panel) is not supported and exits.
+* In the browser the engine runs in a web worker on an `OffscreenCanvas`
+  when available (`web/runtime.js` is the same loop on either side; the page
+  forwards input and handles downloads and `localStorage`).  This only moves
+  where the frame loop runs.
 * The wasm build enables SIMD (`simd128`); auto-vectorisation does not
   reassociate floating point, and the software frames were checked
   byte-identical to the native build.

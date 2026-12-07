@@ -15,12 +15,8 @@ use crate::gpu::Gpu;
 #[wasm_bindgen]
 pub struct GpuHandle(Gpu);
 
-/// Create the GPU back end for `canvas` (`width`x`height` device pixels).
-/// Rejects when neither WebGPU nor WebGL2 is usable; `webgl_only` skips
-/// WebGPU.
-#[wasm_bindgen]
-pub async fn create_gpu(
-    canvas: web_sys::HtmlCanvasElement,
+async fn gpu_for(
+    target: wgpu::SurfaceTarget<'static>,
     width: u32,
     height: u32,
     webgl_only: bool,
@@ -33,12 +29,43 @@ pub async fn create_gpu(
     };
     let instance = wgpu::util::new_instance_with_webgpu_detection(desc).await;
     let surface = instance
-        .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+        .create_surface(target)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
     Gpu::new(&instance, surface, width, height)
         .await
         .map(GpuHandle)
         .map_err(|e| JsValue::from_str(&e))
+}
+
+/// Create the GPU back end for `canvas` (`width`x`height` device pixels).
+/// Rejects when neither WebGPU nor WebGL2 is usable; `webgl_only` skips
+/// WebGPU.
+#[wasm_bindgen]
+pub async fn create_gpu(
+    canvas: web_sys::HtmlCanvasElement,
+    width: u32,
+    height: u32,
+    webgl_only: bool,
+) -> Result<GpuHandle, JsValue> {
+    gpu_for(wgpu::SurfaceTarget::Canvas(canvas), width, height, webgl_only).await
+}
+
+/// The same for an `OffscreenCanvas` (rendering in a web worker).
+#[wasm_bindgen]
+pub async fn create_gpu_offscreen(
+    canvas: web_sys::OffscreenCanvas,
+    width: u32,
+    height: u32,
+    webgl_only: bool,
+) -> Result<GpuHandle, JsValue> {
+    gpu_for(wgpu::SurfaceTarget::OffscreenCanvas(canvas), width, height, webgl_only).await
+}
+
+/// `performance` of the window or of the worker this runs in.
+fn performance() -> Option<web_sys::Performance> {
+    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("performance"))
+        .ok()
+        .and_then(|p| p.dyn_into::<web_sys::Performance>().ok())
 }
 
 #[wasm_bindgen]
@@ -55,7 +82,7 @@ impl WebApp {
     /// opens the main menu.
     #[wasm_bindgen(constructor)]
     pub fn new(width: u32, height: u32, seed: u32, menu: bool) -> WebApp {
-        let perf = web_sys::window().and_then(|w| w.performance());
+        let perf = performance();
         let now = Box::new(move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0));
         let mut engine = Engine::new(width.max(1) as usize, height.max(1) as usize, seed, now);
         engine.can_quit = false;

@@ -88,7 +88,9 @@ at the display's native resolution.
 
 The page uses WebGPU where available, otherwise WebGL2, otherwise the
 software renderer in a 2D canvas (`?gpu=webgl` forces WebGL2, `?gpu=0` the
-2D canvas).  `web/` is a static site; the only build step is
+2D canvas).  Where the browser supports `OffscreenCanvas` the engine runs in
+a web worker (`web/worker.js`) so the page never blocks; `?worker=0` keeps it
+on the main thread, which is also the fallback.  `web/` is a static site; the only build step is
 `wasm-bindgen`.
 
 ### Native (macOS / Linux / Windows)

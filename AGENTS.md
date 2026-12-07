@@ -23,7 +23,10 @@ re-running the parity checks.
 - `cargo fmt` and `cargo clippy --release --all-targets` – keep both clean.
 - `./scripts/build-web.sh` – build `web/pkg` (needs `wasm-bindgen-cli`
   0.2.130); serve `web/` statically.  `?gpu=webgl` / `?gpu=0` force the
-  WebGL2 / 2D-canvas paths.
+  WebGL2 / 2D-canvas paths, `?worker=0` the main-thread loop (otherwise it
+  runs in `web/worker.js`; `web/runtime.js` is shared).  Headless Chrome's
+  `--virtual-time-budget` does not wait for workers; drive it over the
+  DevTools protocol with real waits instead.
 - `tools/ref/build.sh` – build the original C sources into a reference binary.
 - `tools/ref/compare.sh SEED FRAMES [WxH] [STEP_MS]` – pixel-compare the
   screensaver port vs the original.
