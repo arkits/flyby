@@ -4,14 +4,21 @@
 //!
 //! ```text
 //! flyby2 [--size WxH] [--seed N|time] [--smoke ribbon|solid|wire|trail] [--timescale X]
-//!        [--tiff NAME] [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...]]
+//!        [--tiff NAME] [--exec "cmd; cmd"] [--no-menu] [--no-config]
+//!        [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...] [--shot]]
 //! ```
 //!
-//! The app is the screensaver (`flyby2_s.scr`) plus the standalone app's
-//! extras: T renders the scene to a TIFF (`flyby000.tif`, `flyby001.tif`, ...
-//! or `--tiff NAME`), `--smoke` picks the smoke style and `--timescale` speeds
-//! it up.  Esc or X quits.  The default seed is 1, which is what the shipped
-//! screensaver effectively uses.
+//! The app is the screensaver (`flyby2_s.scr`) run inside the engine shell
+//! (`src/engine`): a main menu, an options dialog, a developer console and
+//! FPS / performance / telemetry overlays.  Esc opens the menu, ` the
+//! console; T renders the scene to a TIFF (`flyby000.tif`, `flyby001.tif`,
+//! ... or `--tiff NAME`).  Settings are saved as console commands in
+//! `~/.config/flyby2/config.cfg` (`%APPDATA%\flyby2\config.cfg` on Windows).
+//! The default seed is 1, which is what the shipped screensaver effectively
+//! uses.
+//!
+//! `--dump` writes the original renderer's frame (no engine overlays);
+//! with `--shot` it writes the presented engine frame instead.
 //!
 //! Validation only (used by `tools/ref`): `--app standalone|standalone-gl`
 //! runs the ported `FLYBY2.exe`/`FLYBY2GL.exe` program flow, with `--data DIR`
@@ -29,10 +36,14 @@ fn main() {}
 mod native {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use flyby2::engine::{Engine, Input};
     use flyby2::flyby::{window_size_for_screen, Clock, FlyBy, Program};
     use flyby2::present::to_0rgb;
     use flyby2::vfs::Vfs;
-    use minifb::{Key, KeyRepeat, Window, WindowOptions};
+    use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
     struct SysClock(Instant);
 
@@ -71,6 +82,10 @@ mod native {
         smoke: Option<i32>,
         data_dir: Option<String>,
         tiff: Option<String>,
+        exec: Vec<String>,
+        no_menu: bool,
+        no_config: bool,
+        shot: bool,
         /// Scripted key presses for captures: (frames drawn before, VK).
         keys: Vec<(u64, u32)>,
     }
@@ -94,6 +109,10 @@ mod native {
             smoke: None,
             data_dir: None,
             tiff: None,
+            exec: Vec::new(),
+            no_menu: false,
+            no_config: false,
+            shot: false,
             keys: Vec::new(),
         };
         let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -139,6 +158,13 @@ mod native {
                     a.tiff = Some(v);
                     i += 1;
                 }
+                "--exec" => {
+                    a.exec.push(v);
+                    i += 1;
+                }
+                "--no-menu" => a.no_menu = true,
+                "--no-config" => a.no_config = true,
+                "--shot" => a.shot = true,
                 "--data" => {
                     a.data_dir = Some(v);
                     i += 1;
@@ -187,8 +213,9 @@ mod native {
                 "-h" | "--help" => {
                     println!(
                         "flyby2 [--size WxH] [--seed N|time] [--smoke ribbon|solid|wire|trail] [--timescale X] [--tiff NAME]\n       \
-                         [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...]]\n\
-                         Keys: T renders the scene to a TIFF, Esc or X quits."
+                         [--exec \"cmd; cmd\"] [--no-menu] [--no-config]\n       \
+                         [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...] [--shot]]\n\
+                         Keys: Esc menu, ` console, T renders the scene to a TIFF (see Options > Keyboard)."
                     );
                     std::process::exit(0);
                 }
@@ -225,6 +252,18 @@ mod native {
                 0x60 + (k as u32 - NumPad0 as u32)
             }
             Space => 0x20,
+            Backquote => 0xC0,
+            Minus => 0xBD,
+            Equal => 0xBB,
+            LeftBracket => 0xDB,
+            RightBracket => 0xDD,
+            Backslash => 0xDC,
+            Semicolon => 0xBA,
+            Apostrophe => 0xDE,
+            Comma => 0xBC,
+            Period => 0xBE,
+            Slash => 0xBF,
+            Pause => 0x13,
             Escape => 0x1B,
             Tab => 0x09,
             LeftCtrl | RightCtrl => 0x11,
@@ -252,8 +291,186 @@ mod native {
         Some(v)
     }
 
+    struct TextIn(Rc<RefCell<String>>);
+
+    impl InputCallback for TextIn {
+        fn add_char(&mut self, c: u32) {
+            if let Some(ch) = char::from_u32(c) {
+                self.0.borrow_mut().push(ch);
+            }
+        }
+    }
+
+    fn config_path() -> Option<std::path::PathBuf> {
+        let base = if cfg!(windows) {
+            std::env::var_os("APPDATA").map(std::path::PathBuf::from)
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+        };
+        base.map(|b| b.join("flyby2").join("config.cfg"))
+    }
+
+    fn save_config(text: &str) {
+        if let Some(p) = config_path() {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = std::fs::write(&p, text) {
+                eprintln!("FLYBY: cannot write {}: {e}", p.display());
+            }
+        }
+    }
+
+    /// The app: the screensaver inside the engine shell.
+    fn run_engine(args: Args) {
+        let headless = args.dump.is_some();
+        // Headless shots use a virtual clock advanced once per frame.
+        let virt = Rc::new(std::cell::Cell::new(0.0f64));
+        let now: Box<dyn FnMut() -> f64> = if headless {
+            let v = virt.clone();
+            Box::new(move || v.get())
+        } else {
+            let start = Instant::now();
+            Box::new(move || start.elapsed().as_secs_f64() * 1000.0)
+        };
+        let mut engine = Engine::new(args.width, args.height, args.seed, now);
+        if !args.no_config && !headless {
+            if let Some(text) = config_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+                engine.exec(&text);
+            }
+        }
+        if let Some(t) = args.smoke {
+            let name = match t {
+                2 => "wire",
+                4 => "trail",
+                8 => "solid",
+                _ => "ribbon",
+            };
+            engine.exec(&format!("smoke_style {name}"));
+        }
+        if let Some(x) = &args.timescale {
+            engine.set_legacy_timescale(flyby2::impulse::text::atof(x));
+        }
+        engine.set_menu(!args.no_menu && !headless);
+        for e in &args.exec {
+            engine.exec(e);
+        }
+        engine.take_config();
+
+        let mut tiff_counter = 0u32;
+        engine.fb.save_dialog_answer = args.tiff.clone().or_else(|| Some("flyby000.tif".to_string()));
+        let mut save_rendered = |engine: &mut Engine| {
+            for (name, data) in engine.take_rendered() {
+                match std::fs::write(&name, &data) {
+                    Ok(()) => eprintln!("FLYBY: rendered {name}"),
+                    Err(e) => eprintln!("FLYBY: cannot write {name}: {e}"),
+                }
+                if args.tiff.is_none() {
+                    tiff_counter += 1;
+                    engine.fb.save_dialog_answer = Some(format!("flyby{tiff_counter:03}.tif"));
+                }
+            }
+        };
+
+        if let (Some(n), Some(path)) = (args.frames, args.dump.as_ref()) {
+            for i in 0..n {
+                virt.set(virt.get() + args.step_ms as f64);
+                let mut inp = Input::default();
+                for &(f, k) in &args.keys {
+                    if f == i {
+                        inp.keys.push(k);
+                    }
+                }
+                engine.frame(&inp);
+                save_rendered(&mut engine);
+            }
+            let (w, h) = engine.size();
+            write_ppm(path, w, h, engine.pixels()).expect("write ppm");
+            println!("wrote {path}: {} frames (engine shot)", engine.fb.frames);
+            return;
+        }
+
+        let mut window = Window::new(
+            "FLYBY2",
+            args.width,
+            args.height,
+            WindowOptions {
+                resize: true,
+                ..WindowOptions::default()
+            },
+        )
+        .expect("open window");
+        window.set_target_fps(0);
+        let text = Rc::new(RefCell::new(String::new()));
+        window.set_input_callback(Box::new(TextIn(text.clone())));
+
+        let mut prev_down = false;
+        let mut pointer = (0.0, 0.0);
+        let mut cursor_shown = true;
+        while window.is_open() && !engine.quit_requested() {
+            let frame_start = Instant::now();
+            let (w, h) = window.get_size();
+            if (w, h) != engine.size() && w > 0 && h > 0 {
+                engine.resize(w, h);
+            }
+            let mut inp = Input::default();
+            for k in window.get_keys_pressed(KeyRepeat::Yes) {
+                if let Some(v) = vk(k) {
+                    inp.keys.push(v);
+                }
+            }
+            if let Some(p) = window.get_mouse_pos(MouseMode::Clamp) {
+                pointer = p;
+            }
+            inp.pointer = pointer;
+            inp.down = window.get_mouse_down(MouseButton::Left);
+            inp.pressed = inp.down && !prev_down;
+            inp.released = !inp.down && prev_down;
+            prev_down = inp.down;
+            if let Some((_, dy)) = window.get_scroll_wheel() {
+                if dy != 0.0 {
+                    inp.wheel = -dy.signum() * (dy.abs() / 3.0).clamp(1.0, 4.0);
+                }
+            }
+            inp.text = std::mem::take(&mut *text.borrow_mut());
+
+            engine.frame(&inp);
+            save_rendered(&mut engine);
+            if let Some(cfg) = engine.take_config() {
+                if !args.no_config {
+                    save_config(&cfg);
+                }
+            }
+            let (fw, fh) = engine.size();
+            if window.update_with_buffer(engine.pixels(), fw, fh).is_err() {
+                break;
+            }
+            let want = engine.wants_cursor();
+            if want != cursor_shown {
+                window.set_cursor_visibility(want);
+                cursor_shown = want;
+            }
+            let cap = engine.fps_max();
+            if cap > 0 {
+                let target = std::time::Duration::from_secs_f64(1.0 / cap as f64);
+                let spent = frame_start.elapsed();
+                if spent < target {
+                    std::thread::sleep(target - spent);
+                }
+            }
+        }
+    }
+
     pub fn run() {
         let args = parse_args();
+        // The original renderer's frames (parity tooling) and the standalone
+        // programs run without the engine shell.
+        if args.program == Program::ScreenSaver && (args.dump.is_none() || args.shot) {
+            run_engine(args);
+            return;
+        }
         let standalone = args.program == Program::Standalone;
         // The screensaver's buffer is one pixel larger than the screen; the
         // standalone app's DIB is exactly the client area.

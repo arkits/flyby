@@ -237,6 +237,57 @@ pub struct FlyBy {
     pub save_dialog_answer: Option<String>,
     /// TIFF files written by `BiRenderClose`, not yet collected.
     rendered: Vec<(String, Vec<u8>)>,
+    /// Engine toggles for what `DrawScreen` draws (all on = the original).
+    pub draw: DrawFlags,
+}
+
+/// What [`FlyBy::frame`] draws.  These are engine options, not part of
+/// either original program; the default (everything on) is the original
+/// `DrawScreen`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrawFlags {
+    /// Ground and sky (`BiDrawGroundSky`).
+    pub sky: bool,
+    /// The field: runway, buildings, terrain.
+    pub field: bool,
+    /// The blue 1000-unit ground grid.
+    pub grid: bool,
+    /// The aircraft model.
+    pub aircraft: bool,
+    /// The smoke trail.
+    pub smoke: bool,
+    /// The wing-tip vapour trails.
+    pub vapor: bool,
+}
+
+impl Default for DrawFlags {
+    fn default() -> Self {
+        DrawFlags {
+            sky: true,
+            field: true,
+            grid: true,
+            aircraft: true,
+            smoke: true,
+            vapor: true,
+        }
+    }
+}
+
+/// A snapshot of the flight for HUDs and diagnostics.
+#[derive(Clone, Debug)]
+pub struct Telemetry {
+    pub aircraft: String,
+    pub maneuver: &'static str,
+    pub position: Point,
+    /// Heading, pitch and bank in degrees.
+    pub heading: f64,
+    pub pitch: f64,
+    pub bank: f64,
+    /// Distance from the eye to the aircraft.
+    pub range: f64,
+    /// Seconds since the show started (simulation time).
+    pub show_time: f64,
+    pub smoke_nodes: i32,
 }
 
 impl FlyBy {
@@ -306,6 +357,7 @@ impl FlyBy {
             save_dialog_answer: None,
             rendered: Vec::new(),
             program: Program::ScreenSaver,
+            draw: DrawFlags::default(),
         }
     }
 
@@ -473,6 +525,60 @@ impl FlyBy {
 
     pub fn current_maneuver(&self) -> usize {
         self.maneuver
+    }
+
+    /// Smoke style currently in use (`ARS_*SMOKE`).
+    pub fn smoke_type(&self) -> i32 {
+        self.smoke_class.sw
+    }
+
+    /// Abandon the current show; the next [`FlyBy::frame`] starts a new one
+    /// (engine addition).
+    pub fn skip_show(&mut self) {
+        if let Some(Active { step }) = self.active {
+            self.end_step(step);
+        }
+        self.step_idx = MANEUVERS[self.maneuver].len();
+    }
+
+    /// Where the aircraft is and what it is doing (engine addition).
+    pub fn telemetry(&self) -> Telemetry {
+        let deg = |a: i32| a as f64 * 360.0 / 65536.0;
+        let wrap = |d: f64| {
+            let d = d % 360.0;
+            if d < 0.0 {
+                d + 360.0
+            } else {
+                d
+            }
+        };
+        let signed = |d: f64| {
+            let d = wrap(d);
+            if d > 180.0 {
+                d - 360.0
+            } else {
+                d
+            }
+        };
+        let name = match self.program {
+            Program::ScreenSaver => crate::assets::AIRCRAFT
+                .get(self.aircraft)
+                .map(|(n, _)| n.to_string())
+                .unwrap_or_default(),
+            Program::Standalone => format!("#{}", self.aircraft + 1),
+        };
+        let v = sub(&self.obj.p, &self.eye.p);
+        Telemetry {
+            aircraft: name,
+            maneuver: MANEUVER_NAMES.get(self.maneuver).copied().unwrap_or(""),
+            position: self.obj.p,
+            heading: wrap(-deg(self.obj.a.h)),
+            pitch: signed(deg(self.obj.a.p)),
+            bank: signed(deg(self.obj.a.b)),
+            range: libm::sqrt(v.x * v.x + v.y * v.y + v.z * v.z),
+            show_time: self.current_time,
+            smoke_nodes: self.smoke_inst.n_pth,
+        }
     }
 
     /// Select the scratch-memory struct layout (default: x64 MSVC, the
@@ -690,14 +796,19 @@ impl FlyBy {
         g.clear_screen();
         g.start_buffer(&self.eye);
 
+        let draw = self.draw;
         if let Some(fld) = &self.fld {
             let (grd, sky) = fld.ground_sky();
-            g.draw_ground_sky(&grd, &sky);
-            g.ovw_fld(fld, &BI_ORG_PA);
+            if draw.sky {
+                g.draw_ground_sky(&grd, &sky);
+            }
+            if draw.field {
+                g.ovw_fld(fld, &BI_ORG_PA);
+            }
         }
 
         let mut x: i32 = -20000;
-        while x <= 20000 {
+        while draw.grid && x <= 20000 {
             let p1 = Point::new(x as f64, 0.0, -20000.0);
             let p2 = Point::new(x as f64, 0.0, 20000.0);
             g.ovw_line(&p1, &p2, &BI_BLUE);
@@ -708,14 +819,22 @@ impl FlyBy {
         }
 
         if let Some(fld) = &self.fld {
-            g.ins_fld(fld, &BI_ORG_PA);
+            if draw.field {
+                g.ins_fld(fld, &BI_ORG_PA);
+            }
         }
 
-        let mdl = self.air[self.aircraft].clone();
-        g.ins_srf(&mdl, &self.obj);
+        if draw.aircraft {
+            let mdl = self.air[self.aircraft].clone();
+            g.ins_srf(&mdl, &self.obj);
+        }
 
-        g.ins_smoke(&self.smoke_class, &self.smoke_inst, self.current_time, &self.eye);
-        g.ins_smoke(&self.vapor_class, &self.vapor_inst, self.current_time, &self.eye);
+        if draw.smoke {
+            g.ins_smoke(&self.smoke_class, &self.smoke_inst, self.current_time, &self.eye);
+        }
+        if draw.vapor {
+            g.ins_smoke(&self.vapor_class, &self.vapor_inst, self.current_time, &self.eye);
+        }
 
         g.flush_buffer();
 

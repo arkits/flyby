@@ -1,9 +1,11 @@
-// Browser host for the FLYBY2 port: the screensaver plus the standalone
-// app's extras (T renders the scene to flyby.tif, smoke styles, time scale).
+// Browser host for the FLYBY2 engine: the screensaver inside the engine
+// shell (main menu, options, developer console, FPS / performance /
+// telemetry HUD).
 //
-// The wasm module (built from src/web.rs) owns all simulation and rendering;
-// this file only supplies the clock, sizes the canvas to the window in CSS
-// pixels, forwards the T key and copies each finished frame into the canvas.
+// The wasm module (built from src/web.rs) owns all simulation, rendering
+// and UI; this file only supplies the clock, sizes the canvas to the window
+// in CSS pixels, forwards keyboard / mouse input, stores the settings in
+// localStorage and copies each finished frame into the canvas.
 //
 // URL parameters:  ?seed=N       rand() seed (default 1: the shipped x64 UCRT
 //                                 build keeps rand() state per thread, so the
@@ -11,11 +13,15 @@
 //                   ?seed=time    srand((long)time(NULL)) as the source reads
 //                   ?smoke=S      ribbon (default), solid, wire or trail
 //                   ?timescale=X  speed-up factor (>= 1)
+//                   ?menu=0       start flying without the main menu
+//                   ?exec=CMDS    console commands to run at start
+//                   ?config=0     ignore (and do not save) stored settings
 
 const canvas = document.getElementById("screen");
 const ctx = canvas.getContext("2d", { alpha: false });
 const params = new URLSearchParams(location.search);
 const t0 = performance.now();
+const CONFIG_KEY = "flyby2.config";
 
 function showError(msg) {
   const el = document.getElementById("err");
@@ -38,24 +44,81 @@ function screenSize() {
   return [Math.max(1, Math.floor(window.innerWidth)), Math.max(1, Math.floor(window.innerHeight))];
 }
 
+function storage(fn) {
+  try {
+    return fn(window.localStorage);
+  } catch (_) {
+    return null;
+  }
+}
+
 async function main() {
   const wasm = (await load()).exports;
   const seedParam = params.get("seed");
   const seed =
     seedParam === null ? 1 : seedParam === "time" ? Math.floor(Date.now() / 1000) >>> 0 : Number(seedParam) >>> 0;
+  const useConfig = params.get("config") !== "0";
 
   let [w, h] = screenSize();
-  wasm.flyby_init(w, h, seed);
+  wasm.flyby_init(w, h, seed, params.get("menu") === "0" ? 0 : 1);
+
+  const encoder = new TextEncoder();
+  function exec(text, quiet) {
+    const bytes = encoder.encode(text);
+    const ptr = wasm.flyby_alloc(bytes.length);
+    new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+    wasm.flyby_exec(bytes.length, quiet ? 1 : 0);
+  }
+
+  if (useConfig) {
+    const saved = storage((s) => s.getItem(CONFIG_KEY));
+    if (saved) exec(saved, true);
+  }
   const smoke = { ribbon: 1, wire: 2, trail: 4, solid: 8 }[params.get("smoke")];
   if (smoke) wasm.flyby_set_smoke(smoke);
   const timeScale = Number(params.get("timescale"));
   if (timeScale > 0) wasm.flyby_set_timescale(timeScale);
+  if (params.get("exec")) exec(params.get("exec"), true);
 
-  // T: KeyboardEvent.keyCode is the Windows virtual-key code.
+  // Keys: KeyboardEvent.keyCode is the Windows virtual-key code.  Browser
+  // shortcuts that would fight the engine (Tab focus, Backspace, quick
+  // find, F5 reload) are suppressed; modifier combinations pass through.
+  const swallow = new Set([8, 9, 32, 37, 38, 39, 40, 116, 191, 222, 192]);
   window.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     wasm.flyby_key(e.keyCode);
+    if (e.key && e.key.length === 1) wasm.flyby_char(e.key.codePointAt(0));
+    if (swallow.has(e.keyCode)) e.preventDefault();
   });
+
+  function pointer(e) {
+    const r = canvas.getBoundingClientRect();
+    const sx = canvas.width / r.width;
+    const sy = canvas.height / r.height;
+    wasm.flyby_pointer((e.clientX - r.left) * sx, (e.clientY - r.top) * sy);
+  }
+  canvas.addEventListener("pointermove", pointer);
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    pointer(e);
+    canvas.setPointerCapture?.(e.pointerId);
+    wasm.flyby_button(1);
+  });
+  canvas.addEventListener("pointerup", (e) => {
+    if (e.button !== 0) return;
+    pointer(e);
+    wasm.flyby_button(0);
+  });
+  canvas.addEventListener(
+    "wheel",
+    (e) => {
+      const lines = e.deltaMode === 1 ? e.deltaY : e.deltaY / 40;
+      wasm.flyby_wheel(Math.max(-6, Math.min(6, lines)));
+      e.preventDefault();
+    },
+    { passive: false }
+  );
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
   function downloadTiff() {
     const ptr = wasm.flyby_tiff();
@@ -69,14 +132,32 @@ async function main() {
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   }
 
+  const decoder = new TextDecoder();
+  function saveConfig() {
+    const ptr = wasm.flyby_config();
+    const n = wasm.flyby_config_len();
+    if (n <= 0 || !useConfig) return;
+    const text = decoder.decode(new Uint8Array(wasm.memory.buffer, ptr, n));
+    storage((s) => s.setItem(CONFIG_KEY, text));
+  }
+
   let pending = false;
-  window.addEventListener("resize", () => { pending = true; });
+  window.addEventListener("resize", () => {
+    pending = true;
+  });
   canvas.addEventListener("dblclick", () => {
+    if (wasm.flyby_wants_cursor()) return;
     if (document.fullscreenElement) document.exitFullscreen();
     else canvas.requestFullscreen?.();
   });
 
-  function tick() {
+  let cursor = "";
+  let last = 0;
+  function tick(now) {
+    requestAnimationFrame(tick);
+    const cap = wasm.flyby_fps_max();
+    if (cap > 0 && now - last < 1000 / cap - 1) return;
+    last = now;
     if (pending) {
       pending = false;
       [w, h] = screenSize();
@@ -84,6 +165,7 @@ async function main() {
     }
     const ptr = wasm.flyby_frame();
     downloadTiff();
+    saveConfig();
     const fw = wasm.flyby_width();
     const fh = wasm.flyby_height();
     if (canvas.width !== fw || canvas.height !== fh) {
@@ -92,7 +174,11 @@ async function main() {
     }
     const px = new Uint8ClampedArray(wasm.memory.buffer, ptr, fw * fh * 4);
     ctx.putImageData(new ImageData(px, fw, fh), 0, 0);
-    requestAnimationFrame(tick);
+    const want = wasm.flyby_wants_cursor() ? "default" : "none";
+    if (want !== cursor) {
+      canvas.style.cursor = want;
+      cursor = want;
+    }
   }
   requestAnimationFrame(tick);
 }

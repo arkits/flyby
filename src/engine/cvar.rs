@@ -1,0 +1,399 @@
+//! Console variables, key bindings and command-line parsing, modelled on the
+//! Source engine's: every option is a cvar (`cl_showfps 1`), keys are bound
+//! to command strings (`bind "F" "incrementvar cl_showfps 0 2 1"`), and the
+//! config file is just a list of commands.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Bool,
+    /// Integer in `[min, max]`.
+    Int(i32, i32),
+    /// Float in `[min, max]`.
+    Float(f64, f64),
+    /// One of a fixed list of names; the value is the index.
+    Enum(&'static [&'static str]),
+}
+
+#[derive(Clone, Debug)]
+pub struct Cvar {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub default: f64,
+    pub value: f64,
+    pub help: &'static str,
+}
+
+impl Cvar {
+    /// The value as it is printed and saved.
+    pub fn display(&self) -> String {
+        match self.kind {
+            Kind::Bool | Kind::Int(..) => format!("{}", self.value as i64),
+            Kind::Float(..) => {
+                let s = format!("{:.3}", self.value);
+                let s = s.trim_end_matches('0').trim_end_matches('.');
+                s.to_string()
+            }
+            Kind::Enum(names) => names.get(self.value as usize).copied().unwrap_or("?").to_string(),
+        }
+    }
+
+    /// Parse and clamp `text` for this cvar.
+    pub fn parse(&self, text: &str) -> Option<f64> {
+        let t = text.trim();
+        match self.kind {
+            Kind::Bool => match t.to_ascii_lowercase().as_str() {
+                "1" | "on" | "true" | "yes" => Some(1.0),
+                "0" | "off" | "false" | "no" => Some(0.0),
+                _ => t.parse::<f64>().ok().map(|v| if v != 0.0 { 1.0 } else { 0.0 }),
+            },
+            Kind::Int(lo, hi) => t.parse::<f64>().ok().map(|v| v.round().clamp(lo as f64, hi as f64)),
+            Kind::Float(lo, hi) => t.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(lo, hi)),
+            Kind::Enum(names) => names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(t))
+                .map(|i| i as f64)
+                .or_else(|| {
+                    t.parse::<f64>()
+                        .ok()
+                        .filter(|v| *v >= 0.0 && (*v as usize) < names.len())
+                        .map(|v| v.floor())
+                }),
+        }
+    }
+
+    pub fn min_max(&self) -> (f64, f64) {
+        match self.kind {
+            Kind::Bool => (0.0, 1.0),
+            Kind::Int(a, b) => (a as f64, b as f64),
+            Kind::Float(a, b) => (a, b),
+            Kind::Enum(n) => (0.0, (n.len() - 1) as f64),
+        }
+    }
+}
+
+pub const RENDERERS: &[&str] = &["screensaver", "dib", "opengl"];
+pub const RESOLUTION_SCALES: &[&str] = &["100", "75", "50", "33", "25"];
+pub const FILTERS: &[&str] = &["nearest", "bilinear"];
+pub const COLOR_MODES: &[&str] = &["normal", "mono", "sepia", "nightvision", "amber"];
+pub const SMOKE_STYLES: &[&str] = &["ribbon", "solid", "wire", "trail"];
+
+/// The registry, in display order.
+pub fn registry() -> Vec<Cvar> {
+    let c = |name, kind, default: f64, help| Cvar {
+        name,
+        kind,
+        default,
+        value: default,
+        help,
+    };
+    vec![
+        // Video
+        c(
+            "mat_renderer",
+            Kind::Enum(RENDERERS),
+            0.0,
+            "2D back end: screensaver (WinG), dib (FLYBY2.exe) or opengl (FLYBY2GL.exe)",
+        ),
+        c(
+            "mat_resolution_scale",
+            Kind::Enum(RESOLUTION_SCALES),
+            0.0,
+            "3D render resolution in percent of the window",
+        ),
+        c(
+            "mat_filter",
+            Kind::Enum(FILTERS),
+            0.0,
+            "Upscaling filter when rendering below window resolution",
+        ),
+        c(
+            "mat_brightness",
+            Kind::Float(0.5, 2.0),
+            1.0,
+            "Display brightness (gamma)",
+        ),
+        c("mat_contrast", Kind::Float(0.5, 1.5), 1.0, "Display contrast"),
+        c(
+            "mat_colormode",
+            Kind::Enum(COLOR_MODES),
+            0.0,
+            "Colour grading: normal, mono, sepia, nightvision, amber",
+        ),
+        c("mat_vignette", Kind::Bool, 0.0, "Darken the frame edges"),
+        c("mat_scanlines", Kind::Bool, 0.0, "CRT scanline effect"),
+        c("fps_max", Kind::Int(0, 300), 0.0, "Frame rate limit (0 = display rate)"),
+        c("r_drawsky", Kind::Bool, 1.0, "Draw ground and sky"),
+        c("r_drawfield", Kind::Bool, 1.0, "Draw the airfield"),
+        c("r_drawgrid", Kind::Bool, 1.0, "Draw the ground grid"),
+        c("r_drawaircraft", Kind::Bool, 1.0, "Draw the aircraft"),
+        c("r_drawsmoke", Kind::Bool, 1.0, "Draw the smoke trail"),
+        c("r_drawvapor", Kind::Bool, 1.0, "Draw wing-tip vapour trails"),
+        // Simulation
+        c(
+            "smoke_style",
+            Kind::Enum(SMOKE_STYLES),
+            0.0,
+            "Smoke: ribbon, solid, wire or trail",
+        ),
+        c(
+            "host_timescale",
+            Kind::Float(0.1, 8.0),
+            1.0,
+            "Simulation speed multiplier",
+        ),
+        // HUD
+        c(
+            "cl_showfps",
+            Kind::Int(0, 2),
+            0.0,
+            "1 = FPS counter, 2 = FPS with frame times",
+        ),
+        c(
+            "cl_showperf",
+            Kind::Int(0, 2),
+            0.0,
+            "Performance graph: 1 = compact, 2 = detailed",
+        ),
+        c("hud_telemetry", Kind::Bool, 0.0, "Flight telemetry HUD"),
+        c("hud_hints", Kind::Bool, 1.0, "Show key hints"),
+        c("ui_scale", Kind::Float(0.0, 3.0), 0.0, "UI scale (0 = automatic)"),
+        c("con_enable", Kind::Bool, 1.0, "Allow the developer console (` key)"),
+    ]
+}
+
+/// Split one command into arguments: whitespace separated, `"..."` quotes,
+/// `//` starts a comment.
+pub fn tokenize(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        let Some(&c) = chars.peek() else { break };
+        if c == '/' {
+            let mut it = chars.clone();
+            it.next();
+            if it.peek() == Some(&'/') {
+                break;
+            }
+        }
+        let mut tok = String::new();
+        if c == '"' {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == '"' {
+                    break;
+                }
+                tok.push(c);
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() || c == '"' {
+                    break;
+                }
+                tok.push(c);
+                chars.next();
+            }
+        }
+        out.push(tok);
+    }
+    out
+}
+
+/// Split a command string into commands at `;` and newlines (outside quotes).
+pub fn split_commands(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in text.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                cur.push(c);
+            }
+            ';' | '\n' | '\r' if !quoted => {
+                if !cur.trim().is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                cur.clear();
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Windows virtual-key codes and their Source-style names.
+pub const KEY_NAMES: &[(u32, &str)] = &[
+    (0x08, "BACKSPACE"),
+    (0x09, "TAB"),
+    (0x0D, "ENTER"),
+    (0x10, "SHIFT"),
+    (0x11, "CTRL"),
+    (0x12, "ALT"),
+    (0x13, "PAUSE"),
+    (0x1B, "ESCAPE"),
+    (0x20, "SPACE"),
+    (0x21, "PGUP"),
+    (0x22, "PGDN"),
+    (0x23, "END"),
+    (0x24, "HOME"),
+    (0x25, "LEFTARROW"),
+    (0x26, "UPARROW"),
+    (0x27, "RIGHTARROW"),
+    (0x28, "DOWNARROW"),
+    (0x2D, "INS"),
+    (0x2E, "DEL"),
+    (0x60, "KP_INS"),
+    (0x61, "KP_END"),
+    (0x62, "KP_DOWNARROW"),
+    (0x63, "KP_PGDN"),
+    (0x64, "KP_LEFTARROW"),
+    (0x65, "KP_5"),
+    (0x66, "KP_RIGHTARROW"),
+    (0x67, "KP_HOME"),
+    (0x68, "KP_UPARROW"),
+    (0x69, "KP_PGUP"),
+    (0x6A, "KP_MULTIPLY"),
+    (0x6B, "KP_PLUS"),
+    (0x6D, "KP_MINUS"),
+    (0x6E, "KP_DEL"),
+    (0x6F, "KP_SLASH"),
+    (0xBA, "SEMICOLON"),
+    (0xBB, "="),
+    (0xBC, ","),
+    (0xBD, "-"),
+    (0xBE, "."),
+    (0xBF, "/"),
+    (0xC0, "`"),
+    (0xDB, "["),
+    (0xDC, "\\"),
+    (0xDD, "]"),
+    (0xDE, "'"),
+];
+
+pub const VK_ESCAPE: u32 = 0x1B;
+pub const VK_BACKQUOTE: u32 = 0xC0;
+
+pub fn key_name(vk: u32) -> String {
+    match vk {
+        0x30..=0x39 | 0x41..=0x5A => (vk as u8 as char).to_string(),
+        0x70..=0x7B => format!("F{}", vk - 0x6F),
+        _ => KEY_NAMES
+            .iter()
+            .find(|(v, _)| *v == vk)
+            .map(|(_, n)| n.to_string())
+            .unwrap_or_else(|| format!("#{vk}")),
+    }
+}
+
+pub fn key_from_name(name: &str) -> Option<u32> {
+    let up = name.to_ascii_uppercase();
+    let b = up.as_bytes();
+    if b.len() == 1 && (b[0].is_ascii_uppercase() || b[0].is_ascii_digit()) {
+        return Some(b[0] as u32);
+    }
+    if let Some(n) = up.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()) {
+        if (1..=12).contains(&n) {
+            return Some(0x6F + n);
+        }
+    }
+    if let Some(n) = up.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) {
+        return Some(n);
+    }
+    KEY_NAMES.iter().find(|(_, n)| *n == up).map(|(v, _)| *v)
+}
+
+/// The actions listed on the Keyboard tab, with their default keys.
+pub const ACTIONS: &[(&str, &str, &str)] = &[
+    ("Developer console", "toggleconsole", "`"),
+    ("Render scene to TIFF", "render_tiff", "T"),
+    ("Pause simulation", "pause", "P"),
+    ("Skip to next show", "nextshow", "N"),
+    ("New flight (reseed)", "newflight", "F5"),
+    ("Toggle FPS counter", "incrementvar cl_showfps 0 2 1", "F"),
+    ("Toggle performance graph", "incrementvar cl_showperf 0 2 1", "G"),
+    ("Toggle telemetry HUD", "toggle hud_telemetry", "H"),
+    ("Toggle smoke", "toggle r_drawsmoke", "K"),
+    ("Toggle vapour trails", "toggle r_drawvapor", "V"),
+    ("Smoke: ribbon", "smoke_style ribbon", "1"),
+    ("Smoke: solid", "smoke_style solid", "2"),
+    ("Smoke: wire", "smoke_style wire", "3"),
+    ("Smoke: trail", "smoke_style trail", "4"),
+    ("Cycle smoke style", "incrementvar smoke_style 0 3 1", "C"),
+    ("Slower", "stepvar host_timescale -0.25", "-"),
+    ("Faster", "stepvar host_timescale 0.25", "="),
+    ("Normal speed", "host_timescale 1", "BACKSPACE"),
+    ("Cycle renderer", "incrementvar mat_renderer 0 2 1", "R"),
+    ("Cycle colour mode", "incrementvar mat_colormode 0 4 1", "M"),
+    ("Toggle scanlines", "toggle mat_scanlines", "L"),
+];
+
+#[derive(Clone, Debug, Default)]
+pub struct Binds {
+    pub map: Vec<(u32, String)>,
+}
+
+impl Binds {
+    pub fn defaults() -> Self {
+        let mut b = Binds::default();
+        for (_, cmd, key) in ACTIONS {
+            if let Some(vk) = key_from_name(key) {
+                b.set(vk, cmd);
+            }
+        }
+        b
+    }
+
+    pub fn get(&self, vk: u32) -> Option<&str> {
+        self.map.iter().find(|(k, _)| *k == vk).map(|(_, c)| c.as_str())
+    }
+
+    pub fn set(&mut self, vk: u32, cmd: &str) {
+        self.unbind(vk);
+        self.map.push((vk, cmd.to_string()));
+    }
+
+    pub fn unbind(&mut self, vk: u32) {
+        self.map.retain(|(k, _)| *k != vk);
+    }
+
+    /// Keys bound to exactly `cmd`.
+    pub fn keys_for(&self, cmd: &str) -> Vec<u32> {
+        let mut v: Vec<u32> = self.map.iter().filter(|(_, c)| c == cmd).map(|(k, _)| *k).collect();
+        v.sort();
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenize_quotes_and_comments() {
+        assert_eq!(tokenize(r#"bind "F" "toggle x" // hi"#), vec!["bind", "F", "toggle x"]);
+        assert_eq!(split_commands("a 1; b \"x;y\"\nc"), vec!["a 1", " b \"x;y\"", "c"]);
+    }
+
+    #[test]
+    fn key_names_round_trip() {
+        for vk in [0x41, 0x31, 0x70, 0x7B, 0xC0, 0x1B, 0xBD, 0x26] {
+            assert_eq!(key_from_name(&key_name(vk)), Some(vk));
+        }
+    }
+
+    #[test]
+    fn cvar_parse_clamps() {
+        let r = registry();
+        let ts = r.iter().find(|c| c.name == "host_timescale").unwrap();
+        assert_eq!(ts.parse("100"), Some(8.0));
+        let sm = r.iter().find(|c| c.name == "smoke_style").unwrap();
+        assert_eq!(sm.parse("WIRE"), Some(2.0));
+        assert_eq!(sm.parse("9"), None);
+    }
+}

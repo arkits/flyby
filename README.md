@@ -5,16 +5,46 @@ Soji Yamakawa (CaptainYS), built on his *Blue Impulse* 3D library and *Aurora*
 helpers.  One code base runs in the browser (WebAssembly + canvas) and as a
 native desktop app on macOS, Linux and Windows.
 
-The app is the **screensaver** (`flyby2_s.scr`) with the useful extras of the
-standalone app (`FLYBY2.exe`) added:
+The app is the **screensaver** (`flyby2_s.scr`) running inside a small game
+engine shell styled after Source's VGUI (Half-Life 2 era):
 
-* **T** renders the current scene with the standalone app's z-buffered,
-  per-pixel-lit renderer and saves it as a 640×480 TIFF;
-* a choice of **smoke style** (ribbon as shipped, or solid, wire, trail);
-* a **time scale** (speed-up factor).
+* a **main menu** over the live flight (Esc), an **options dialog** with
+  Video / Effects / Simulation / HUD / Keyboard tabs, and a **developer
+  console** (`` ` ``) with completion and history;
+* every option is a **console variable** (`cl_showfps 1`, `smoke_style wire`,
+  `host_timescale 2`, …), keys are **bindable** (`bind K "toggle
+  r_drawsmoke"`), and settings persist as a config file of commands;
+* **graphics options**: the original 2D back end to rasterise with
+  (screensaver / DIB / OpenGL), render resolution scale with nearest or
+  bilinear upscaling, frame-rate limit, brightness/contrast, colour grading,
+  vignette, scanlines, and toggles for sky, airfield, grid, aircraft, smoke
+  and vapour;
+* **simulation controls**: smoke style (ribbon as shipped, solid, wire,
+  trail), simulation speed, pause, skip show, new flight (reseed), and the
+  standalone app's **T** key, which renders the scene with its z-buffered,
+  per-pixel-lit renderer to a 640×480 TIFF;
+* **overlays**: FPS counter, a performance graph (frame time split into
+  simulation + 3D, post-processing and UI), HL2-style telemetry HUD and key
+  hints.
 
-With no key pressed and the default options it is exactly the shipped
-screensaver.  The standalone programs (`FLYBY2.exe` and its OpenGL build
+The 3D frame is still exactly the original renderer's: overlays are drawn on
+the presented copy, and with the default settings (and the menu closed) the
+presented frame is the shipped screensaver's.
+
+### Default keys
+
+| Key | Action | Key | Action |
+| --- | --- | --- | --- |
+| Esc | main menu | `` ` `` | developer console |
+| T | render TIFF | P | pause |
+| N | next show | F5 | new flight |
+| F | FPS counter | G | performance graph |
+| H | telemetry HUD | C / 1–4 | smoke style |
+| K | smoke on/off | V | vapour trails |
+| − / = / Backspace | slower / faster / normal speed | R | cycle renderer |
+| M | colour grading | L | scanlines |
+
+All of these are rebindable on Options › Keyboard or with `bind`.  The standalone programs (`FLYBY2.exe` and its OpenGL build
 `FLYBY2GL.exe`) are ported in full as well and verified against the
 original, but are only exposed for validation (`--app standalone|standalone-gl`).
 
@@ -35,8 +65,10 @@ cd web && python3 -m http.server 8000
 ```
 
 Open `http://localhost:8000/`.  T downloads `flyby.tif`; double-click toggles
-fullscreen.  URL options: `?seed=N` or `?seed=time` (default 1, as shipped),
-`?smoke=ribbon|solid|wire|trail`, `?timescale=X`.
+fullscreen.  Settings are kept in `localStorage`.  URL options: `?seed=N` or
+`?seed=time` (default 1, as shipped), `?smoke=ribbon|solid|wire|trail`,
+`?timescale=X`, `?menu=0` (start flying), `?exec=cmd;cmd` (console commands),
+`?config=0` (ignore stored settings).
 
 `web/` is a static site; no JS build step or binding generator is involved.
 
@@ -44,17 +76,22 @@ fullscreen.  URL options: `?seed=N` or `?seed=time` (default 1, as shipped),
 
 ```sh
 cargo run --release -- [--size 1280x720] [--seed N|time] [--smoke solid] [--timescale 2] [--tiff NAME]
+                       [--exec "cl_showfps 1; mat_vignette 1"] [--no-menu] [--no-config]
 ```
 
-T writes `flyby000.tif`, `flyby001.tif`, … (or `--tiff NAME`); Esc or X
-quits.  Linux needs the usual
+T writes `flyby000.tif`, `flyby001.tif`, … (or `--tiff NAME`); Quit is on the
+main menu (or `quit` in the console).  Settings are saved to
+`~/.config/flyby2/config.cfg` (`%APPDATA%\flyby2\config.cfg` on Windows).  Linux needs the usual
 X11 / Wayland development packages for `minifb` (`libx11-dev libxkbcommon-dev
 libwayland-dev` on Debian/Ubuntu).
 
-Headless capture of a deterministic frame (fixed clock step):
+Headless capture of a deterministic frame (fixed clock step) — the original
+renderer's framebuffer, or with `--shot` the presented engine frame including
+overlays and menus:
 
 ```sh
 cargo run --release -- --seed 1 --frames 400 --dump frame.ppm [--step-ms 16] [--keys F:VK,...]
+cargo run --release -- --frames 200 --shot --dump ui.ppm --exec "options 1; cl_showperf 2"
 ```
 
 ## What is ported
@@ -75,6 +112,7 @@ cargo run --release -- --seed 1 --frames 400 --dump frame.ppm [--step-ms 16] [--
 | `aurora/src/asmoke.c`, `flyby2/ASMOKE.C` – ribbon, wire, trail and solid smoke | `src/aurora/smoke.rs` |
 | `impulse/src/iutil.c`, `skyhawk/SRC/args.c` – text parsing | `src/impulse/text.rs` |
 | MSVC CRT `rand()`/`srand()` | `src/rng.rs` |
+| *(engine addition)* cvars, binds, console, menus, HUD, post-processing | `src/engine/`, `src/ui/` |
 
 Not ported: code none of the programs reaches (orthographic projection, net
 smoke, EPS/VRML output, `BIACCEL3D` hardware 3D paths) and the standalone
@@ -108,8 +146,10 @@ Status:
   and frames where the original runs out of scratch memory.  Every TIFF render
   compared is byte-identical.  The golden test covers 12 screensaver frames,
   11 app frames and 7 TIFF renders, and also passes on Linux and in wasm.
-* The app's additions (T render, smoke style, time scale) reuse those
-  verified code paths on the screensaver.
+* The app's additions (T render, smoke style, time scale, back-end choice)
+  reuse those verified code paths on the screensaver; the engine shell only
+  draws on the presented copy of the frame, and `--dump` still captures the
+  original renderer's framebuffer.
 * **`FLYBY2GL.exe`**: polygons match OpenGL exactly; OpenGL leaves line
   rasterization partly to the implementation, and lines differ from Apple's
   software renderer in a few dozen pixels per frame (≈0.02%).
@@ -122,7 +162,7 @@ that cannot be verified from source alone.
 ```
 src/            the port (library + native binary + wasm entry points)
 web/            static browser host
-assets/         data extracted from FLYBY2 (+ original licence)
+assets/         data extracted from FLYBY2 (+ original licence), UI fonts (DejaVu Sans)
 tests/          asset loading and golden-frame tests
 tools/          extraction script and the C reference harness
 docs/PARITY.md  parity notes and known deviations
@@ -133,4 +173,5 @@ docs/PARITY.md  parity notes and known deviations
 The original FLYBY2 sources and data are Copyright 2022 Soji Yamakawa and
 distributed under the BSD 3-Clause licence reproduced in
 [`assets/LICENSE-FLYBY2`](assets/LICENSE-FLYBY2).  This port is offered under
-the same terms.
+the same terms.  The UI font is a Latin subset of DejaVu Sans (Bitstream Vera
+licence, [`assets/fonts/LICENSE-DejaVu`](assets/fonts/LICENSE-DejaVu)).

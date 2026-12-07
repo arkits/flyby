@@ -34,8 +34,9 @@ re-running the parity checks.
   harness itself changes).
 - `python3 -I tools/extract_original.py FLYBY2` – regenerate `assets/` and
   `src/impulse/tables.rs` from the original sources.
-- `cargo run --release -- [--smoke S] [--timescale X]` – the app (the
-  screensaver plus T render / smoke / time scale); `--app
+- `cargo run --release -- [--smoke S] [--timescale X] [--exec CMDS]` – the
+  app (the screensaver in the engine shell); `--frames N --shot --dump F`
+  captures the presented frame with menus/overlays for UI checks; `--app
   standalone|standalone-gl` runs the ported `FLYBY2.exe`/`FLYBY2GL.exe` for
   validation only (no web page exposes them).
 
@@ -45,6 +46,14 @@ See the table in [`README.md`](./README.md).  Entry points: `src/flyby.rs`
 (program flow), `src/impulse/gfx.rs` (3D pipeline), `src/impulse/raster.rs`
 (screensaver 2D back end), `src/web.rs` (wasm exports), `src/main.rs`
 (native), `src/impulse/render.rs` (T key TIFF renderer).
+
+The engine shell (not part of the port) lives in `src/engine/` (cvars,
+commands, binds, sim clock, presentation/post-processing, menus, console,
+HUD) and `src/ui/` (software painter, glyph cache, VGUI-style widgets).  It
+must only draw on the presented copy of the frame and must leave the ported
+code's default behaviour unchanged; new options go in as cvars
+(`src/engine/cvar.rs`) so the console, config file, options dialog and
+bindings all see them.
 
 ## Working rules
 

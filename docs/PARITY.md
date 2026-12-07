@@ -5,14 +5,32 @@ where it has to adapt or choose.  "Original" means the C sources in `FLYBY2/`.
 
 ## The app
 
-What users run (web `/`, native default) is the screensaver plus three things
-taken from the standalone app: the T key's TIFF render, the `FLYBY.INF`
-smoke styles and the time-scale argument.  These are deliberate additions:
-the shipped screensaver ignores keys and always uses ribbon smoke at time
-scale 1.  With no key pressed and default options the app is exactly the
-screensaver described below.  In the app, T is the only key that does
-anything (Esc/X quit natively); the standalone app's help text, X-key exit,
-0.02 s frame cap and 640×480 window are not part of it.
+What users run (web `/`, native default) is the screensaver inside the
+engine shell (`src/engine`, `src/ui`).  The shell is a deliberate addition
+and is kept outside the ported code:
+
+* It draws the main menu, options dialog, console and HUD overlays on the
+  *presented copy* of the frame.  `Raster::fb` is untouched, so `--dump` and
+  the golden tests still see the original renderer's output.  With default
+  settings the presented copy is `Raster::fb` verbatim.
+* Options map onto things the port already has: the three original 2D back
+  ends (`mat_renderer`), the `FLYBY.INF` smoke styles (`smoke_style`), the
+  T key's TIFF render.  Display-side options (render scale, upscale filter,
+  brightness, contrast, colour grading, vignette, scanlines) act only on the
+  presented copy.
+* `DrawFlags` (`r_drawsky`, `r_drawfield`, `r_drawgrid`, `r_drawaircraft`,
+  `r_drawsmoke`, `r_drawvapor`) skip calls in `DrawScreen`; all on (the
+  default) is the original sequence.
+* Time: `PassedTime` reads a simulation clock that is the host clock scaled by
+  `host_timescale` and frozen while paused; at 1× and unpaused it equals the
+  host clock exactly.  The standalone app's time-scale argument
+  (`--timescale`, `?timescale`) is still applied inside `PassedTime`.
+  `nextshow` ends the current maneuver early (`FlyBy::skip_show`), and
+  `newflight` restarts with a new `rand()` seed.
+* Keys go to the shell's bindings, not to the screensaver (which ignores
+  them); T is bound to the original T-key path.  Esc opens the menu rather
+  than quitting.  The standalone app's help text, X-key exit, 0.02 s frame
+  cap and 640×480 window are not part of the app.
 
 ## The programs
 
@@ -163,7 +181,7 @@ themselves the same way.
 | Frame pacing | unthrottled loop on a worker thread | `requestAnimationFrame` on the web; unthrottled natively | See "Frame-rate dependence" below. |
 | `clock()` | milliseconds since start (`CLOCKS_PER_SEC` 1000) | `performance.now()` / `Instant`, floored to ms | |
 | Random seed | effectively 1 (see above) | 1; `seed=time` or `seed=N` overrides | |
-| Exit | any key / mouse activity ends the screensaver | native: any key closes; web: input ignored, double-click toggles fullscreen | |
+| Exit | any key / mouse activity ends the screensaver | the engine shell takes keys and the mouse (menu, console, bindings); native quits from the menu; web double-click toggles fullscreen | |
 | App help text | `TextOut`/`wglUseFontBitmaps` with `SYSTEM_FIXED_FONT` (Fixedsys) | hand-drawn Fixedsys-style 8-pixel glyphs on the same baseline | The Windows font bitmaps are not available; the reference harness stubs text out, so these pixels are not compared. |
 | App TIFF dialog | `HtSaveFileDialog` (common file dialog) | web: downloads `flyby.tif`; native: `--tiff NAME` or `flybyNNN.tif` | No native file dialog in either host. |
 | App window | 640×480 resizable window; closing asks "Really Quit?" | web: a resizable 640×480 box; native: resizable window, closes without asking | |

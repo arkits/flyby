@@ -15,10 +15,12 @@
 
 pub mod assets;
 pub mod aurora;
+pub mod engine;
 pub mod flyby;
 pub mod impulse;
 pub mod present;
 pub mod rng;
+pub mod ui;
 pub mod vfs;
 
 #[cfg(target_arch = "wasm32")]
