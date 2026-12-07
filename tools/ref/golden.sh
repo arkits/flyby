@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 TMP=${TMPDIR:-/tmp}/flyby2-golden.$$
 mkdir -p "$TMP"
 OUT=tests/golden_frames.txt
-echo "# Frames rendered by the original FLYBY2 C code (tools/ref), LP64 scratch layout." > $OUT
+echo "# Frames rendered by the original FLYBY2 C code (tools/ref), x64 MSVC scratch layout (the shipped build)." > $OUT
 echo "# seed frames size step_ms fnv1a64" >> $OUT
 while read -r seed frames size step; do
   W=${size%x*}; H=${size#*x}

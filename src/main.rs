@@ -1,8 +1,9 @@
 //! Native desktop entry point (macOS, Linux, Windows) using `minifb`.
 //!
-//! Usage: `flyby2 [--size WxH] [--seed N] [--frames N --dump out.ppm]`
+//! Usage: `flyby2 [--size WxH] [--seed N|time] [--frames N --dump out.ppm]`
 //!
-//! As a screensaver would, the window closes on any key press.
+//! As a screensaver would, the window closes on any key press.  The default
+//! seed is 1, which is what the shipped screensaver effectively uses.
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
@@ -49,21 +50,21 @@ mod native {
         frames: Option<u64>,
         dump: Option<String>,
         step_ms: i64,
-        lp64: bool,
+        x86: bool,
     }
 
     fn parse_args() -> Args {
         let mut a = Args {
             width: 640,
             height: 480,
-            seed: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs() as u32)
-                .unwrap_or(1),
+            // The shipped x64 UCRT build keeps rand() state per thread: srand()
+            // runs on the GUI thread, rand() on the worker thread, whose state
+            // starts at 1.  `--seed time` gives srand((long)time(NULL)).
+            seed: 1,
             frames: None,
             dump: None,
             step_ms: 16,
-            lp64: false,
+            x86: false,
         };
         let argv: Vec<String> = std::env::args().skip(1).collect();
         let mut i = 0;
@@ -78,7 +79,14 @@ mod native {
                     i += 1;
                 }
                 "--seed" => {
-                    a.seed = v.parse().unwrap_or(1);
+                    a.seed = if v == "time" {
+                        SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_secs() as u32)
+                            .unwrap_or(1)
+                    } else {
+                        v.parse().unwrap_or(1)
+                    };
                     i += 1;
                 }
                 "--frames" => {
@@ -94,11 +102,11 @@ mod native {
                     i += 1;
                 }
                 "--layout" => {
-                    a.lp64 = v == "lp64";
+                    a.x86 = v == "x86";
                     i += 1;
                 }
                 "-h" | "--help" => {
-                    println!("flyby2 [--size WxH] [--seed N] [--frames N --dump out.ppm [--step-ms MS]]");
+                    println!("flyby2 [--size WxH] [--seed N|time] [--frames N --dump out.ppm [--step-ms MS]]");
                     std::process::exit(0);
                 }
                 other => {
@@ -123,8 +131,8 @@ mod native {
         let args = parse_args();
         let (wx, wy) = window_size_for_screen(args.width as i32, args.height as i32);
         let mut fb = FlyBy::new(wx, wy, args.seed);
-        if args.lp64 {
-            fb.set_layout(flyby2::impulse::raster::Layout::LP64);
+        if args.x86 {
+            fb.set_layout(flyby2::impulse::raster::Layout::MSVC_X86);
         }
         let mut buf: Vec<u32> = Vec::new();
 
