@@ -27,6 +27,7 @@
 //                                 cross-origin isolated (scripts/serve-web.py)
 //                   ?exec=CMDS    console commands to run at start
 //                   ?config=0     ignore (and do not save) stored settings
+//                   ?bench=SECS   log frame-rate statistics after SECS seconds
 
 import { start } from "./runtime.js";
 
@@ -97,6 +98,10 @@ function onEngine(m) {
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
       break;
     }
+    case "bench":
+      console.info("FLYBY2 bench: " + JSON.stringify(m.report));
+      document.title = "BENCH " + JSON.stringify(m.report);
+      break;
     case "fallback":
       console.warn("FLYBY2: worker has no GPU, running on the main thread:", m.reason);
       worker?.terminate();

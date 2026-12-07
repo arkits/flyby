@@ -33,7 +33,10 @@ and is kept outside the ported code:
   bokeh depth of field that autofocuses on the aircraft with a lag
   (`mat_dof`, `mat_dof_aperture`, `mat_dof_speed`; depth comes from a
   separate non-multisampled pass) and lateral chromatic aberration
-  (`mat_chromatic`).  With `mat_tonemap` (default on) the scene is lit in
+  (`mat_chromatic`).  The bokeh is gathered at half resolution (bounded by
+  per-tile maximum blur, upsampled depth-aware so in-focus edges stay
+  sharp) and the bloom at quarter resolution, to hold 120 fps at Retina
+  resolutions.  With `mat_tonemap` (default on) the scene is lit in
   linear HDR and mapped with an ACES curve applied to luminance, blending to
   per-channel in the highlights (`mat_exposure`); off keeps the LDR model.
   Runway markings, buildings and terrain get procedural surface detail

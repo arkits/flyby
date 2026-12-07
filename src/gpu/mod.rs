@@ -14,6 +14,7 @@
 
 pub mod scene;
 mod scene_renderer;
+pub mod timer;
 
 use wgpu::util::DeviceExt;
 
@@ -350,8 +351,9 @@ pub struct Gpu {
     sampler: wgpu::Sampler,
     frame: Option<Upload>,
     overlay: Option<Upload>,
-    staging: Vec<u8>,
     pub scene: Option<SceneRenderer>,
+    /// GPU pass timing (native, `FLYBY_GPU_TIMING=1`).
+    pub timer: Option<timer::GpuTimer>,
 }
 
 impl Gpu {
@@ -388,9 +390,19 @@ impl Gpu {
             .await
             .map_err(|e| format!("no GPU adapter: {e}"))?;
         let info = adapter.get_info();
+        #[cfg(not(target_arch = "wasm32"))]
+        let timing = std::env::var_os("FLYBY_GPU_TIMING").is_some()
+            && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        #[cfg(target_arch = "wasm32")]
+        let timing = false;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("flyby2"),
+                required_features: if timing {
+                    wgpu::Features::TIMESTAMP_QUERY
+                } else {
+                    wgpu::Features::empty()
+                },
                 required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
                 ..Default::default()
             })
@@ -449,7 +461,9 @@ impl Gpu {
             .iter()
             .all(|f| adapter.get_texture_format_features(*f).flags.sample_count_supported(4));
         let scene = SceneRenderer::new(&device, msaa4, config.format, srgb);
+        let timer = timing.then(|| timer::GpuTimer::new(&device, &queue));
         Ok(Gpu {
+            timer,
             device,
             queue,
             surface,
@@ -463,7 +477,6 @@ impl Gpu {
             sampler,
             frame: None,
             overlay: None,
-            staging: Vec::new(),
             scene: Some(scene),
         })
     }
@@ -481,13 +494,29 @@ impl Gpu {
         }
     }
 
+    /// Wait for the display (default) or present as fast as possible.
+    pub fn set_vsync(&mut self, on: bool) {
+        self.config.present_mode = if on {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
+        if let Some(s) = &self.surface {
+            s.configure(&self.device, &self.config);
+        }
+    }
+
     pub fn size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
     }
 
-    fn upload(&mut self, which: bool, px: &[u32], w: u32, h: u32) {
+    /// Upload `px` (`w`x`h`) into the frame or overlay texture; with
+    /// `dirty` (x0, y0, x1, y1) only that box changed since the last upload.
+    fn upload(&mut self, which: bool, px: &[u32], w: u32, h: u32, dirty: Option<[u32; 4]>) {
         let slot = if which { &mut self.overlay } else { &mut self.frame };
+        let mut dirty = dirty;
         if slot.as_ref().map(|u| u.size) != Some((w, h)) {
+            dirty = None;
             let tex = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("upload"),
                 size: wgpu::Extent3d {
@@ -546,25 +575,32 @@ impl Gpu {
             });
         }
         let up = slot.as_ref().unwrap();
-        // 0xAARRGGBB little-endian is B,G,R,A.
-        self.staging.clear();
-        self.staging.extend_from_slice(bytemuck::cast_slice(px));
+        let [x0, y0, x1, y1] = dirty
+            .map(|[x0, y0, x1, y1]| [x0, y0, x1.min(w), y1.min(h)])
+            .unwrap_or([0, 0, w, h]);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        // 0xAARRGGBB little-endian is B,G,R,A.  The box is read straight
+        // out of the frame, rows `w` pixels apart.
+        let start = (y0 * w + x0) as usize;
+        let end = ((y1 - 1) * w + x1) as usize;
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &up.tex,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
-            &self.staging,
+            bytemuck::cast_slice(&px[start..end]),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4 * w),
                 rows_per_image: None,
             },
             wgpu::Extent3d {
-                width: w,
-                height: h,
+                width: x1 - x0,
+                height: y1 - y0,
                 depth_or_array_layers: 1,
             },
         );
@@ -598,7 +634,7 @@ impl Gpu {
         if px.len() < (w * h) as usize || w == 0 || h == 0 {
             return;
         }
-        self.upload(false, px, w, h);
+        self.upload(false, px, w, h, None);
         self.set_blit_uniform(false, true, None);
         let Some(target) = self.acquire() else { return };
         let view = target.texture.create_view(&Default::default());
@@ -635,20 +671,34 @@ impl Gpu {
         overlay: &[u32],
         ow: u32,
         oh: u32,
+        dirty: Option<[u32; 4]>,
         post: &PostUniform,
     ) {
         let (w, h) = self.size();
         let has_overlay = overlay.len() >= (ow * oh) as usize && ow > 0 && oh > 0;
         if has_overlay {
-            self.upload(true, overlay, ow, oh);
+            self.upload(true, overlay, ow, oh, dirty);
             self.set_blit_uniform(true, false, None);
         }
+        if let Some(t) = &mut self.timer {
+            t.collect(&self.device);
+        }
         if let Some(sr) = &mut self.scene {
-            sr.render(&self.device, &self.queue, enc, view, (w, h), scene, post);
+            sr.render(
+                &self.device,
+                &self.queue,
+                enc,
+                view,
+                (w, h),
+                scene,
+                post,
+                &mut self.timer,
+            );
         }
         if has_overlay {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("overlay"),
+                timestamp_writes: self.timer.as_mut().and_then(|t| t.pass("overlay")),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
@@ -667,13 +717,29 @@ impl Gpu {
     }
 
     /// Render `scene` on the GPU, post-process it, and composite the UI
-    /// `overlay` (premultiplied `0xAARRGGBB`, `ow`x`oh`) on top.
-    pub fn present_scene(&mut self, scene: &scene::Scene, overlay: &[u32], ow: u32, oh: u32, post: &PostUniform) {
+    /// `overlay` (premultiplied `0xAARRGGBB`, `ow`x`oh`) on top; `dirty`
+    /// is the box of the overlay that changed since the last call (None:
+    /// all of it, see [`crate::engine::Engine::overlay_dirty`]).
+    pub fn present_scene(
+        &mut self,
+        scene: &scene::Scene,
+        overlay: &[u32],
+        ow: u32,
+        oh: u32,
+        dirty: Option<[u32; 4]>,
+        post: &PostUniform,
+    ) {
         let Some(target) = self.acquire() else { return };
         let view = target.texture.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
-        self.encode_scene(&mut enc, &view, scene, overlay, ow, oh, post);
+        self.encode_scene(&mut enc, &view, scene, overlay, ow, oh, dirty, post);
+        if let Some(t) = &mut self.timer {
+            t.finish(&mut enc);
+        }
         self.queue.submit([enc.finish()]);
+        if let Some(t) = &mut self.timer {
+            t.after_submit();
+        }
         self.queue.present(target);
     }
 
@@ -706,7 +772,7 @@ impl Gpu {
         });
         let view = tex.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
-        self.encode_scene(&mut enc, &view, scene, overlay, ow, oh, post);
+        self.encode_scene(&mut enc, &view, scene, overlay, ow, oh, None, post);
         let row = (4 * w).next_multiple_of(256);
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("capture"),
@@ -770,7 +836,11 @@ mod tests {
     /// `cargo test` with a readable message instead of a GPU panic.
     #[test]
     fn shaders_validate() {
-        for (name, src) in [("blit", super::BLIT_WGSL), ("scene", super::scene_renderer::SCENE_WGSL)] {
+        for (name, src) in [
+            ("blit", super::BLIT_WGSL),
+            ("scene", super::scene_renderer::SCENE_WGSL),
+            ("post", super::scene_renderer::POST_WGSL),
+        ] {
             let module =
                 naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())

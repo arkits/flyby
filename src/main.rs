@@ -100,6 +100,9 @@ mod native {
         screensaver: bool,
         /// Scripted key presses for captures: (frames drawn before, VK).
         keys: Vec<(u64, u32)>,
+        /// `--bench SECS`: run the window uncapped (no vsync) for SECS
+        /// seconds, then print frame-time statistics and exit.
+        bench: Option<f64>,
     }
 
     fn parse_args() -> Args {
@@ -128,6 +131,7 @@ mod native {
             gpu: false,
             screensaver: false,
             keys: Vec::new(),
+            bench: None,
         };
         let mut argv: Vec<String> = std::env::args().skip(1).collect();
         // Windows screensaver arguments (the binary renamed to `.scr`):
@@ -248,6 +252,10 @@ mod native {
                     a.step_ms = v.parse().unwrap_or(16);
                     i += 1;
                 }
+                "--bench" => {
+                    a.bench = v.parse().ok();
+                    i += 1;
+                }
                 "--layout" => {
                     a.x86 = v == "x86";
                     i += 1;
@@ -355,6 +363,59 @@ mod native {
         fn done(&self) -> bool;
         fn fps_max(&self) -> u32;
         fn gpu_ready(&mut self, _gpu: &Gpu) {}
+        /// (engine ms, GPU encode + present ms) of the last frame.
+        fn timing(&self) -> (f64, f64) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// `--bench`: per-frame wall times, printed when the run ends.
+    struct Bench {
+        secs: f64,
+        start: Option<Instant>,
+        warmup: usize,
+        /// (frame interval, engine, present) in ms.
+        samples: Vec<(f64, f64, f64)>,
+    }
+
+    impl Bench {
+        fn report(&self, size: (u32, u32)) {
+            let n = self.samples.len().max(1) as f64;
+            let mut frame: Vec<f64> = self.samples.iter().map(|s| s.0).collect();
+            frame.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let avg = |f: fn(&(f64, f64, f64)) -> f64| self.samples.iter().map(f).sum::<f64>() / n;
+            let pct = |p: f64| {
+                frame
+                    .get(((frame.len() as f64 - 1.0) * p) as usize)
+                    .copied()
+                    .unwrap_or(0.0)
+            };
+            let fa = avg(|s| s.0);
+            // frames that missed a 120 Hz refresh
+            let late = frame.iter().filter(|&&f| f > 1000.0 / 120.0 * 1.5).count();
+            if std::env::var_os("FLYBY_BENCH_SPIKES").is_some() {
+                for (i, s) in self.samples.iter().enumerate() {
+                    if s.0 > 2.0 * pct(0.5) {
+                        println!("  spike #{i}: frame {:.2} engine {:.2} present {:.2}", s.0, s.1, s.2);
+                    }
+                }
+            }
+            println!(
+                "bench {}x{}: {} frames, avg {:.1} fps ({:.3} ms), p50 {:.3} ms, p99 {:.3} ms ({:.1} fps 1% low), {} over 12.5 ms; engine {:.3} ms, present {:.3} ms, other {:.3} ms",
+                size.0,
+                size.1,
+                self.samples.len(),
+                1000.0 / fa,
+                fa,
+                pct(0.5),
+                pct(0.99),
+                1000.0 / pct(0.99),
+                late,
+                avg(|s| s.1),
+                avg(|s| s.2),
+                fa - avg(|s| s.1) - avg(|s| s.2),
+            );
+        }
     }
 
     /// One window with its GPU device and what it shows.
@@ -369,6 +430,7 @@ mod native {
         /// window opened (fullscreen transitions move the pointer).
         saver_origin: Option<(f32, f32)>,
         opened: Instant,
+        bench: Option<Bench>,
     }
 
     /// What to open: one normal window, or the screensaver on every monitor.
@@ -387,6 +449,7 @@ mod native {
     struct Host {
         layout: Layout,
         views: Vec<View>,
+        bench: Option<f64>,
     }
 
     impl Host {
@@ -416,7 +479,13 @@ mod native {
                 .map_err(|e| e.to_string())
                 .and_then(|surface| pollster::block_on(Gpu::new(&instance, surface, size.width, size.height)));
             let gpu = match gpu {
-                Ok(g) => g,
+                Ok(mut g) => {
+                    // FLYBY_BENCH_VSYNC=1 measures what the display gets
+                    if self.bench.is_some() && std::env::var_os("FLYBY_BENCH_VSYNC").is_none() {
+                        g.set_vsync(false);
+                    }
+                    g
+                }
                 Err(e) => {
                     eprintln!("FLYBY: cannot initialise the GPU: {e}");
                     return false;
@@ -442,6 +511,12 @@ mod native {
                 last: Instant::now(),
                 saver_origin: None,
                 opened: Instant::now(),
+                bench: self.bench.map(|secs| Bench {
+                    secs,
+                    start: None,
+                    warmup: 60,
+                    samples: Vec::new(),
+                }),
             });
             true
         }
@@ -499,7 +574,26 @@ mod native {
                     std::thread::sleep(target - spent);
                 }
             }
-            self.last = Instant::now();
+            let now = Instant::now();
+            if let Some(b) = &mut self.bench {
+                let interval = now.duration_since(self.last).as_secs_f64() * 1000.0;
+                if b.warmup > 0 {
+                    b.warmup -= 1;
+                } else {
+                    let start = *b.start.get_or_insert(now);
+                    let (e, p) = self.driver.timing();
+                    b.samples.push((interval, e, p));
+                    if now.duration_since(start).as_secs_f64() >= b.secs && b.warmup == 0 {
+                        b.warmup = usize::MAX;
+                        b.report(self.gpu.size());
+                        if let Some(t) = &self.gpu.timer {
+                            println!("{}", t.report());
+                        }
+                        return false;
+                    }
+                }
+            }
+            self.last = now;
             true
         }
     }
@@ -616,22 +710,26 @@ mod native {
         }
     }
 
-    fn run_host(layout: Layout) {
+    fn run_host(layout: Layout, bench: Option<f64>) {
         let event_loop = EventLoop::new().expect("event loop");
         event_loop.set_control_flow(ControlFlow::Poll);
         let mut host = Host {
             layout,
             views: Vec::new(),
+            bench,
         };
         event_loop.run_app(&mut host).expect("run event loop");
     }
 
-    fn run_window(driver: Box<dyn Driver>, width: usize, height: usize, title: &str) {
-        run_host(Layout::Windowed {
-            size: (width as f64, height as f64),
-            title: title.to_string(),
-            driver: Some(driver),
-        });
+    fn run_window(driver: Box<dyn Driver>, width: usize, height: usize, title: &str, bench: Option<f64>) {
+        run_host(
+            Layout::Windowed {
+                size: (width as f64, height as f64),
+                title: title.to_string(),
+                driver: Some(driver),
+            },
+            bench,
+        );
     }
 
     struct EngineDriver {
@@ -639,6 +737,7 @@ mod native {
         tiff: Option<String>,
         tiff_counter: u32,
         save_config: bool,
+        timing: (f64, f64),
     }
 
     impl EngineDriver {
@@ -671,6 +770,7 @@ mod native {
         }
 
         fn frame(&mut self, input: &Input, gpu: Option<&mut Gpu>) {
+            let t0 = Instant::now();
             self.engine.frame(input);
             self.save_rendered();
             if let Some(cfg) = self.engine.take_config() {
@@ -678,15 +778,31 @@ mod native {
                     save_config(&cfg);
                 }
             }
+            let t1 = Instant::now();
             let Some(gpu) = gpu else { return };
             let (w, h) = self.engine.size();
             match self.engine.gpu_scene() {
                 Some(scene) => {
                     let post = self.engine.gpu_post();
-                    gpu.present_scene(scene, self.engine.pixels(), w as u32, h as u32, &post);
+                    gpu.present_scene(
+                        scene,
+                        self.engine.pixels(),
+                        w as u32,
+                        h as u32,
+                        self.engine.overlay_dirty(),
+                        &post,
+                    );
                 }
                 None => gpu.present_software(self.engine.pixels(), w as u32, h as u32),
             }
+            self.timing = (
+                t1.duration_since(t0).as_secs_f64() * 1000.0,
+                t1.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
+
+        fn timing(&self) -> (f64, f64) {
+            self.timing
         }
 
         fn wants_cursor(&self) -> bool {
@@ -825,22 +941,27 @@ mod native {
     /// click or mouse movement ends it.  Settings are read, never saved.
     fn run_screensaver(args: Args) {
         let base = args.seed;
-        run_host(Layout::Screensaver {
-            factory: Box::new(move |i| {
-                let seed = base.wrapping_add(i as u32 * 7919);
-                let mut engine = make_engine(&args, seed, false, wall_clock());
-                engine.exec("hud_hints 0");
-                engine.take_config();
-                engine.fb.save_dialog_answer = None;
-                Box::new(EngineDriver {
-                    engine,
-                    tiff: None,
-                    tiff_counter: 0,
-                    save_config: false,
-                })
-            }),
-            opened: false,
-        });
+        let bench = args.bench;
+        run_host(
+            Layout::Screensaver {
+                factory: Box::new(move |i| {
+                    let seed = base.wrapping_add(i as u32 * 7919);
+                    let mut engine = make_engine(&args, seed, false, wall_clock());
+                    engine.exec("hud_hints 0");
+                    engine.take_config();
+                    engine.fb.save_dialog_answer = None;
+                    Box::new(EngineDriver {
+                        engine,
+                        tiff: None,
+                        tiff_counter: 0,
+                        save_config: false,
+                        timing: (0.0, 0.0),
+                    })
+                }),
+                opened: false,
+            },
+            bench,
+        );
     }
 
     fn run_engine(args: Args) {
@@ -919,9 +1040,10 @@ mod native {
             engine,
             tiff: args.tiff.clone(),
             tiff_counter,
-            save_config: !args.no_config,
+            save_config: !args.no_config && args.bench.is_none(),
+            timing: (0.0, 0.0),
         };
-        run_window(Box::new(driver), args.width, args.height, "FLYBY2");
+        run_window(Box::new(driver), args.width, args.height, "FLYBY2", args.bench);
     }
 
     pub fn run() {
@@ -1046,6 +1168,6 @@ mod native {
             tiff,
             tiff_counter,
         };
-        run_window(Box::new(driver), args.width, args.height, "FLYBY");
+        run_window(Box::new(driver), args.width, args.height, "FLYBY", args.bench);
     }
 }

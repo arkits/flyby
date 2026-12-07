@@ -283,6 +283,277 @@ fn fs_smoke(i: SOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Post-processing of the resolved scene.  Depth of field and bloom are
+/// gathers over a wide neighbourhood, so they run on reduced-resolution
+/// copies of the frame (fewer pixels, and every tap reads one small
+/// texture): `fs_prep` downsamples colour + depth code to half resolution;
+/// `fs_tile` and `fs_dilate` find the largest blur near each 16x16 tile so
+/// `fs_fx` (the bokeh, half resolution) gathers no further than any sample
+/// can reach; `fs_bloom` runs at quarter resolution; `fs_final` composites
+/// them over the full-resolution frame, keeping in-focus pixels sharp.
+pub(crate) const POST_WGSL: &str = r#"
+struct U { flags: vec4<f32>, post: vec4<f32>, post2: vec4<f32>, lens: vec4<f32> };
+// Bindings per pass (unused slots hold any texture the pass does not write):
+//   prep:   tex = resolved scene, dtex = depth code
+//   tile:   tex = half-res copy
+//   dilate: tex = tile maxima, dtex = half-res copy (for its size)
+//   fx:     tex = half-res copy, aux0 = dilated tile maxima
+//   bloom:  tex = half-res copy
+//   final:  tex = resolved scene, dtex = depth code, aux0 = bokeh,
+//           aux1 = half-res copy (its depth), aux2 = bloom
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+@group(0) @binding(2) var<uniform> u: U;
+@group(0) @binding(3) var dtex: texture_2d<f32>;
+@group(0) @binding(4) var aux0: texture_2d<f32>;
+@group(0) @binding(5) var aux1: texture_2d<f32>;
+@group(0) @binding(6) var aux2: texture_2d<f32>;
+
+const TILE: i32 = 16;
+
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VsOut {
+    var p = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    var o: VsOut;
+    o.pos = vec4(p[i], 0.0, 1.0);
+    o.uv = vec2((p[i].x + 1.0) * 0.5, (1.0 - p[i].y) * 0.5);
+    return o;
+}
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3(2.4));
+    return select(hi, lo, c <= vec3(0.04045));
+}
+
+fn grade(c_in: vec3<f32>, uv: vec2<f32>, frag_y: f32) -> vec3<f32> {
+    var c = c_in;
+    let mode = u32(u.post.z + 0.5);
+    if (mode != 0u) {
+        let l = dot(c, vec3(0.299, 0.587, 0.114));
+        if (mode == 1u) { c = vec3(l); }
+        else if (mode == 2u) { c = l * vec3(1.09, 0.90, 0.66); }
+        else if (mode == 3u) { c = vec3(l * 0.23, l * 1.29 + 0.05, l * 0.35); }
+        else { c = l * vec3(1.17, 0.74, 0.16); }
+    }
+    c = pow(clamp(c, vec3(0.0), vec3(1.0)), vec3(1.0 / u.post.x));
+    c = (c - 0.5) * u.post.y + 0.5;
+    if (u.post.w > 0.5) {
+        let d = length((uv - 0.5) * vec2(1.0, 1.0)) * 1.414;
+        let t = clamp((d - 0.45) / 0.6, 0.0, 1.0);
+        c = c * (1.0 - 0.6 * t * t * (3.0 - 2.0 * t));
+    }
+    if (u.post2.x > 0.5) {
+        let period = select(2.0, 3.0, u.post2.y > 1100.0);
+        if (floor(frag_y) % period == period - 1.0) { c = c * 0.7; }
+    }
+    return clamp(c, vec3(0.0), vec3(1.0));
+}
+
+// Scene depth code: log(d/NEAR)/log(FAR/NEAR) (1 = sky).
+const NEAR: f32 = 2.5;
+const LOG_RANGE: f32 = 10.0858; // ln(60000 / 2.5)
+
+fn depth_of(a: f32) -> f32 {
+    return NEAR * exp(a * LOG_RANGE);
+}
+
+// Circle of confusion in pixels for a point at depth code a: a thin lens
+// focused at `lens.x` gives a blur diameter proportional to |1 - f/d|;
+// `scale` is the texture's height / 720.
+fn coc(a: f32, scale: f32) -> f32 {
+    let d = depth_of(a);
+    return clamp(u.lens.y * scale * abs(1.0 - u.lens.x / d), 0.0, 22.0 * scale);
+}
+
+// ---- half resolution -------------------------------------------------------
+
+@fragment
+fn fs_prep(in: VsOut) -> @location(0) vec4<f32> {
+    // bilinear at a half-res texel centre = the 2x2 box average
+    let c = textureSampleLevel(tex, smp, in.uv, 0.0).rgb;
+    // depth: the nearest of the four, so texels on a silhouette count as
+    // the (sharp) foreground and do not smear into the background bokeh
+    let lim = vec2<i32>(textureDimensions(dtex)) - 1;
+    let p = vec2<i32>(in.pos.xy) * 2;
+    let a = min(
+        min(textureLoad(dtex, min(p, lim), 0).r, textureLoad(dtex, min(p + vec2(1, 0), lim), 0).r),
+        min(textureLoad(dtex, min(p + vec2(0, 1), lim), 0).r, textureLoad(dtex, min(p + vec2(1, 1), lim), 0).r),
+    );
+    return vec4(c, a);
+}
+
+// Largest circle of confusion in each TILE x TILE block of the half-res
+// copy, as a fraction of the maximum.
+@fragment
+fn fs_tile(in: VsOut) -> @location(0) vec4<f32> {
+    let dim = vec2<i32>(textureDimensions(tex));
+    let scale = f32(dim.y) / 720.0;
+    let base = vec2<i32>(in.pos.xy) * TILE;
+    var m = 0.0;
+    for (var y = 0; y < TILE; y = y + 1) {
+        for (var x = 0; x < TILE; x = x + 1) {
+            let a = textureLoad(tex, min(base + vec2(x, y), dim - 1), 0).a;
+            m = max(m, coc(a, scale));
+        }
+    }
+    return vec4(m / (22.0 * scale) + 1.0 / 255.0, 0.0, 0.0, 1.0);
+}
+
+// The tile maxima spread over every tile a gather from this one can reach.
+@fragment
+fn fs_dilate(in: VsOut) -> @location(0) vec4<f32> {
+    let dim = vec2<i32>(textureDimensions(tex));
+    let scale = f32(textureDimensions(dtex).y) / 720.0;
+    let k = min(i32(ceil(22.0 * scale / f32(TILE))), 6);
+    let p = vec2<i32>(in.pos.xy);
+    var m = 0.0;
+    for (var y = -k; y <= k; y = y + 1) {
+        for (var x = -k; x <= k; x = x + 1) {
+            m = max(m, textureLoad(tex, clamp(p + vec2(x, y), vec2(0), dim - 1), 0).r);
+        }
+    }
+    return vec4(m, 0.0, 0.0, 1.0);
+}
+
+// Bright-pass bloom: two rings of taps around the pixel, weighted by how
+// far each tap is above the threshold (offsets in 720-line pixels).
+fn bloom(uv: vec2<f32>) -> vec3<f32> {
+    let dim = vec2<f32>(textureDimensions(tex));
+    let px = vec2(1.0 / dim.x, 1.0 / dim.y) * (dim.y / 720.0);
+    var acc = vec3(0.0);
+    for (var i = 0; i < 12; i = i + 1) {
+        let a = f32(i) * 0.5236;
+        let d = vec2(cos(a), sin(a));
+        for (var k = 1; k <= 3; k = k + 1) {
+            let r = f32(k) * 5.0;
+            let s = textureSampleLevel(tex, smp, uv + d * r * px, 0.0).rgb;
+            let l = dot(s, vec3(0.299, 0.587, 0.114));
+            acc = acc + s * max(l - 0.72, 0.0) * (1.0 / f32(k));
+        }
+    }
+    return acc / 12.0;
+}
+
+// Single-pass gather bokeh: samples on a golden-angle spiral; each sample
+// counts only if its own blur reaches this pixel, and background samples
+// cannot spread over a sharper foreground.  Bright samples weigh more, so
+// highlights bloom into discs like a real lens.  Alpha: how much blur from
+// in front spreads over this pixel (the composite keeps a pixel sharp
+// unless it is out of focus itself or covered by such blur).
+fn depth_of_field(uv: vec2<f32>, center: vec4<f32>) -> vec4<f32> {
+    let dim = vec2<f32>(textureDimensions(tex));
+    let px = vec2(1.0 / dim.x, 1.0 / dim.y);
+    let scale = dim.y / 720.0;
+    let a0 = center.a;
+    let c0 = coc(a0, scale);
+    let max_r = 22.0 * scale;
+    // no sample nearby blurs further than this: stop the spiral there
+    let tile = vec2<i32>(in_pos(uv, dim)) / TILE;
+    let reach = textureLoad(aux0, min(tile, vec2<i32>(textureDimensions(aux0)) - 1), 0).r * max_r + 0.5;
+    let limit = min(max_r, reach);
+    var acc = center.rgb;
+    var tot = 1.0;
+    var front = 0.0;
+    var radius = 1.0;
+    var ang = 0.0;
+    for (var i = 0; i < 90; i = i + 1) {
+        if (radius > limit) { break; }
+        let tc = uv + vec2(cos(ang), sin(ang)) * radius * px;
+        let s = textureSampleLevel(tex, smp, tc, 0.0);
+        let sa = s.a;
+        var sc = coc(sa, scale);
+        if (sa > a0) { sc = min(sc, c0 * 2.0); }
+        let m = smoothstep(radius - 0.5, radius + 0.5, sc);
+        let l = dot(s.rgb, vec3(0.299, 0.587, 0.114));
+        let w = 1.0 + 3.0 * max(l - 0.7, 0.0);
+        acc = acc + mix(acc / tot, s.rgb, m) * w;
+        tot = tot + w;
+        if (sa < a0 - 0.004) { front = front + m * w; }
+        ang = ang + 2.39996323;
+        radius = radius + 1.6 * scale / radius;
+    }
+    return vec4(acc / tot, clamp(front / tot * 4.0, 0.0, 1.0));
+}
+
+fn in_pos(uv: vec2<f32>, dim: vec2<f32>) -> vec2<f32> {
+    return uv * dim;
+}
+
+@fragment
+fn fs_fx(in: VsOut) -> @location(0) vec4<f32> {
+    let center = textureSampleLevel(tex, smp, in.uv, 0.0);
+    return depth_of_field(in.uv, center);
+}
+
+@fragment
+fn fs_bloom(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(bloom(in.uv), 1.0);
+}
+
+// ---- full resolution -------------------------------------------------------
+
+// Depth-aware upsampling of the half-res bokeh: the four nearest texels,
+// weighted bilinearly and by how close their depth is to this pixel's, so a
+// sharp silhouette does not pick up the blurred colours around it.
+fn dof_upsample(pos: vec2<f32>, a: f32) -> vec4<f32> {
+    let lim = vec2<i32>(textureDimensions(aux0)) - 1;
+    let h = pos * 0.5 - 0.5;
+    let b = floor(h);
+    let f = h - b;
+    let p = vec2<i32>(b);
+    var acc = vec4(0.0);
+    var tot = 0.0;
+    for (var j = 0; j < 4; j = j + 1) {
+        let o = vec2(j & 1, j >> 1u);
+        let q = clamp(p + o, vec2(0), lim);
+        let bw = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
+        let da = abs(textureLoad(aux1, q, 0).a - a);
+        let w = bw / (0.002 + da);
+        acc = acc + textureLoad(aux0, q, 0) * w;
+        tot = tot + w;
+    }
+    return acc / max(tot, 1e-6);
+}
+
+@fragment
+fn fs_final(in: VsOut) -> @location(0) vec4<f32> {
+    let c = textureSampleLevel(tex, smp, in.uv, 0.0);
+    var rgb = c.rgb;
+    if (u.lens.x > 0.0) {
+        let a = textureSampleLevel(dtex, smp, in.uv, 0.0).r;
+        let scale = f32(textureDimensions(tex).y) / 720.0;
+        let d = dof_upsample(in.pos.xy, a);
+        // out of focus by more than a pixel or two: the half-res bokeh
+        let k = max(smoothstep(1.0, 3.0, coc(a, scale)), d.a);
+        rgb = mix(rgb, d.rgb, k);
+    }
+    if (u.lens.w > 0.5) {
+        let a = textureSampleLevel(dtex, smp, in.uv, 0.0).r;
+        let f = log(max(u.lens.x, 2.5) / 2.5) / 10.0858;
+        // grey = depth, red = in front of the focus plane, blue = behind
+        rgb = vec3(a) * 0.6 + select(vec3(0.0, 0.0, 0.4), vec3(0.4, 0.0, 0.0), a < f);
+    }
+    if (u.lens.z > 0.0) {
+        // lateral chromatic aberration: red and blue land at slightly
+        // different magnifications towards the frame edges
+        let d = in.uv - 0.5;
+        let k = u.lens.z * 0.0025 * dot(d, d) * 4.0;
+        let r = textureSampleLevel(tex, smp, 0.5 + d * (1.0 + k), 0.0).r;
+        let b = textureSampleLevel(tex, smp, 0.5 + d * (1.0 - k), 0.0).b;
+        rgb = rgb + vec3(r - c.r, 0.0, b - c.b);
+    }
+    if (u.post2.z > 0.0) {
+        rgb = rgb + textureSampleLevel(aux2, smp, in.uv, 0.0).rgb * u.post2.z * 2.2;
+    }
+    if (u.flags.z > 0.5) { rgb = grade(rgb, in.uv, in.pos.y); }
+    if (u.flags.x > 0.5) { rgb = to_linear(rgb); }
+    return vec4(rgb, 1.0);
+}
+"#;
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Globals {
@@ -306,6 +577,18 @@ struct Targets {
     resolve: wgpu::TextureView,
     dcode: wgpu::TextureView,
     dcode_depth: wgpu::TextureView,
+    /// Half resolution: colour + depth code, bokeh; per-tile blur maxima
+    /// (raw, dilated); quarter-resolution bloom.
+    half: wgpu::TextureView,
+    half_dof: wgpu::TextureView,
+    tiles: wgpu::TextureView,
+    tiles_dilated: wgpu::TextureView,
+    bloom: wgpu::TextureView,
+    prep_bind: wgpu::BindGroup,
+    tile_bind: wgpu::BindGroup,
+    dilate_bind: wgpu::BindGroup,
+    fx_bind: wgpu::BindGroup,
+    bloom_bind: wgpu::BindGroup,
     post_bind: wgpu::BindGroup,
 }
 
@@ -367,6 +650,11 @@ pub struct SceneRenderer {
     smoke: wgpu::RenderPipeline,
     depth_code: wgpu::RenderPipeline,
     post: wgpu::RenderPipeline,
+    post_prep: wgpu::RenderPipeline,
+    post_fx: wgpu::RenderPipeline,
+    post_tile: wgpu::RenderPipeline,
+    post_dilate: wgpu::RenderPipeline,
+    post_bloom: wgpu::RenderPipeline,
     post_layout: wgpu::BindGroupLayout,
     post_uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
@@ -585,8 +873,55 @@ impl SceneRenderer {
             1,
         );
 
-        let post_layout = super::blit_bind_layout(device);
-        let post = super::blit_pipeline(device, &post_layout, format, None);
+        let post_layout = post_bind_layout(device);
+        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post"),
+            source: wgpu::ShaderSource::Wgsl(POST_WGSL.into()),
+        });
+        let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("post"),
+            bind_group_layouts: &[Some(&post_layout)],
+            immediate_size: 0,
+        });
+        let post_pipe = |label: &str, fs: &str, formats: &[wgpu::TextureFormat]| {
+            let targets: Vec<Option<wgpu::ColorTargetState>> = formats
+                .iter()
+                .map(|f| {
+                    Some(wgpu::ColorTargetState {
+                        format: *f,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })
+                })
+                .collect();
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&post_pl),
+                vertex: wgpu::VertexState {
+                    module: &post_shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &post_shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let post = post_pipe("post", "fs_final", &[format]);
+        let post_prep = post_pipe("post prep", "fs_prep", &[OFFSCREEN]);
+        let post_fx = post_pipe("post fx", "fs_fx", &[OFFSCREEN]);
+        let post_tile = post_pipe("post tile", "fs_tile", &[OFFSCREEN]);
+        let post_dilate = post_pipe("post dilate", "fs_dilate", &[OFFSCREEN]);
+        let post_bloom = post_pipe("post bloom", "fs_bloom", &[OFFSCREEN]);
         let post_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post"),
             size: std::mem::size_of::<super::BlitUniform>() as u64,
@@ -616,6 +951,11 @@ impl SceneRenderer {
             smoke,
             depth_code,
             post,
+            post_prep,
+            post_fx,
+            post_tile,
+            post_dilate,
+            post_bloom,
             post_layout,
             post_uniform,
             sampler,
@@ -660,28 +1000,76 @@ impl SceneRenderer {
         let resolve = tex("resolve", OFFSCREEN, 1, att | wgpu::TextureUsages::TEXTURE_BINDING);
         let dcode = tex("depth code", OFFSCREEN, 1, att | wgpu::TextureUsages::TEXTURE_BINDING);
         let dcode_depth = tex("depth code z", DEPTH, 1, att);
-        let post_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post"),
-            layout: &self.post_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&resolve),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.post_uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&dcode),
-                },
-            ],
-        });
+        let half_size = (size.0.div_ceil(2), size.1.div_ceil(2));
+        let small_tex = |label: &str, half_size: (u32, u32)| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: half_size.0,
+                        height: half_size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: OFFSCREEN,
+                    usage: att | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                })
+                .create_view(&Default::default())
+        };
+        let half = small_tex("half", half_size);
+        let half_dof = small_tex("half dof", half_size);
+        let tile_size = (half_size.0.div_ceil(16), half_size.1.div_ceil(16));
+        let tiles = small_tex("dof tiles", tile_size);
+        let tiles_dilated = small_tex("dof tiles dilated", tile_size);
+        let bloom = small_tex("bloom", (size.0.div_ceil(4), size.1.div_ceil(4)));
+        // a pass may not sample what it renders to: unused slots get a
+        // texture the pass does not write
+        let bind = |label: &str, views: [&wgpu::TextureView; 5]| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.post_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(views[0]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.post_uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(views[1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(views[2]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(views[3]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(views[4]),
+                    },
+                ],
+            })
+        };
+        let prep_bind = bind("post prep", [&resolve, &dcode, &dcode, &dcode, &dcode]);
+        let tile_bind = bind("post tile", [&half, &half, &half, &half, &half]);
+        let dilate_bind = bind("post dilate", [&tiles, &half, &half, &half, &half]);
+        let fx_bind = bind("post fx", [&half, &half, &tiles_dilated, &half, &half]);
+        let bloom_bind = bind("post bloom", [&half, &half, &half, &half, &half]);
+        let post_bind = bind("post", [&resolve, &dcode, &half_dof, &half, &bloom]);
         self.targets = Some(Targets {
             size,
             msaa,
@@ -689,6 +1077,16 @@ impl SceneRenderer {
             resolve,
             dcode,
             dcode_depth,
+            half,
+            half_dof,
+            tiles,
+            tiles_dilated,
+            bloom,
+            prep_bind,
+            tile_bind,
+            dilate_bind,
+            fx_bind,
+            bloom_bind,
             post_bind,
         });
     }
@@ -729,6 +1127,7 @@ impl SceneRenderer {
         size: (u32, u32),
         scene: &Scene,
         post: &PostUniform,
+        timer: &mut Option<super::timer::GpuTimer>,
     ) {
         self.targets(device, size);
         if let Some(f) = &scene.field {
@@ -814,6 +1213,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes: timer.as_mut().and_then(|t| t.pass("scene")),
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.globals_bind, &[]);
@@ -886,6 +1286,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes: timer.as_mut().and_then(|t| t.pass("dcode")),
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.globals_bind, &[]);
@@ -909,8 +1310,85 @@ impl SceneRenderer {
         // post-process into the target
         let u = super::BlitUniform::new(self.srgb, true, Some(post), size.1, false);
         queue.write_buffer(&self.post_uniform, 0, bytemuck::bytes_of(&u));
+        if post.dof_focus > 0.0 || post.bloom > 0.0 {
+            let fullscreen = |enc: &mut wgpu::CommandEncoder,
+                              timestamp_writes: Option<wgpu::RenderPassTimestampWrites>,
+                              label: &str,
+                              targets: &[&wgpu::TextureView],
+                              pipe: &wgpu::RenderPipeline,
+                              bind: &wgpu::BindGroup| {
+                let atts: Vec<Option<wgpu::RenderPassColorAttachment>> = targets
+                    .iter()
+                    .map(|v| {
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: v,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })
+                    })
+                    .collect();
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &atts,
+                    timestamp_writes,
+                    ..Default::default()
+                });
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw(0..3, 0..1);
+            };
+            fullscreen(
+                enc,
+                timer.as_mut().and_then(|t| t.pass("prep")),
+                "post prep",
+                &[&t.half],
+                &self.post_prep,
+                &t.prep_bind,
+            );
+            if post.dof_focus > 0.0 {
+                fullscreen(
+                    enc,
+                    timer.as_mut().and_then(|t| t.pass("tile")),
+                    "post tile",
+                    &[&t.tiles],
+                    &self.post_tile,
+                    &t.tile_bind,
+                );
+                fullscreen(
+                    enc,
+                    timer.as_mut().and_then(|t| t.pass("dilate")),
+                    "post dilate",
+                    &[&t.tiles_dilated],
+                    &self.post_dilate,
+                    &t.dilate_bind,
+                );
+                fullscreen(
+                    enc,
+                    timer.as_mut().and_then(|t| t.pass("dof")),
+                    "post dof",
+                    &[&t.half_dof],
+                    &self.post_fx,
+                    &t.fx_bind,
+                );
+            }
+            if post.bloom > 0.0 {
+                fullscreen(
+                    enc,
+                    timer.as_mut().and_then(|t| t.pass("bloom")),
+                    "post bloom",
+                    &[&t.bloom],
+                    &self.post_bloom,
+                    &t.bloom_bind,
+                );
+            }
+        }
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("post"),
+            timestamp_writes: timer.as_mut().and_then(|t| t.pass("final")),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 depth_slice: None,
@@ -926,4 +1404,45 @@ impl SceneRenderer {
         pass.set_bind_group(0, &t.post_bind, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+/// Bind group layout of the post shader: scene, sampler, uniform, depth
+/// code and three auxiliary textures (see `POST_WGSL`).
+fn post_bind_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let tex = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("post"),
+        entries: &[
+            tex(0),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            tex(3),
+            tex(4),
+            tex(5),
+            tex(6),
+        ],
+    })
 }

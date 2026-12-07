@@ -139,6 +139,30 @@ pub struct Canvas<'a> {
     pub opacity: f32,
     pub fonts: &'a mut Fonts,
     clip: (i32, i32, i32, i32),
+    /// Bounding box (x0, y0, x1, y1) of every pixel written so far; empty
+    /// when x0 >= x1.  The GPU compositor uploads only this part of the
+    /// overlay.
+    pub dirty: (i32, i32, i32, i32),
+}
+
+/// A box of device pixels: x0, y0, x1, y1 (exclusive).
+pub type DirtyBox = (i32, i32, i32, i32);
+
+/// An empty dirty box.
+pub const NO_DIRTY: DirtyBox = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+
+/// Grow `dirty` by box `b` clipped to `clip`.
+#[inline]
+fn mark_box(dirty: &mut (i32, i32, i32, i32), clip: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) {
+    let (x0, y0, x1, y1) = (b.0.max(clip.0), b.1.max(clip.1), b.2.min(clip.2), b.3.min(clip.3));
+    if x0 < x1 && y0 < y1 {
+        *dirty = union_box(*dirty, (x0, y0, x1, y1));
+    }
+}
+
+/// The smallest box holding both `a` and `b`.
+pub fn union_box(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
 }
 
 impl<'a> Canvas<'a> {
@@ -151,7 +175,14 @@ impl<'a> Canvas<'a> {
             opacity: 1.0,
             fonts,
             clip: (0, 0, w, h),
+            dirty: NO_DIRTY,
         }
+    }
+
+    /// Record that device pixels [x0,x1)x[y0,y1) (clipped) may change.
+    #[inline]
+    fn mark(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        mark_box(&mut self.dirty, self.clip, (x0, y0, x1, y1));
     }
 
     /// Logical size of the frame.
@@ -193,6 +224,7 @@ impl<'a> Canvas<'a> {
         if x0 >= x1 || y0 >= y1 || c.3 == 0 {
             return;
         }
+        self.mark(x0, y0, x1, y1);
         let w = self.w as usize;
         let (x0, x1) = (x0 as usize, x1 as usize);
         if c.3 == 255 {
@@ -212,6 +244,7 @@ impl<'a> Canvas<'a> {
 
     #[inline]
     fn plot(&mut self, x: i32, y: i32, c: Rgba, cov: u32) {
+        self.mark(x, y, x + 1, y + 1);
         plot_into(self.px, self.w, self.clip, x, y, c, cov);
     }
 
@@ -342,6 +375,7 @@ impl<'a> Canvas<'a> {
                 Span::new(c, c.3 as u32)
             })
             .collect();
+        self.mark(xa, y0, xb, y1);
         let w = self.w as usize;
         for y in y0.max(cy0)..y1.min(cy1) {
             let row = &mut self.px[y as usize * w + xa as usize..y as usize * w + xb as usize];
@@ -471,6 +505,16 @@ impl<'a> Canvas<'a> {
             if gx > clip.2 || gx + (m.width as i32) < clip.0 || gy > clip.3 || gy + (m.height as i32) < clip.1 {
                 continue;
             }
+            mark_box(
+                &mut self.dirty,
+                clip,
+                (
+                    gx - blur,
+                    gy - blur,
+                    gx + m.width as i32 + blur,
+                    gy + m.height as i32 + blur,
+                ),
+            );
             for row in 0..m.height {
                 for col in 0..m.width {
                     let a = g.cov[row * m.width + col] as i32;

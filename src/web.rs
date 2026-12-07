@@ -199,7 +199,14 @@ impl WebApp {
             match self.engine.gpu_scene() {
                 Some(scene) => {
                     let post = self.engine.gpu_post();
-                    g.present_scene(scene, self.engine.pixels(), w as u32, h as u32, &post);
+                    g.present_scene(
+                        scene,
+                        self.engine.pixels(),
+                        w as u32,
+                        h as u32,
+                        self.engine.overlay_dirty(),
+                        &post,
+                    );
                 }
                 None => g.present_software(self.engine.pixels(), w as u32, h as u32),
             }

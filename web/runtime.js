@@ -6,7 +6,8 @@
 // either side of a postMessage boundary.
 //
 // Messages to the page: {type: "ready", backend}, {type: "cursor", show},
-// {type: "tiff", bytes}, {type: "config", text}, {type: "fallback", reason}.
+// {type: "tiff", bytes}, {type: "config", text}, {type: "fallback", reason},
+// {type: "bench", report} (?bench=SECS: frame statistics after SECS seconds).
 // Messages from the page: {type: "key", vk, text}, {type: "pointer", x, y},
 // {type: "button", down}, {type: "wheel", lines},
 // {type: "resize", width, height, ratio}.
@@ -83,12 +84,46 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
 
   let cursor = null;
   let last = 0;
+  // ?bench=SECS: frame intervals and engine time, reported once
+  const benchSecs = Number(params.get("bench")) || 0;
+  const bench = { warm: 120, start: 0, prev: 0, gaps: [], work: [] };
+  function benchFrame(now, workMs) {
+    if (!benchSecs || bench.done) return;
+    if (bench.warm > 0) {
+      bench.warm--;
+      bench.prev = now;
+      return;
+    }
+    if (!bench.start) bench.start = now;
+    bench.gaps.push(now - bench.prev);
+    bench.work.push(workMs);
+    bench.prev = now;
+    if (now - bench.start < benchSecs * 1000) return;
+    bench.done = true;
+    const n = bench.gaps.length;
+    const sorted = [...bench.gaps].sort((a, b) => a - b);
+    const sum = bench.gaps.reduce((a, b) => a + b, 0);
+    const work = [...bench.work].sort((a, b) => a - b);
+    const report = {
+      size: `${w}x${h}`,
+      backend: app.backend() || "canvas2d",
+      frames: n,
+      fps: (1000 * n) / sum,
+      p50: sorted[Math.floor(n * 0.5)],
+      p99: sorted[Math.floor(n * 0.99)],
+      late: bench.gaps.filter((g) => g > (1000 / 120) * 1.5).length,
+      workAvg: bench.work.reduce((a, b) => a + b, 0) / n,
+      workP99: work[Math.floor(n * 0.99)],
+    };
+    post({ type: "bench", report });
+  }
   const raf = self.requestAnimationFrame ? (f) => self.requestAnimationFrame(f) : (f) => setTimeout(() => f(performance.now()), 16);
   function tick(now) {
     raf(tick);
     const cap = app.fps_max();
     if (cap > 0 && now - last < 1000 / cap - 1) return;
     last = now;
+    const t0 = performance.now();
     const onGpu = app.frame();
     const tiff = app.take_tiff();
     if (tiff) post({ type: "tiff", bytes: tiff.buffer }, [tiff.buffer]);
@@ -102,6 +137,7 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
       if (shared) px = px.slice();
       ctx.putImageData(new ImageData(px, fw, fh), 0, 0);
     }
+    benchFrame(now, performance.now() - t0);
     const want = app.wants_cursor();
     if (want !== cursor) {
       cursor = want;

@@ -137,6 +137,12 @@ cargo run --release -- --frames 200 --shot --dump ui.ppm --exec "options 1; cl_s
 cargo run --release -- --frames 200 --shot --gpu --dump gpu.ppm     # GPU renderer, offscreen
 ```
 
+Benchmark: `--bench SECS` runs the window uncapped (vsync off; set
+`FLYBY_BENCH_VSYNC=1` to keep it) and prints frame-time statistics;
+`FLYBY_GPU_TIMING=1` adds per-pass GPU timestamps (approximate on tiled
+GPUs).  In the browser, `?bench=SECS` logs the same statistics to the
+console.
+
 ## What is ported
 
 | Original | Port |

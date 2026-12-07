@@ -128,6 +128,13 @@ pub struct Engine {
     field_gen: u64,
     /// Downsampled frame when supersampling.
     ss_buf: Vec<u32>,
+    /// GPU mode: the size of the UI overlay in `out` and the box the UI
+    /// drew last frame (only that part needs clearing), or None when `out`
+    /// is not a valid overlay.
+    overlay_prev: Option<((usize, usize), crate::ui::paint::DirtyBox)>,
+    /// The part of the overlay that changed this frame (x0, y0, x1, y1),
+    /// or None for all of it.
+    overlay_dirty: Option<[u32; 4]>,
 }
 
 impl Engine {
@@ -171,6 +178,8 @@ impl Engine {
             field_mesh: None,
             field_gen: 0,
             ss_buf: Vec::new(),
+            overlay_prev: None,
+            overlay_dirty: None,
         };
         e.print("FLYBY2 engine — Blue Impulse renderer, Rust port", Tone::Value);
         e.print("Type 'help' for commands, 'cvarlist' for settings.", Tone::Dim);
@@ -775,9 +784,22 @@ impl Engine {
         let (_, _, k) = self.surface_size();
         if gpu {
             // The GPU draws the 3D scene; `out` becomes the transparent UI
-            // overlay composited on top of it.
-            self.out.clear();
-            self.out.resize(sw * sh, 0);
+            // overlay composited on top of it.  Clear what the UI drew last
+            // frame (the rest is still transparent).
+            match self.overlay_prev {
+                Some((size, (x0, y0, x1, y1))) if size == (sw, sh) && self.out.len() == sw * sh => {
+                    if x0 < x1 {
+                        for y in y0 as usize..y1 as usize {
+                            self.out[y * sw + x0 as usize..y * sw + x1 as usize].fill(0);
+                        }
+                    }
+                }
+                _ => {
+                    self.out.clear();
+                    self.out.resize(sw * sh, 0);
+                    self.overlay_prev = None;
+                }
+            }
             self.scene = self.fb.scene_parts().map(|parts| {
                 let field = match (&self.field_mesh, parts.field) {
                     (Some(m), Some(_)) => Some(m.clone()),
@@ -812,6 +834,7 @@ impl Engine {
             }
         } else {
             self.scene = None;
+            self.overlay_prev = None;
         }
         if !gpu {
             let r = &self.fb.gfx.r;
@@ -873,6 +896,19 @@ impl Engine {
                 let mut ui = Ui::new(canvas, &mut ui_state);
                 sh_state.draw(&mut ui, self, t2, &mut cmds);
                 ui.draw_popup();
+                let drawn = ui.c.dirty;
+                self.overlay_dirty = None;
+                if gpu {
+                    if let Some((_, prev)) = self.overlay_prev {
+                        let (x0, y0, x1, y1) = crate::ui::paint::union_box(prev, drawn);
+                        self.overlay_dirty = Some(if x0 < x1 {
+                            [x0 as u32, y0 as u32, x1 as u32, y1 as u32]
+                        } else {
+                            [0; 4]
+                        });
+                    }
+                    self.overlay_prev = Some(((sw, sh), drawn));
+                }
             }
             ui_state.end();
             self.out = out;
@@ -895,6 +931,13 @@ impl Engine {
     /// or the premultiplied UI overlay when [`Engine::gpu_scene`] is set.
     pub fn pixels(&self) -> &[u32] {
         &self.out
+    }
+
+    /// GPU mode: the box (x0, y0, x1, y1) of the overlay that changed since
+    /// the previous frame (empty when x0 >= x1), or None if all of it may
+    /// have.  Pixels outside it are unchanged from the previous frame.
+    pub fn overlay_dirty(&self) -> Option<[u32; 4]> {
+        self.overlay_dirty
     }
 
     /// The lens focus distance (GPU depth of field).
