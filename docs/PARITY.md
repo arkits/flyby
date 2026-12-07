@@ -3,6 +3,17 @@
 This file records exactly what the port reproduces, how it was checked, and
 where it has to adapt or choose.  "Original" means the C sources in `FLYBY2/`.
 
+## The app
+
+What users run (web `/`, native default) is the screensaver plus three things
+taken from the standalone app: the T key's TIFF render, the `FLYBY.INF`
+smoke styles and the time-scale argument.  These are deliberate additions:
+the shipped screensaver ignores keys and always uses ribbon smoke at time
+scale 1.  With no key pressed and default options the app is exactly the
+screensaver described below.  In the app, T is the only key that does
+anything (Esc/X quit natively); the standalone app's help text, X-key exit,
+0.02 s frame cap and 640×480 window are not part of it.
+
 ## The programs
 
 `FLYBY2/` contains two front ends, built into three shipped binaries

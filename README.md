@@ -5,13 +5,18 @@ Soji Yamakawa (CaptainYS), built on his *Blue Impulse* 3D library and *Aurora*
 helpers.  One code base runs in the browser (WebAssembly + canvas) and as a
 native desktop app on macOS, Linux and Windows.
 
-All three shipped programs are ported:
+The app is the **screensaver** (`flyby2_s.scr`) with the useful extras of the
+standalone app (`FLYBY2.exe`) added:
 
-| Original | What it is | Port |
-| --- | --- | --- |
-| `flyby2_s.scr` | the screensaver (embedded data, software renderer) | web `/`, native `--app screensaver` |
-| `FLYBY2.exe` | the standalone 640×480 window app (reads `FLYBY.INF` and data files; keys; TIFF rendering) | web `/standalone.html`, native `--app standalone` |
-| `FLYBY2GL.exe` | the same app drawing through OpenGL | web `/standalone.html?renderer=gl`, native `--app standalone-gl` |
+* **T** renders the current scene with the standalone app's z-buffered,
+  per-pixel-lit renderer and saves it as a 640×480 TIFF;
+* a choice of **smoke style** (ribbon as shipped, or solid, wire, trail);
+* a **time scale** (speed-up factor).
+
+With no key pressed and the default options it is exactly the shipped
+screensaver.  The standalone programs (`FLYBY2.exe` and its OpenGL build
+`FLYBY2GL.exe`) are ported in full as well and verified against the
+original, but are only exposed for validation (`--app standalone|standalone-gl`).
 
 The goal is behaviour parity with the original C code, not a remake: the port
 reproduces the original software renderer down to its polygon-fill DDA, its
@@ -29,27 +34,20 @@ sources compiled on the same machine (see [Parity](#parity)).
 cd web && python3 -m http.server 8000
 ```
 
-* `http://localhost:8000/` — the screensaver (`?seed=N` or `?seed=time`;
-  default 1, as shipped).  Double-click toggles fullscreen.
-* `http://localhost:8000/standalone.html` — `FLYBY2.exe` in a resizable
-  640×480 window (`?seed=N`, `?timescale=X`, `?renderer=gl` for
-  `FLYBY2GL.exe`).  X exits, T renders the scene and downloads `flyby.tif`,
-  any other key shows "PRESS X-KEY TO EXIT".  It runs in a Web Worker because
-  the original busy-waits between frames.
+Open `http://localhost:8000/`.  T downloads `flyby.tif`; double-click toggles
+fullscreen.  URL options: `?seed=N` or `?seed=time` (default 1, as shipped),
+`?smoke=ribbon|solid|wire|trail`, `?timescale=X`.
 
 `web/` is a static site; no JS build step or binding generator is involved.
 
 ### Native (macOS / Linux / Windows)
 
 ```sh
-cargo run --release -- [--app screensaver|standalone|standalone-gl] [--size 1280x720] [--seed N|time]
-cargo run --release -- --app standalone [--timescale X] [--data DIR] [--tiff NAME]
+cargo run --release -- [--size 1280x720] [--seed N|time] [--smoke solid] [--timescale 2] [--tiff NAME]
 ```
 
-The screensaver closes on any key.  The standalone app follows the original:
-X quits, T writes `flyby000.tif`, `flyby001.tif`, … (or `--tiff NAME`);
-`--data DIR` reads `FLYBY.INF` and models from a directory, as `FLYBY2.exe`
-reads its own folder (the shipped files are built in).  Linux needs the usual
+T writes `flyby000.tif`, `flyby001.tif`, … (or `--tiff NAME`); Esc or X
+quits.  Linux needs the usual
 X11 / Wayland development packages for `minifb` (`libx11-dev libxkbcommon-dev
 libwayland-dev` on Debian/Ubuntu).
 
@@ -110,6 +108,8 @@ Status:
   and frames where the original runs out of scratch memory.  Every TIFF render
   compared is byte-identical.  The golden test covers 12 screensaver frames,
   11 app frames and 7 TIFF renders, and also passes on Linux and in wasm.
+* The app's additions (T render, smoke style, time scale) reuse those
+  verified code paths on the screensaver.
 * **`FLYBY2GL.exe`**: polygons match OpenGL exactly; OpenGL leaves line
   rasterization partly to the implementation, and lines differ from Apple's
   software renderer in a few dozen pixels per frame (≈0.02%).
@@ -121,7 +121,7 @@ that cannot be verified from source alone.
 
 ```
 src/            the port (library + native binary + wasm entry points)
-web/            static browser host (screensaver page, standalone page + worker)
+web/            static browser host
 assets/         data extracted from FLYBY2 (+ original licence)
 tests/          asset loading and golden-frame tests
 tools/          extraction script and the C reference harness

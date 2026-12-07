@@ -34,8 +34,10 @@ re-running the parity checks.
   harness itself changes).
 - `python3 -I tools/extract_original.py FLYBY2` – regenerate `assets/` and
   `src/impulse/tables.rs` from the original sources.
-- `cargo run --release -- --app standalone|standalone-gl` – the app natively;
-  `web/standalone.html[?renderer=gl]` in the browser.
+- `cargo run --release -- [--smoke S] [--timescale X]` – the app (the
+  screensaver plus T render / smoke / time scale); `--app
+  standalone|standalone-gl` runs the ported `FLYBY2.exe`/`FLYBY2GL.exe` for
+  validation only (no web page exposes them).
 
 ## Source map
 

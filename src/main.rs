@@ -3,18 +3,19 @@
 //! Usage:
 //!
 //! ```text
-//! flyby2 [--app screensaver|standalone|standalone-gl] [--size WxH] [--seed N|time]
-//!        [--timescale X] [--data DIR] [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...]]
+//! flyby2 [--size WxH] [--seed N|time] [--smoke ribbon|solid|wire|trail] [--timescale X]
+//!        [--tiff NAME] [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...]]
 //! ```
 //!
-//! * `screensaver` (default): `flyby2_s.scr`.  As a screensaver would, the
-//!   window closes on any key press.  The default seed is 1, which is what the
-//!   shipped screensaver effectively uses.
-//! * `standalone`: `FLYBY2.exe`, a 640x480 window.  X quits, T asks for a TIFF
-//!   file name, any other key shows "PRESS X-KEY TO EXIT".  It seeds from the
-//!   clock like the original; `--timescale` is the original's first argument.
-//! * `standalone-gl`: `FLYBY2GL.exe`, the same program drawing its 2D
-//!   primitives through OpenGL (see `docs/PARITY.md` on its precision).
+//! The app is the screensaver (`flyby2_s.scr`) plus the standalone app's
+//! extras: T renders the scene to a TIFF (`flyby000.tif`, `flyby001.tif`, ...
+//! or `--tiff NAME`), `--smoke` picks the smoke style and `--timescale` speeds
+//! it up.  Esc or X quits.  The default seed is 1, which is what the shipped
+//! screensaver effectively uses.
+//!
+//! Validation only (used by `tools/ref`): `--app standalone|standalone-gl`
+//! runs the ported `FLYBY2.exe`/`FLYBY2GL.exe` program flow, with `--data DIR`
+//! and `--layout x86`.
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
@@ -67,6 +68,7 @@ mod native {
         opengl: bool,
         seed_given: bool,
         timescale: Option<String>,
+        smoke: Option<i32>,
         data_dir: Option<String>,
         tiff: Option<String>,
         /// Scripted key presses for captures: (frames drawn before, VK).
@@ -89,6 +91,7 @@ mod native {
             opengl: false,
             seed_given: false,
             timescale: None,
+            smoke: None,
             data_dir: None,
             tiff: None,
             keys: Vec::new(),
@@ -140,6 +143,19 @@ mod native {
                     a.data_dir = Some(v);
                     i += 1;
                 }
+                "--smoke" => {
+                    a.smoke = Some(match v.as_str() {
+                        "ribbon" => 1,
+                        "wire" => 2,
+                        "trail" => 4,
+                        "solid" => 8,
+                        _ => {
+                            eprintln!("--smoke must be ribbon, solid, wire or trail");
+                            std::process::exit(2);
+                        }
+                    });
+                    i += 1;
+                }
                 "--timescale" => {
                     a.timescale = Some(v);
                     i += 1;
@@ -170,8 +186,9 @@ mod native {
                 }
                 "-h" | "--help" => {
                     println!(
-                        "flyby2 [--app screensaver|standalone|standalone-gl] [--size WxH] [--seed N|time] [--timescale X] [--data DIR]\n       \
-                         [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...] [--tiff NAME] [--layout x86]]"
+                        "flyby2 [--size WxH] [--seed N|time] [--smoke ribbon|solid|wire|trail] [--timescale X] [--tiff NAME]\n       \
+                         [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...]]\n\
+                         Keys: T renders the scene to a TIFF, Esc or X quits."
                     );
                     std::process::exit(0);
                 }
@@ -277,7 +294,14 @@ mod native {
             }
             fb
         } else {
-            FlyBy::new(wx, wy, args.seed)
+            let mut fb = FlyBy::new(wx, wy, args.seed);
+            if let Some(t) = args.smoke {
+                fb.set_smoke_type(t);
+            }
+            if let Some(x) = &args.timescale {
+                fb.set_time_scale(flyby2::impulse::text::atof(x));
+            }
+            fb
         };
         for m in fb.take_messages() {
             eprintln!("FLYBY: {m}");
@@ -349,7 +373,7 @@ mod native {
         let mut clock = SysClock(Instant::now());
         let (mut cur_w, mut cur_h) = (args.width, args.height);
         while window.is_open() && !fb.exited() {
-            if !standalone && (!window.get_keys().is_empty() || window.is_key_down(Key::Escape)) {
+            if !standalone && (window.is_key_down(Key::Escape) || window.is_key_down(Key::X)) {
                 break;
             }
             let (w, h) = window.get_size();
@@ -359,7 +383,7 @@ mod native {
                 let (wx, wy) = surface(w, h);
                 fb.resize(wx, wy);
             }
-            if standalone {
+            {
                 for k in window.get_keys_pressed(KeyRepeat::Yes) {
                     if let Some(v) = vk(k) {
                         fb.key_down(v);
