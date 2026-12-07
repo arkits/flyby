@@ -2,116 +2,58 @@
 
 ## Purpose
 
-This repository is a TypeScript/WebGPU reimplementation of the original
-Windows `FLYBY2` screensaver in [`FLYBY2/`](./FLYBY2). The primary goal is
-behavior parity with the original C code, not feature expansion.
+A Rust port of the original Windows `FLYBY2` screensaver whose C sources live
+in [`FLYBY2/`](./FLYBY2) (gitignored; keep a local copy).  The goal is
+behaviour parity with the screensaver build (`FLYBY2/flyby2_s/flyby2_s.c` +
+the software `impulse_win32scsv` renderer + Aurora), not feature expansion.
+Targets: web (wasm, primary), macOS, Linux, Windows.
 
-When working here, prefer source-faithful fixes over aesthetic rewrites.
+Prefer source-faithful fixes over aesthetic rewrites.  The port mirrors the C
+code expression for expression, including its quirks; do not "clean up"
+arithmetic, comparison order, float/long storage or loop structure without
+re-running the parity checks.
 
-## Current Priorities
+## Key commands
 
-1. Match the original maneuver timing and camera behavior from
-   [`FLYBY2/flyby2/FLYBY.C`](./FLYBY2/flyby2/FLYBY.C).
-2. Keep the airport scene readable in the browser:
-   runway, hangars, tower, signal boards, terrain, aircraft, smoke.
-3. Port original rendering/runtime behavior before adding browser polish.
-4. Update the docs in [`spec/`](./spec) whenever parity status changes.
+- `cargo build --release` / `cargo run --release -- [--size WxH] [--seed N]`
+- `cargo test --release` – unit tests, asset loading, golden frames from the
+  original C code (`tests/golden_frames.txt`).
+- `cargo fmt` and `cargo clippy --release --all-targets` – keep both clean.
+- `./scripts/build-web.sh` – build `web/flyby2.wasm`; serve `web/` statically.
+- `tools/ref/build.sh` – build the original C sources into a reference binary.
+- `tools/ref/compare.sh SEED FRAMES [WxH] [STEP_MS]` – pixel-compare port vs
+  original.
+- `tools/ref/golden.sh` – regenerate the golden hashes (only when the reference
+  harness itself changes).
+- `python3 -I tools/extract_original.py FLYBY2` – regenerate `assets/` and
+  `src/impulse/tables.rs` from the original sources.
 
-## Key Commands
+## Source map
 
-- `bun run build`
-  Type-check and produce a production build. Run this after code changes.
-- `bun run dev`
-  Start the Vite dev server for live inspection.
-- `bun run capture:parity -- <url> <output.png>`
-  Capture a deterministic browser frame for parity review.
-- `bun run lint`
-  Run oxlint to check code quality.
-- `bun run lint:fix`
-  Run oxlint with auto-fix.
-- `bun run format`
-  Check code formatting with oxfmt.
-- `bun run format:fix`
-  Format code with oxfmt.
+See the table in [`README.md`](./README.md).  Entry points: `src/flyby.rs`
+(program flow), `src/impulse/gfx.rs` (3D pipeline), `src/impulse/raster.rs`
+(screensaver 2D back end), `src/web.rs` (wasm exports), `src/main.rs`
+(native).
 
-## Important Source Files
+## Working rules
 
-- [`src/main.ts`](./src/main.ts)
-  App bootstrap, config loading, asset loading, state creation.
-- [`src/flight.ts`](./src/flight.ts)
-  Main flyby loop, maneuver sequencing, timing, camera look-at.
-- [`src/renderer.ts`](./src/renderer.ts)
-  WebGPU pipelines and scene composition.
-- [`src/smoke.ts`](./src/smoke.ts)
-  Smoke node storage and ribbon/trail/wire/solid geometry generation.
-- [`src/fld-parser.ts`](./src/fld-parser.ts)
-  Field scene parser (`FLD`).
-- [`src/field-runtime.ts`](./src/field-runtime.ts)
-  Runtime field queries: region, elevation, collision helpers.
-- [`src/pc2-parser.ts`](./src/pc2-parser.ts)
-  PC2 parser for runway boards and other 2D picture assets.
-- [`src/ter-parser.ts`](./src/ter-parser.ts)
-  Terrain mesh parser.
-- [`src/math.ts`](./src/math.ts)
-  Core Blue Impulse math helpers and projection setup.
+- Do not claim parity unless `cargo test --release` passes and, for rendering
+  or timing changes, `tools/ref/compare.sh` shows `identical` on a spread of
+  seeds, sizes and clock steps.
+- When behaviour or a deviation changes, update
+  [`docs/PARITY.md`](./docs/PARITY.md).
+- All transcendental math goes through the `libm` crate (never `f64::sin`
+  etc.) so every target renders identically.
+- Treat browser/desktop-specific behaviour as an adaptation and document it.
+- After building Rust code, `cargo clean` (and remove `tools/ref/build`) before
+  finishing unless more iteration is expected right away.
 
-## Original C References
+## Sensitive areas
 
-Use these as the source of truth when behavior is unclear:
-
-- [`FLYBY2/flyby2/FLYBY.C`](./FLYBY2/flyby2/FLYBY.C)
-  Main app, timing, camera, interaction, maneuver flow.
-- [`FLYBY2/flyby2/ASMOKE.C`](./FLYBY2/flyby2/ASMOKE.C)
-  Smoke behavior and geometry semantics.
-- [`FLYBY2/impulse/src/ifield.c`](./FLYBY2/impulse/src/ifield.c)
-  FLD parsing, field draw order, runtime queries.
-- [`FLYBY2/impulse/src/i2dpict.c`](./FLYBY2/impulse/src/i2dpict.c)
-  PC2 parsing and draw behavior.
-- [`FLYBY2/impulse/src/iterrain.c`](./FLYBY2/impulse/src/iterrain.c)
-  Terrain construction and side-wall semantics.
-- [`FLYBY2/impulse/src/i3dg.c`](./FLYBY2/impulse/src/i3dg.c)
-  Projection, view setup, and original ground/sky behavior.
-
-## Working Rules
-
-- Do not claim parity unless it has been checked against the original source
-  or a captured browser frame.
-- If a change materially affects behavior, update:
-  - [`spec/validation-report.md`](./spec/validation-report.md)
-  - [`spec/10-implementation-plan.md`](./spec/10-implementation-plan.md)
-- Prefer small, auditable fixes over broad refactors.
-- Preserve existing asset formats and data loading paths under
-  [`public/data/`](./public/data).
-- Treat browser-specific behavior as an adaptation and document it explicitly.
-
-## Known Sensitive Areas
-
-- Timing:
-  The original waits for `0.02` seconds between simulation advances. High
-  refresh rate browsers can easily run too fast if simulation is tied directly
-  to `requestAnimationFrame`.
-- Camera/framing:
-  A fix that makes the scene "look better" can still be wrong if it no longer
-  matches the original camera behavior.
-- Ground/sky:
-  This area has been unstable. Validate visual changes carefully.
-- Smoke:
-  Ribbon/trail/wire/solid behavior is easy to approximate incorrectly.
-- PC2 vs PLT:
-  They do not share the same runtime path in the original engine.
-
-## Expected Verification
-
-At minimum after non-trivial changes:
-
-1. Run `bun run lint` and `bun run format:fix`.
-2. Run `bun run build`.
-3. Inspect the running app in browser.
-4. If rendering/timing changed, capture a frame with `capture:parity`.
-5. Update `spec/` with the new status.
-
-## Good Outcomes
-
-- The app behaves more like the original screensaver.
-- The user can see the aircraft, ground, runway, and smoke reliably.
-- The docs tell the truth about what is ported and what is still approximate.
+- Timing: `PassedTime` reads `clock()` exactly where the C code does; the
+  state machine in `FlyBy::frame` must keep the order *append (turn only) →
+  draw → passed time → proceed → maneuver update*.
+- Scratch memory: every `BiPushTmpStack`/`BiGetTmpStack` in the original has a
+  matching `tmp.push`/`tmp.get`; keep them in step when editing draw code.
+- Ground/sky, PC2 vs PLT (overwrite vs inserted), and the smoke tip walks are
+  easy to break subtly; the golden test catches most regressions.

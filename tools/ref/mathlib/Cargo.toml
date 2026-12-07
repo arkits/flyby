@@ -1,0 +1,19 @@
+[package]
+name = "flyby2-ref-mathlib"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Exposes the `libm` crate under the C names so the original C code in the
+# reference harness uses exactly the same sin/cos/tan/atan as the port.
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+libm = "0.2.16"
+
+[profile.release]
+panic = "abort"
+
+[workspace]

@@ -1,0 +1,32 @@
+[package]
+name = "flyby2"
+version = "0.1.0"
+edition = "2021"
+description = "Source-faithful Rust port of the FLYBY2 screensaver (Blue Impulse / Aurora libraries) for web and native"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "flyby2"
+path = "src/main.rs"
+
+[dependencies]
+# One math library on every target (musl's algorithms in pure Rust), so web
+# and native builds produce bit-identical frames.
+libm = "0.2.16"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+minifb = "0.29"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 1

@@ -1,99 +1,107 @@
-# flyby
+# FLYBY2 — Rust port
 
-TypeScript/WebGPU reimplementation of Soji Yamakawa's original Windows `FLYBY2`
-screensaver. The goal of this repository is behavior parity with the original
-C code in [`FLYBY2/`](./FLYBY2), not a modernized reinterpretation.
+A source-faithful Rust port of **FLYBY2**, the Windows airshow screensaver by
+Soji Yamakawa (CaptainYS), built on his *Blue Impulse* 3D library and *Aurora*
+helpers.  One code base runs in the browser (WebAssembly + canvas) and as a
+native desktop app on macOS, Linux and Windows.
 
-## Status
+The goal is behaviour parity with the original C code, not a remake: the port
+reproduces the original software renderer down to its polygon-fill DDA, its
+16-bit colour quantisation, its depth-sort tree, the Microsoft C `rand()`
+sequence and even its fixed scratch-memory budget.  Frames are checked
+**pixel-for-pixel** against the original C sources compiled on the same machine
+(see [Parity](#parity)).
 
-The port is functional but not yet at full parity. The current build can load
-the original aircraft and airport data, run the maneuver scripts, render smoke,
-and draw the field/terrain scene in the browser. Camera/framing and final
-rendering equivalence are still being validated against the original source and
-captured frames.
+## Running
 
-The browser build now also includes non-parity simulator modes on top of the
-original screensaver path:
-
-- `?app=freeflight` for a controllable third-person aircraft simulator path
-- `?app=drive` for a controllable third-person car sandbox
-
-These new modes are browser-only adaptations intended to turn the port into a
-vehicle-sim foundation. The original parity work remains under the default
-`scriptedFlyby` path. In `freeflight`/`drive`, a hard landing or crash now
-freezes the vehicle and shows "crashed — press R" until you reset with `R`.
-Free flight also includes F-18/Su-27 traffic, takeoff/approach/landing scenario
-progress, landing scoring, replay/event hooks, and gear (`G`), flaps (`F`),
-smoke (`S`), and camera (`C`) controls.
-
-Browser rendering tiers are available through `?quality=parity|balanced|max`
-and `?weather=clear|haze|overcast`. Deterministic parity tooling always forces
-the parity tier.
-
-See [`spec/validation-report.md`](./spec/validation-report.md) for the current
-parity status and [`spec/10-implementation-plan.md`](./spec/10-implementation-plan.md)
-for the remaining work.
-
-## Requirements
-
-- [Bun](https://bun.sh/)
-- A browser/runtime with WebGPU support
-
-## Commands
+### Web
 
 ```sh
-bun install
-bun run dev
-bun run build
-# Defaults to scriptedFlyby, seed=1, runway scenario, the raw airport, and
-# an exact paused simulation time of 2 seconds.
-bun run capture:parity
-
-# Explicit deterministic capture.
-bun run capture:parity -- \
-  'http://127.0.0.1:4180/?app=scriptedFlyby&seed=1&scenario=runway&map=airport&quality=parity&captureTime=2' \
-  parity-shot-webgpu.png
-
-# Capture maneuvers, FLYBY2_S, signal, smoke, and finite-LOD validation frames.
-bun run capture:matrix
-
-# browser-only sandbox modes
-# http://127.0.0.1:4180/?app=freeflight
-# http://127.0.0.1:4180/?app=freeflight&spawn=runway
-# http://127.0.0.1:4180/?app=freeflight&spawn=approach&aircraft=20
-# http://127.0.0.1:4180/?app=drive
+./scripts/build-web.sh          # cargo build --target wasm32-unknown-unknown, copies web/flyby2.wasm
+cd web && python3 -m http.server 8000
+# open http://localhost:8000/           (?seed=N fixes the srand() seed)
 ```
 
-## Deploy To Vercel
+`web/` is a static site (`index.html`, `flyby2.js`, `flyby2.wasm`); no JS
+build step or binding generator is involved.  Double-click toggles fullscreen.
 
-This app deploys to Vercel as a static Vite build.
+### Native (macOS / Linux / Windows)
 
-1. Import the repository into Vercel.
-2. Keep the project root at the repository root.
-3. Use the default settings from [`vercel.json`](./vercel.json):
-   - Install command: `bun install`
-   - Build command: `bun run build`
-   - Output directory: `dist`
+```sh
+cargo run --release -- [--size 1280x720] [--seed N]
+```
 
-No environment variables are required for the current build.
+Any key closes the window, as a screensaver would.  Linux needs the usual X11 /
+Wayland development packages for `minifb` (`libx11-dev libxkbcommon-dev
+libwayland-dev` on Debian/Ubuntu).
 
-After deploy, the site still requires a browser with WebGPU support to render
-the scene correctly.
+Headless capture of a deterministic frame (fixed clock step):
 
-## Repository Layout
+```sh
+cargo run --release -- --seed 1 --frames 400 --dump frame.ppm [--step-ms 16]
+```
 
-- `src/`: WebGPU renderer, flight logic, parsers, smoke generation, math
-- `public/data/`: original asset files loaded at runtime
-- `FLYBY2/`: original C source used as the source of truth
-- `spec/`: implementation notes, parity tracking, and validation docs
-- `scripts/`: small helper scripts such as deterministic frame capture
+## What is ported
 
-## Working Principles
+The port follows the screensaver build, `FLYBY2/flyby2_s/flyby2_s.c`, linked
+against `impulse_win32scsv` (the software renderer), Aurora and Skyhawk:
 
-- Prefer source-faithful fixes over visual polish.
-- Treat browser-specific behavior as an adaptation and document it explicitly.
-- Do not claim parity unless it has been checked against the original source or
-  a captured frame.
+| Original | Port |
+| --- | --- |
+| `flyby2_s/flyby2_s.c` – show selection, maneuvers, `PassedTime`, `DrawScreen` | `src/flyby.rs` |
+| `flyby2_s/data.c` – embedded airport + 25 models | `assets/screensaver/*.txt` (extracted verbatim) |
+| `impulse/src/i3dg.c`, `i3dgobj.c`, `i3dgbbox.c` – insert/overwrite pipeline, z-sort tree, shading, ground/sky | `src/impulse/gfx.rs` |
+| `impulse/src/winscsv/iwinscsv.c`, `iwildcat.c`, `iwcpolyg.c`, `impulse/src/iscrn.c` – 16-bpp DIB, region fill, lines, screen clipping | `src/impulse/raster.rs` |
+| `impulse/src/icalc.c`, `icalctab.c`, `itwist.c` | `src/impulse/calc.rs`, `tables.rs` |
+| `impulse/src/imodel.c` – SRF models | `src/impulse/srf.rs` |
+| `impulse/src/i2dpict.c` – PC2 pictures (runway, signal boards) | `src/impulse/pc2.rs` |
+| `impulse/src/iterrain.c` – terrain mesh | `src/impulse/terrain.rs` |
+| `aurora/src/afldfile.c`, `ashare.c`, `impulse/src/ifield.c` – fields, packed objects | `src/impulse/field.rs` |
+| `aurora/src/asmoke.c` – ribbon smoke and vapour trails | `src/aurora/smoke.rs` |
+| `impulse/src/iutil.c`, `skyhawk/SRC/args.c` – text parsing | `src/impulse/text.rs` |
+| MSVC CRT `rand()`/`srand()` | `src/rng.rs` |
 
-The repository instructions in [`AGENTS.md`](./AGENTS.md) describe the current
-priorities and the files to consult when behavior is unclear.
+Code the screensaver cannot reach (orthographic projection, solid/net smoke,
+text, TIFF/EPS/VRML output, the OpenGL back ends) is not ported.
+
+## Parity
+
+`tools/ref/` builds the **original, unmodified C sources** from `FLYBY2/` into
+a reference binary: a small fake `windows.h` stubs GDI onto a memory DIB so the
+real `iwinscsv.c`/`iwildcat.c`/`iwcpolyg.c` code runs, `clock()` is made
+deterministic, and `sin`/`cos`/`tan`/`atan` come from the same `libm` crate the
+port uses.
+
+```sh
+tools/ref/build.sh                       # needs the original sources in ./FLYBY2
+tools/ref/compare.sh SEED FRAMES [WxH] [STEP_MS]
+tools/ref/golden.sh                      # regenerate tests/golden_frames.txt
+cargo test --release                     # checks the golden frames (no FLYBY2 needed)
+```
+
+Current status: every comparison run so far is **identical** — 105 sweep cases
+covering seeds, frame counts up to 4000 (several shows), sizes from 320×200 to
+1921×1080 and clock steps from 1 ms to 50 ms, including frames where the
+original runs out of scratch memory and drops primitives.  The wasm build
+matches the same golden frames, and the golden test also passes on Linux.
+
+See [`docs/PARITY.md`](docs/PARITY.md) for every adaptation and the details
+that cannot be verified from source alone.
+
+## Repository layout
+
+```
+src/            the port (library + native binary + wasm entry points)
+web/            static browser host
+assets/         data extracted from FLYBY2/flyby2_s/data.c (+ original licence)
+tests/          asset loading and golden-frame tests
+tools/          extraction script and the C reference harness
+docs/PARITY.md  parity notes and known deviations
+```
+
+## Licence
+
+The original FLYBY2 sources and data are Copyright 2022 Soji Yamakawa and
+distributed under the BSD 3-Clause licence reproduced in
+[`assets/LICENSE-FLYBY2`](assets/LICENSE-FLYBY2).  This port is offered under
+the same terms.
