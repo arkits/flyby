@@ -4,12 +4,22 @@
 #   app seed frames WxH step_ms smoke keys timescale fnv1a64 (standalone app)
 # smoke is the INF smoke line (RIBBONSMOKE as shipped, or SOLIDSMOKE, ...,
 # or DEFAULT for none); keys/timescale use "-" for none.
+#   tif seed frames WxH step_ms smoke keys fnv1a64-of-TIFF   (T key renders)
 set -e
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 TMP=${TMPDIR:-/tmp}/flyby2-golden.$$
 mkdir -p "$TMP"
 OUT=tests/golden_frames.txt
+hashfile() {
+  python3 -I -c "
+import sys
+d=open(sys.argv[1],'rb').read()
+h=0xcbf29ce484222325
+for b in d:
+    h^=b; h=(h*0x100000001b3)&0xffffffffffffffff
+print('%016x'%h)" "$1"
+}
 hash() {
   python3 -I -c "
 import sys
@@ -33,6 +43,7 @@ datadir() { # $1 = smoke line
 echo "# Frames rendered by the original FLYBY2 C code (tools/ref, x86-64), x64 MSVC scratch layout."
 echo "# ss  seed frames size step_ms fnv1a64"
 echo "# app seed frames size step_ms smoke keys timescale fnv1a64"
+echo "# tif seed frames size step_ms smoke keys fnv1a64(tiff file)"
 while read -r seed frames size step; do
   W=${size%x*}; H=${size#*x}
   REF_SEED=$seed REF_FRAMES=$frames REF_W=$W REF_H=$H REF_STEP_MS=$step REF_OUT=$TMP/f.ppm \
@@ -72,6 +83,22 @@ done <<LIST
 4 1200 640x480 16 WIRESMOKE - -
 21 900 320x240 33 TRAILSMOKE - -
 9 2500 800x600 7 DEFAULT - 2.5
+LIST
+while read -r seed frames size step smoke keys; do
+  W=${size%x*}; H=${size#*x}
+  D=$(datadir $smoke)
+  rm -f $TMP/t.tif
+  (cd "$D" && REF_SEED=$seed REF_FRAMES=$frames REF_W=$W REF_H=$H REF_STEP_MS=$step REF_KEYS=$keys \
+    REF_TIFF=$TMP/t.tif REF_OUT=$TMP/a.ppm "$ROOT/tools/ref/build/flyby2_app_ref" >/dev/null)
+  echo "tif $seed $frames $size $step $smoke $keys $(hashfile $TMP/t.tif)"
+done <<LIST
+1 103 640x480 16 RIBBONSMOKE 100:84
+5 1200 1024x768 16 RIBBONSMOKE 1100:84
+11 900 333x555 16 RIBBONSMOKE 700:84
+4 800 640x480 16 SOLIDSMOKE 790:84
+9 1500 800x600 7 SOLIDSMOKE 1400:84
+4 900 640x480 16 WIRESMOKE 850:84
+21 600 320x240 33 TRAILSMOKE 590:84
 LIST
 } > $OUT
 rm -rf "$TMP"

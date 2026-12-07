@@ -32,6 +32,12 @@ function tick() {
   while (keys.length) wasm.flyby_key(keys.shift());
   const ptr = wasm.flyby_frame();
   flushMessages();
+  const tiffPtr = wasm.flyby_tiff();
+  const tiffLen = wasm.flyby_tiff_len();
+  if (tiffLen > 0) {
+    const bytes = new Uint8Array(wasm.memory.buffer, tiffPtr, tiffLen).slice();
+    postMessage({ type: "tiff", name: "flyby.tif", bytes }, [bytes.buffer]);
+  }
   if (wasm.flyby_exited()) {
     post("exited");
     return;

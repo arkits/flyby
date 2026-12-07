@@ -11,6 +11,8 @@ use super::types::*;
 #[derive(Clone, Debug, Default)]
 pub struct SrfVertex {
     pub p: Point,
+    /// Vertex normal (used only by the TIFF renderer, `BiRenderSrf`).
+    pub n: Point,
     pub r: bool,
 }
 
@@ -50,8 +52,8 @@ impl Srf {
         Some(mdl)
     }
 
-    /// `BiLoadSrfSetNormal` (the vertex normals it also computes are only
-    /// used by the hardware/ray-trace paths and are omitted).
+    /// `BiLoadSrfSetNormal`: face normals of two-sided faces, then vertex
+    /// normals (`BiLoadSrfSetVertexNorm`).
     fn set_normal(&mut self) {
         for i in 0..self.p.len() {
             if !self.p[i].back_face_remove {
@@ -61,6 +63,29 @@ impl Srf {
                 }
                 self.p[i].normal = normalize(&self.p[i].normal);
             }
+        }
+        for vt_id in 0..self.v.len() {
+            let mut lst: Vec<Point> = Vec::new();
+            for plg in &self.p {
+                // 2002/10/26 Anti-shadow: bright faces are ignored.
+                if !plg.bright && plg.back_face_remove && plg.vt.contains(&vt_id) {
+                    let p_nom = plg.normal;
+                    let dup = lst.iter().any(|l| {
+                        (same(l.x, p_nom.x) && same(l.y, p_nom.y) && same(l.z, p_nom.z)) || inner(l, &p_nom) < 0.0
+                    });
+                    if !dup {
+                        lst.push(p_nom);
+                    }
+                }
+            }
+            let mut nom = BI_ORG_P;
+            if !lst.is_empty() {
+                for l in &lst {
+                    nom = add(&nom, l);
+                }
+                nom = normalize(&nom);
+            }
+            self.v[vt_id].n = nom;
         }
     }
 
@@ -119,7 +144,7 @@ fn load_main_loop(src: &mut LineSourceEx) -> Option<Srf> {
             3 => {
                 let p = Point::new(atof(arg(&av, 1)), atof(arg(&av, 2)), atof(arg(&av, 3)));
                 let r = av.len() >= 5 && av[4].starts_with('R');
-                verts.push(SrfVertex { p, r });
+                verts.push(SrfVertex { p, n: BI_ORG_P, r });
             }
             4 => faces.push(read_face(src)?),
             5 => {}
@@ -249,6 +274,9 @@ struct PolygList {
 impl Gfx {
     /// `BiInsSrf`
     pub fn ins_srf(&mut self, mdl: &Rc<Srf>, pos: &PosAtt) {
+        if self.rend_link {
+            self.render_srf(mdl, pos);
+        }
         let axs = make_axisf(pos);
         let byp = conv_axis_l2g_f(&axs, &self.cnv_axs);
         let bbox: Vec<Point> = mdl.bbox.iter().map(|b| conv_l2g(b, &byp)).collect();
@@ -266,6 +294,57 @@ impl Gfx {
                 mdl: mdl.clone(),
             },
         );
+    }
+
+    /// `BiRenderSrf`: forwards a model to the TIFF renderer with vertex
+    /// normals ("round" polygons when any vertex is flagged `R` and no two
+    /// vertex normals oppose).
+    fn render_srf(&mut self, mdl: &Srf, pos: &PosAtt) {
+        let axs = make_axisf(pos);
+        let byp = conv_axis_l2g_f(&axs, &self.cnv_axs);
+        let bbox: Vec<Point> = mdl.bbox.iter().map(|b| conv_l2g(b, &byp)).collect();
+        if !self.check_inside_viewport(&bbox).0 {
+            return;
+        }
+        let tp: Vec<Point> = mdl.v.iter().map(|v| conv_l2g(&v.p, &byp)).collect();
+        let tn: Vec<Point> = mdl.v.iter().map(|v| rot_fast_l2g(&v.n, &byp.t)).collect();
+        for plg in &mdl.p {
+            let nvt = plg.vt.len();
+            let (stk, vok) = self.r.tmp.push(self.r.tmp.lay.bipoint * nvt);
+            let nok = self.r.tmp.get(self.r.tmp.lay.bipoint * nvt);
+            if !vok || !nok {
+                return;
+            }
+            let n = rot_fast_l2g(&plg.normal, &byp.t);
+            let c = conv_l2g(&plg.center, &byp);
+            if !plg.back_face_remove || inner(&c, &n) <= 0.0 {
+                self.render.set_shad_mode(!plg.bright);
+                let vtx: Vec<Point> = plg.vt.iter().map(|&k| tp[k]).collect();
+                let nom: Vec<Point> = plg.vt.iter().map(|&k| tn[k]).collect();
+                let mut round = plg.vt.iter().any(|&k| mdl.v[k].r);
+                // Not treated as smooth shaded if the polygon has opposing
+                // normals.
+                for j in 0..nvt {
+                    for k in j..nvt {
+                        if inner(&nom[j], &nom[k]) < 0.0 {
+                            round = false;
+                            break;
+                        }
+                    }
+                }
+                self.render.set_z_buffer(true);
+                if plg.back_face_remove {
+                    if round {
+                        self.render.draw_round_polygon_one_side(&vtx, &nom, &n, &plg.col);
+                    } else {
+                        self.render.draw_polygon_one_side(&vtx, &n, &plg.col);
+                    }
+                } else {
+                    self.render.draw_polygon_two_side(&vtx, &plg.col);
+                }
+            }
+            self.r.tmp.pop(stk);
+        }
     }
 
     /// `BiFlushDrawSrf` (software version)

@@ -9,6 +9,7 @@
      REF_STEP_MS      clock() advance per call, in milliseconds
      REF_FRAMES       frame (BiSwapBuffers call) to capture
      REF_OUT          output .ppm path
+     REF_TIFF         app only: file name the save dialog returns for the T key
      REF_KEYS         app only: "F:VK,F:VK,..." delivers WM_KEYDOWN VK in the
                       BiUpdateDevice call that follows the F-th frame
 */
@@ -44,7 +45,15 @@ clock_t ref_clock(void) { clockCalls++; return (clock_t)(clockCalls * refStep * 
 /* ---- hotas / screensaver library stubs ---- */
 void HtInitialize(void) {}
 int HtMessageBox(char *msg, char *cap) { fprintf(stderr, "HtMessageBox: %s\n", msg); return 0; }
-int HtSaveFileDialog(char *fn, char *t, char *d, char *e) { return 0; }
+/* The T key's "TIFF FILE NAME" dialog: REF_TIFF is the answer (unset =
+   Cancel). */
+int HtSaveFileDialog(char *fn, char *t, char *d, char *e)
+{
+	const char *ans = getenv("REF_TIFF");
+	if (ans == NULL) return 0;
+	strcpy(fn, ans);
+	return 1;
+}
 LRESULT DefScreenSaverProc(HWND w, UINT m, WPARAM wp, LPARAM lp) { return 0; }
 
 /* ---- GDI / USER stubs ---- */

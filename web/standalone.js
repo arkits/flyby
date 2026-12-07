@@ -2,8 +2,8 @@
 //
 // FLYBY.C busy-waits inside PassedTime() (at least 0.02 s per frame), so the
 // program runs in a worker that draws into an OffscreenCanvas; this page only
-// forwards keys (as Windows virtual-key codes), window resizes and message
-// boxes.  The window can be resized from its corner like the original.
+// forwards keys (as Windows virtual-key codes), window resizes, message
+// boxes, and the TIFF the T key renders (downloaded as flyby.tif).  The window can be resized from its corner like the original.
 //
 // URL parameters:  ?seed=N        srand() seed (default: time(NULL), as the
 //                                 original; the app calls rand() on the same
@@ -38,7 +38,14 @@ if (!canvas.transferControlToOffscreen) {
   worker.onmessage = (e) => {
     const m = e.data;
     if (m.type === "message") alert(m.text); // HtMessageBox
-    else if (m.type === "exited") showNote("FLYBY has exited. Reload the page to run it again.");
+    else if (m.type === "tiff") {
+      // BiRenderClose wrote the T key's render: hand it to the browser.
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([m.bytes], { type: "image/tiff" }));
+      a.download = m.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    } else if (m.type === "exited") showNote("FLYBY has exited. Reload the page to run it again.");
     else if (m.type === "error") showNote("FLYBY2 failed to start: " + m.text);
   };
 

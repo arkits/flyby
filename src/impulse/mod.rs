@@ -7,6 +7,7 @@ pub mod font;
 pub mod gfx;
 pub mod pc2;
 pub mod raster;
+pub mod render;
 pub mod srf;
 pub mod tables;
 pub mod terrain;

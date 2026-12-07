@@ -45,6 +45,28 @@ fn screensaver(seed: u32, frames: u64, w: usize, h: usize, step: i64) -> u64 {
 
 #[allow(clippy::too_many_arguments)]
 fn standalone(seed: u32, frames: u64, w: usize, h: usize, step: i64, smoke: &str, keys: &str, ts: &str) -> u64 {
+    let (fb, _) = run_standalone(seed, frames, w, h, step, smoke, keys, ts);
+    hash_frame(&fb, w, h)
+}
+
+/// The last TIFF the T key rendered.
+fn standalone_tiff(seed: u32, frames: u64, w: usize, h: usize, step: i64, smoke: &str, keys: &str) -> u64 {
+    let (_, mut rendered) = run_standalone(seed, frames, w, h, step, smoke, keys, "-");
+    let (_, data) = rendered.pop().expect("a TIFF render");
+    fnv1a64(data.into_iter())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_standalone(
+    seed: u32,
+    frames: u64,
+    w: usize,
+    h: usize,
+    step: i64,
+    smoke: &str,
+    keys: &str,
+    ts: &str,
+) -> (FlyBy, Vec<(String, Vec<u8>)>) {
     let mut vfs = Vfs::standalone();
     let inf = vfs.read("flyby.inf").unwrap().to_string();
     let inf = match smoke {
@@ -69,6 +91,8 @@ fn standalone(seed: u32, frames: u64, w: usize, h: usize, step: i64, smoke: &str
             .collect()
     };
     let mut fb = FlyBy::new_standalone(w as i32, h as i32, seed, ts, &vfs);
+    fb.save_dialog_answer = Some("flyby.tif".to_string());
+    let mut rendered = Vec::new();
     let mut clock = StepClock { now: 0, step };
     for i in 0..frames {
         if fb.exited() {
@@ -80,8 +104,9 @@ fn standalone(seed: u32, frames: u64, w: usize, h: usize, step: i64, smoke: &str
             }
         }
         fb.frame(&mut clock);
+        rendered.extend(fb.take_rendered());
     }
-    hash_frame(&fb, w, h)
+    (fb, rendered)
 }
 
 #[test]
@@ -103,6 +128,10 @@ fn matches_original_c_frames() {
             "app" => {
                 app += 1;
                 (standalone(seed, frames, w, h, step, f[5], f[6], f[7]), f[8])
+            }
+            "tif" => {
+                app += 1;
+                (standalone_tiff(seed, frames, w, h, step, f[5], f[6]), f[7])
             }
             other => panic!("unknown program {other}"),
         };

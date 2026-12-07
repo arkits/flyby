@@ -28,6 +28,7 @@ struct App {
     height: i32,
     rgba: Vec<u8>,
     message: Vec<u8>,
+    tiff: Vec<u8>,
 }
 
 /// The drawing surface for a `width`x`height` window: the screensaver's is
@@ -56,6 +57,7 @@ pub extern "C" fn flyby_init(width: i32, height: i32, seed: u32) {
             height: height.max(1),
             rgba: Vec::new(),
             message: Vec::new(),
+            tiff: Vec::new(),
         })
     });
 }
@@ -71,7 +73,9 @@ pub extern "C" fn flyby_init_standalone(width: i32, height: i32, seed: u32, time
     } else {
         None
     };
-    let fb = FlyBy::new_standalone(width, height, seed, arg.as_deref(), &Vfs::standalone());
+    let mut fb = FlyBy::new_standalone(width, height, seed, arg.as_deref(), &Vfs::standalone());
+    // The T key's "TIFF FILE NAME" dialog; the page downloads the file.
+    fb.save_dialog_answer = Some("flyby.tif".to_string());
     APP.with(|a| {
         *a.borrow_mut() = Some(App {
             fb,
@@ -79,6 +83,7 @@ pub extern "C" fn flyby_init_standalone(width: i32, height: i32, seed: u32, time
             height,
             rgba: Vec::new(),
             message: Vec::new(),
+            tiff: Vec::new(),
         })
     });
 }
@@ -110,6 +115,24 @@ pub extern "C" fn flyby_message() -> *const u8 {
         app.message = app.fb.take_messages().join("\n").into_bytes();
         app.message.as_ptr()
     })
+}
+
+/// The next TIFF written by the T key (`flyby_tiff_len` bytes, possibly 0).
+#[no_mangle]
+pub extern "C" fn flyby_tiff() -> *const u8 {
+    APP.with(|a| {
+        let mut guard = a.borrow_mut();
+        let Some(app) = guard.as_mut() else {
+            return std::ptr::null();
+        };
+        app.tiff = app.fb.take_rendered().pop().map(|(_, data)| data).unwrap_or_default();
+        app.tiff.as_ptr()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn flyby_tiff_len() -> i32 {
+    APP.with(|a| a.borrow().as_ref().map(|app| app.tiff.len() as i32).unwrap_or(0))
 }
 
 #[no_mangle]

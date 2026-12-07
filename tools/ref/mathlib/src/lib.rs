@@ -34,3 +34,8 @@ pub extern "C" fn acos(x: f64) -> f64 {
 /// `panic = "abort"`.
 #[no_mangle]
 pub extern "C" fn rust_eh_personality() {}
+
+#[no_mangle]
+pub extern "C" fn pow(x: f64, y: f64) -> f64 {
+    libm::pow(x, y)
+}

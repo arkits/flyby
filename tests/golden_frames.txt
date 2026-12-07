@@ -1,6 +1,7 @@
 # Frames rendered by the original FLYBY2 C code (tools/ref, x86-64), x64 MSVC scratch layout.
 # ss  seed frames size step_ms fnv1a64
 # app seed frames size step_ms smoke keys timescale fnv1a64
+# tif seed frames size step_ms smoke keys fnv1a64(tiff file)
 ss 1 1 640x480 16 e28eb87cb26ed955
 ss 1 60 640x480 16 b4d7d47dc2599575
 ss 1 400 640x480 16 b1223cc7b825753d
@@ -24,3 +25,10 @@ app 9 2500 800x600 7 SOLIDSMOKE - - bacf63e925557fb5
 app 4 1200 640x480 16 WIRESMOKE - - d0b8cac56588f8f5
 app 21 900 320x240 33 TRAILSMOKE - - ea740ce213972fdd
 app 9 2500 800x600 7 DEFAULT - 2.5 7df9f3439964b27d
+tif 1 103 640x480 16 RIBBONSMOKE 100:84 d5dd0b53cbacd04b
+tif 5 1200 1024x768 16 RIBBONSMOKE 1100:84 2f7292edde81a360
+tif 11 900 333x555 16 RIBBONSMOKE 700:84 7a8dac1f6e98d7c6
+tif 4 800 640x480 16 SOLIDSMOKE 790:84 bc41d81f3717b1ec
+tif 9 1500 800x600 7 SOLIDSMOKE 1400:84 b7f5bb2a412ba605
+tif 4 900 640x480 16 WIRESMOKE 850:84 b6ad6faafcce165b
+tif 21 600 320x240 33 TRAILSMOKE 590:84 1d34a44736ce550e

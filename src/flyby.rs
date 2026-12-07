@@ -232,6 +232,11 @@ pub struct FlyBy {
     exited: bool,
     /// `SkPrintf` / `HtMessageBox` messages not yet shown by the host.
     messages: Vec<String>,
+    /// What `HtSaveFileDialog("TIFF FILE NAME",...)` returns when T is
+    /// pressed: `None` is Cancel.  Set by the host.
+    pub save_dialog_answer: Option<String>,
+    /// TIFF files written by `BiRenderClose`, not yet collected.
+    rendered: Vec<(String, Vec<u8>)>,
 }
 
 impl FlyBy {
@@ -298,6 +303,8 @@ impl FlyBy {
             quit_flag: false,
             exited: false,
             messages: Vec::new(),
+            save_dialog_answer: None,
+            rendered: Vec::new(),
             program: Program::ScreenSaver,
         }
     }
@@ -419,6 +426,11 @@ impl FlyBy {
         self.exited
     }
 
+    /// TIFF renders (file name, contents) produced by the T key.
+    pub fn take_rendered(&mut self) -> Vec<(String, Vec<u8>)> {
+        std::mem::take(&mut self.rendered)
+    }
+
     /// Messages the original would show with `HtMessageBox`.
     pub fn take_messages(&mut self) -> Vec<String> {
         std::mem::take(&mut self.messages)
@@ -452,6 +464,8 @@ impl FlyBy {
         g.set_shad_mode(true);
         g.r.tmp.lay = self.layout;
         g.r.backend = self.gfx.r.backend;
+        std::mem::swap(&mut g.render, &mut self.gfx.render);
+        g.rend_link = self.gfx.rend_link;
         self.gfx = g;
     }
 
@@ -638,9 +652,10 @@ impl FlyBy {
         g.set_light_position(&light);
 
         if rdr {
-            // HtSaveFileDialog("TIFF FILE NAME"): rendering to a TIFF file is
-            // not ported yet, so the dialog is treated as cancelled.
-            rdr = false;
+            match self.save_dialog_answer.clone() {
+                Some(name) => self.gfx.render_open(&name, 640, 480),
+                None => rdr = false,
+            }
             self.passed_time(clock);
         }
         let g = &mut self.gfx;
@@ -684,7 +699,9 @@ impl FlyBy {
 
         // BiSwapBuffers: the caller presents `gfx.r.fb`.
         if rdr {
-            // BiRenderClose(); PassedTime();
+            if let Some(out) = self.gfx.render_close() {
+                self.rendered.push(out);
+            }
             self.passed_time(clock);
         }
     }

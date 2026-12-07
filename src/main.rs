@@ -65,6 +65,7 @@ mod native {
         seed_given: bool,
         timescale: Option<String>,
         data_dir: Option<String>,
+        tiff: Option<String>,
         /// Scripted key presses for captures: (frames drawn before, VK).
         keys: Vec<(u64, u32)>,
     }
@@ -85,6 +86,7 @@ mod native {
             seed_given: false,
             timescale: None,
             data_dir: None,
+            tiff: None,
             keys: Vec::new(),
         };
         let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -122,6 +124,10 @@ mod native {
                     };
                     i += 1;
                 }
+                "--tiff" => {
+                    a.tiff = Some(v);
+                    i += 1;
+                }
                 "--data" => {
                     a.data_dir = Some(v);
                     i += 1;
@@ -157,7 +163,7 @@ mod native {
                 "-h" | "--help" => {
                     println!(
                         "flyby2 [--app screensaver|standalone] [--size WxH] [--seed N|time] [--timescale X] [--data DIR]\n       \
-                         [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...] [--layout x86]]"
+                         [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...] [--tiff NAME] [--layout x86]]"
                     );
                     std::process::exit(0);
                 }
@@ -264,6 +270,22 @@ mod native {
         for m in fb.take_messages() {
             eprintln!("FLYBY: {m}");
         }
+        // The T key's save dialog: --tiff NAME, or numbered files in the
+        // current directory when running interactively.
+        let mut tiff_counter = 0u32;
+        fb.save_dialog_answer = args.tiff.clone().or_else(|| Some("flyby000.tif".to_string()));
+        let mut save_rendered = |fb: &mut FlyBy| {
+            for (name, data) in fb.take_rendered() {
+                match std::fs::write(&name, &data) {
+                    Ok(()) => eprintln!("FLYBY: rendered {name}"),
+                    Err(e) => eprintln!("FLYBY: cannot write {name}: {e}"),
+                }
+                if args.tiff.is_none() {
+                    tiff_counter += 1;
+                    fb.save_dialog_answer = Some(format!("flyby{tiff_counter:03}.tif"));
+                }
+            }
+        };
         if args.x86 {
             fb.set_layout(flyby2::impulse::raster::Layout::MSVC_X86);
         }
@@ -285,6 +307,7 @@ mod native {
                     }
                 }
                 fb.frame(&mut clock);
+                save_rendered(&mut fb);
             }
             let r = &fb.gfx.r;
             to_0rgb(&r.fb, r.win_x as usize, args.width, args.height, &mut buf);
@@ -332,6 +355,7 @@ mod native {
                 }
             }
             fb.frame(&mut clock);
+            save_rendered(&mut fb);
             for m in fb.take_messages() {
                 eprintln!("FLYBY: {m}");
             }
