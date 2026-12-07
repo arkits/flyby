@@ -12,8 +12,10 @@ engine shell styled after Source's VGUI (Half-Life 2 era):
   browser, Metal / Vulkan / DX12 natively) with a depth buffer, 4× MSAA,
   smooth shading on the models' rounded vertices, specular highlights, a
   sky gradient with sun glow, distance fog, a noise-textured ground,
-  translucent fading smoke, aircraft shadows, bloom, and camera-lens
-  effects (autofocus bokeh depth of field, chromatic aberration); and the **original
+  translucent fading smoke, aircraft shadows, bloom, HDR lighting with
+  filmic (ACES) tone mapping and exposure, procedural asphalt / worn paint
+  on the runway and concrete on the buildings, and camera-lens effects
+  (autofocus bokeh depth of field, chromatic aberration); and the **original
   software renderer**, ported bit-for-bit, which stays the parity
   reference and the fallback (`r_renderer software`, `?renderer=software`,
   R key);

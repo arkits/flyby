@@ -37,6 +37,10 @@ pub struct PostUniform {
     pub chroma: f32,
     /// Show the depth-of-field depth buffer instead of the image.
     pub dof_debug: bool,
+    /// Scene rendering: linear HDR lighting with ACES filmic tone mapping,
+    /// at this exposure.
+    pub tonemap: bool,
+    pub exposure: f32,
 }
 
 impl Default for PostUniform {
@@ -52,6 +56,8 @@ impl Default for PostUniform {
             dof_radius: 0.0,
             chroma: 0.0,
             dof_debug: false,
+            tonemap: false,
+            exposure: 1.0,
         }
     }
 }
@@ -174,7 +180,7 @@ pub(crate) fn blit_pipeline(
     })
 }
 
-const BLIT_WGSL: &str = r#"
+pub(crate) const BLIT_WGSL: &str = r#"
 struct U { flags: vec4<f32>, post: vec4<f32>, post2: vec4<f32>, lens: vec4<f32> };
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
@@ -755,5 +761,21 @@ impl Gpu {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Parse and validate every shader, so WGSL errors show up in
+    /// `cargo test` with a readable message instead of a GPU panic.
+    #[test]
+    fn shaders_validate() {
+        for (name, src) in [("blit", super::BLIT_WGSL), ("scene", super::scene_renderer::SCENE_WGSL)] {
+            let module =
+                naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
     }
 }

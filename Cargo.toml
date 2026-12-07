@@ -38,6 +38,10 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "OffscreenCanvas", "Performance"] }
 
+[dev-dependencies]
+# Shader validation in unit tests (same naga as wgpu uses; no GPU needed).
+naga = { version = "=31.0.1", features = ["wgsl-in"] }
+
 [profile.release]
 opt-level = 3
 lto = true

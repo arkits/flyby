@@ -940,6 +940,8 @@ impl Engine {
             dof_radius: 9.0 * self.get("mat_dof_aperture") as f32,
             chroma: if self.on("mat_chromatic") { 1.0 } else { 0.0 },
             dof_debug: self.on("mat_dof_debug"),
+            tonemap: self.on("mat_tonemap"),
+            exposure: self.get("mat_exposure") as f32,
         }
     }
 

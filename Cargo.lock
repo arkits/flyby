@@ -411,6 +411,7 @@ dependencies = [
  "fontdue",
  "js-sys",
  "libm",
+ "naga",
  "pollster",
  "wasm-bindgen",
  "wasm-bindgen-futures",

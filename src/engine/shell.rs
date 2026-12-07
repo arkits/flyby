@@ -83,6 +83,8 @@ pub fn cvar_label(name: &str) -> &'static str {
         "mat_vignette" => "Vignette",
         "mat_bloom" => "Bloom",
         "mat_dof" => "Depth of field",
+        "mat_tonemap" => "Tone mapping",
+        "mat_exposure" => "Exposure",
         "mat_dof_aperture" => "Aperture",
         "mat_dof_speed" => "Autofocus speed",
         "mat_chromatic" => "Chromatic aberration",
@@ -571,7 +573,7 @@ impl Shell {
         let Some(mut o) = self.options.take() else { return };
         let (sw, sh) = ui.c.size();
         let mut r = o.rect.unwrap_or_else(|| {
-            let (w, h) = (620.0_f32.min(sw - 16.0), 480.0_f32.min(sh - 16.0));
+            let (w, h) = (620.0_f32.min(sw - 16.0), 540.0_f32.min(sh - 16.0));
             Rect::new(((sw - w) / 2.0).round(), ((sh - h) / 2.0).round(), w, h)
         });
         let mut close = ui.frame(id("options"), &mut r, "Options");
@@ -889,11 +891,31 @@ fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     check_row(ui, o, ir.x + 190.0, ir.y + 40.0, "CRT scanlines", "mat_scanlines");
     check_row(ui, o, ir.x + 380.0, ir.y + 40.0, "Bloom (GPU)", "mat_bloom");
 
-    let gl = Rect::new(r.x, g1.bottom() + 12.0, r.w, 92.0);
-    group(ui, gl, "Camera lens (GPU)");
+    let gl = Rect::new(r.x, g1.bottom() + 12.0, r.w, 150.0);
+    group(ui, gl, "Camera (GPU)");
     let il = Rect::new(gl.x + 16.0, gl.y + 24.0, gl.w - 32.0, gl.h);
     check_row(ui, o, il.x, il.y, "Depth of field (autofocus)", "mat_dof");
     check_row(ui, o, il.x + 270.0, il.y, "Chromatic aberration", "mat_chromatic");
+    check_row(
+        ui,
+        o,
+        il.x,
+        il.y + 62.0,
+        "Filmic tone mapping (HDR lighting, ACES)",
+        "mat_tonemap",
+    );
+    slider_row(
+        ui,
+        o,
+        il,
+        il.y + 90.0,
+        "Exposure",
+        "mat_exposure",
+        0.25,
+        4.0,
+        0.05,
+        &|v| format!("{:+.1} EV", libm::log2(v)),
+    );
     slider_row(
         ui,
         o,

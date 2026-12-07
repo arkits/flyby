@@ -23,6 +23,12 @@ use crate::impulse::types::*;
 pub const MAT_UNLIT: f32 = 0.0;
 pub const MAT_MATTE: f32 = 1.0;
 pub const MAT_METAL: f32 = 2.0;
+/// Ground markings (runway): asphalt grain, worn paint.
+pub const MAT_MARKING: f32 = 3.0;
+/// Field buildings: concrete grain and panel seams.
+pub const MAT_BUILDING: f32 = 4.0;
+/// Terrain: the ground's noise.
+pub const MAT_TERRAIN: f32 = 5.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -243,11 +249,16 @@ fn push_field(m: &mut FieldMesh, fld: &Field, pos: &PosAtt) {
         obj.a = pitch_up(&obj.a, -16384, 0);
         let obj = conv_pos_l2g(&obj, &axs);
         push_pc2(&mut m.decals, &mut m.decal_lines, &e.pc2, &obj, false);
+        for v in &mut m.decals {
+            if v.color[3] == MAT_UNLIT {
+                v.color[3] = MAT_MARKING;
+            }
+        }
     }
     // BiInsFld: models, terrain, upright pictures
     for e in &fld.srf {
         let obj = conv_pos_l2g(&e.pos, &axs);
-        push_srf(&mut m.opaque, &e.srf, &obj, MAT_MATTE);
+        push_srf(&mut m.opaque, &e.srf, &obj, MAT_BUILDING);
     }
     for e in &fld.ter {
         let obj = conv_pos_l2g(&e.pos, &axs);
@@ -263,7 +274,7 @@ fn push_field(m: &mut FieldMesh, fld: &Field, pos: &PosAtt) {
                     m.opaque.push(Vertex {
                         pos: p3(&conv_l2g(p, &tax)),
                         normal: n,
-                        color: [c[0], c[1], c[2], MAT_MATTE],
+                        color: [c[0], c[1], c[2], MAT_TERRAIN],
                     });
                 }
             }
@@ -280,7 +291,7 @@ fn push_field(m: &mut FieldMesh, fld: &Field, pos: &PosAtt) {
                     m.opaque.push(Vertex {
                         pos: p3(p),
                         normal: p3(&n),
-                        color: [c[0], c[1], c[2], MAT_MATTE],
+                        color: [c[0], c[1], c[2], MAT_TERRAIN],
                     });
                 }
             }
@@ -627,6 +638,16 @@ pub fn project(m: &[[f32; 4]; 4], p: [f32; 3]) -> Option<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_materials() {
+        let fld = Field::load_from_lines(&crate::assets::lines(crate::assets::AIRPORT)).unwrap();
+        let m = build_field(&fld, 1);
+        let has = |v: &[Vertex], mat: f32| v.iter().any(|x| x.color[3] == mat);
+        assert!(has(&m.opaque, MAT_BUILDING), "hangars and tower are buildings");
+        assert!(has(&m.opaque, MAT_TERRAIN), "the terrain mesh is terrain");
+        assert!(!m.decals.is_empty() && m.decals.iter().all(|x| x.color[3] == MAT_MARKING));
+    }
 
     #[test]
     fn ear_clipping_handles_concave() {

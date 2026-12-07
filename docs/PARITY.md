@@ -33,7 +33,12 @@ and is kept outside the ported code:
   bokeh depth of field that autofocuses on the aircraft with a lag
   (`mat_dof`, `mat_dof_aperture`, `mat_dof_speed`; depth comes from a
   separate non-multisampled pass) and lateral chromatic aberration
-  (`mat_chromatic`).  These are GPU-only; the software renderer has no
+  (`mat_chromatic`).  With `mat_tonemap` (default on) the scene is lit in
+  linear HDR and mapped with an ACES curve applied to luminance, blending to
+  per-channel in the highlights (`mat_exposure`); off keeps the LDR model.
+  Runway markings, buildings and terrain get procedural surface detail
+  (asphalt grain and worn paint, concrete with panel seams, the ground's
+  noise).  These are GPU-only; the software renderer has no
   depth buffer to drive them.
   The scene is taken at `DrawScreen` time (the pose before `Proceed`), and
   the software rasteriser is skipped (`FlyBy::draw_raster`) except for the

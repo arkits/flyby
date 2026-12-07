@@ -133,6 +133,18 @@ pub fn registry() -> Vec<Cvar> {
             "Colour grading: normal, mono, sepia, nightvision, amber",
         ),
         c(
+            "mat_tonemap",
+            Kind::Bool,
+            1.0,
+            "Filmic tone mapping: HDR lighting mapped with the ACES curve (GPU renderer)",
+        ),
+        c(
+            "mat_exposure",
+            Kind::Float(0.25, 4.0),
+            1.0,
+            "Camera exposure for tone mapping",
+        ),
+        c(
             "mat_dof",
             Kind::Bool,
             1.0,
