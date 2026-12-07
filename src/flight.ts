@@ -50,11 +50,14 @@ import {
   endAppendSmokeNode,
   drawSmoke,
 } from "./smoke";
+import { FloatWriter } from "./float-writer";
+import { planFrameSteps } from "./frame-pacing";
 
 let lastTime = 0;
 let timeScale = 1.0;
 let timeAccumulator = 0;
 const SIMULATION_STEP = 0.02;
+const MAX_STEPS_PER_FRAME = 5;
 const CAMERA_CONTROL_TILT_LIMIT_DEG = 80;
 const CAMERA_CONTROL_ZOOM_STEP = 0.1;
 const TELEMETRY_CHARTS = [
@@ -1291,6 +1294,20 @@ function stepSimulation(state: AppState, dt: number): void {
   }
 }
 
+function advanceToCaptureTime(state: AppState, targetTime: number): void {
+  let remaining = Math.max(0, targetTime);
+  while (!state.quitFlag && state.currentManeuver !== null && remaining >= SIMULATION_STEP) {
+    stepSimulation(state, SIMULATION_STEP);
+    remaining -= SIMULATION_STEP;
+  }
+  if (!state.quitFlag && state.currentManeuver !== null && remaining > 0.000001) {
+    stepSimulation(state, remaining);
+  }
+  state.paused = true;
+  lastTime = 0;
+  timeAccumulator = 0;
+}
+
 function restoreShowFromSnapshot(state: AppState, gpuAircraftList: GpuSrf[]): void {
   const snapshot = state.showSnapshot;
   if (!snapshot) return;
@@ -1330,6 +1347,7 @@ function applySeekToProgress(state: AppState, gpuAircraftList: GpuSrf[], ratio: 
 }
 
 function startNewShow(state: AppState, gpuAircraftList: GpuSrf[]): void {
+  smokeFrameCache = null;
   state.currentTime = 0;
   state.telemetryHistory.length = 0;
   clearSmokeInstance(state.smokeInst);
@@ -1476,6 +1494,9 @@ export function flyByMain(
   state.vaporInst = initSmokeInstance(100, 10);
 
   startNewShow(state, gpuAircraftList);
+  if (state.runtime.captureTime !== null) {
+    advanceToCaptureTime(state, state.runtime.captureTime);
+  }
 
   function mainLoop(): void {
     if (state.quitFlag) return;
@@ -1504,13 +1525,14 @@ export function flyByMain(
         timeAccumulator += frameDt;
       }
 
-      if (timeAccumulator >= SIMULATION_STEP) {
-        drawScreen(state, renderer);
+      const plan = planFrameSteps(timeAccumulator, SIMULATION_STEP, MAX_STEPS_PER_FRAME);
+      if (plan.steps > 0) {
         updateDebugOverlay(state, timeAccumulator);
-        while (!state.quitFlag && timeAccumulator >= SIMULATION_STEP) {
+        for (let i = 0; i < plan.steps && !state.quitFlag; i++) {
+          drawScreen(state, renderer); // draw the current state, then advance — FLYBY.C order
           stepSimulation(state, SIMULATION_STEP);
-          timeAccumulator -= SIMULATION_STEP;
         }
+        timeAccumulator = plan.remainder;
       }
     }
 
@@ -1522,6 +1544,70 @@ export function flyByMain(
   }
 
   requestAnimationFrame(mainLoop);
+}
+
+const smokeLitWriter = new FloatWriter();
+const smokeLineWriter = new FloatWriter();
+const vaporLitWriter = new FloatWriter();
+const vaporLineWriter = new FloatWriter();
+
+type SmokeFrameGeometry = { lit: Float32Array; lines: Float32Array };
+
+interface SmokeFrameCache {
+  key: string;
+  smoke: SmokeFrameGeometry;
+  vapor: SmokeFrameGeometry;
+}
+
+let smokeFrameCache: SmokeFrameCache | null = null;
+let smokeGeometryBuilds = 0;
+let smokeGeometryReuses = 0;
+
+function smokeFrameKey(state: AppState, eye: PosAtt): string {
+  return [
+    state.currentTime,
+    state.config.smokeType,
+    state.smokeInst.nPth,
+    state.smokeInst.nTip,
+    state.vaporInst.nPth,
+    state.vaporInst.nTip,
+    eye.p.x,
+    eye.p.y,
+    eye.p.z,
+  ].join(":");
+}
+
+function getSmokeFrameGeometry(
+  state: AppState,
+  eye: PosAtt
+): { smoke: SmokeFrameGeometry; vapor: SmokeFrameGeometry } {
+  const key = smokeFrameKey(state, eye);
+  if (smokeFrameCache?.key === key) {
+    smokeGeometryReuses += 1;
+    return smokeFrameCache;
+  }
+
+  smokeGeometryBuilds += 1;
+  smokeFrameCache = {
+    key,
+    smoke: drawSmoke(
+      state.smokeClass,
+      state.smokeInst,
+      state.currentTime,
+      eye,
+      smokeLitWriter,
+      smokeLineWriter
+    ),
+    vapor: drawSmoke(
+      state.vaporClass,
+      state.vaporInst,
+      state.currentTime,
+      eye,
+      vaporLitWriter,
+      vaporLineWriter
+    ),
+  };
+  return smokeFrameCache;
 }
 
 function drawScreen(state: AppState, renderer: Renderer): void {
@@ -1609,8 +1695,9 @@ function drawScreen(state: AppState, renderer: Renderer): void {
     : "-";
   state.renderDebug.referenceScreens = referenceScreens.join(" ");
 
-  const smokeVerts = drawSmoke(state.smokeClass, state.smokeInst, state.currentTime, renderEye);
-  const vaporVerts = drawSmoke(state.vaporClass, state.vaporInst, state.currentTime, renderEye);
+  const smokeFrame = getSmokeFrameGeometry(state, renderEye);
+  const smokeVerts = smokeFrame.smoke;
+  const vaporVerts = smokeFrame.vapor;
 
   const snapshot: WorldSnapshot = {
     camera: renderEye,
@@ -1643,6 +1730,10 @@ function drawScreen(state: AppState, renderer: Renderer): void {
     aircraftIndex: state.show.aircraft,
     maneuver: state.currentManeuver?.type ?? null,
     smokeType: state.config.smokeType,
+    simulationTime: state.currentTime,
+    paused: state.paused,
+    renderer: renderer.getLastFrameStats(),
+    smokeGeometryCache: { builds: smokeGeometryBuilds, reuses: smokeGeometryReuses },
     cameraView: state.cameraView,
     topDownMode: state.topDownMode,
     object: { position: state.obj.p, attitude: state.obj.a },

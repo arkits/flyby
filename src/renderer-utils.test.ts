@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { PosAtt, Terrain, Pc2Object, Axis } from "./types";
+import type { PosAtt, Terrain, Pc2Object, Axis, MapEnvironment } from "./types";
 import {
   isFiniteVec3,
   isValidPosAtt,
@@ -10,8 +10,69 @@ import {
   createPrimitiveBuckets,
   isPc2ObjectVisible,
   buildGroundRingGeometry,
+  buildFrameUniformTemplate,
 } from "./renderer";
-import { vec3, makeTrigonomy } from "./math";
+import { vec3, makeTrigonomy, getStdProjection } from "./math";
+
+const TEST_ENV: MapEnvironment = {
+  key: "airport",
+  sky: {
+    mode: "clear",
+    topColor: { r: 0.1, g: 0.11, b: 0.12 },
+    horizonColor: { r: 0.2, g: 0.21, b: 0.22 },
+    bottomColor: { r: 0.3, g: 0.31, b: 0.32 },
+    curve: 0.4,
+    glow: 0.5,
+  },
+  keyLight: {
+    direction: { x: 0.6, y: 0.61, z: 0.62 },
+    intensity: 0.7,
+    color: { r: 0.8, g: 0.81, b: 0.82 },
+    shadowStrength: 0.9,
+  },
+  hemisphere: {
+    skyColor: { r: 1.1, g: 1.11, b: 1.12 },
+    groundColor: { r: 1.2, g: 1.21, b: 1.22 },
+    intensity: 1.3,
+    balance: 1.4,
+  },
+  fog: {
+    color: { r: 1.5, g: 1.51, b: 1.52 },
+    start: 1.6,
+    end: 1.7,
+    density: 1.8,
+    heightFalloff: 1.9,
+  },
+  cloud: {
+    color: { r: 2.1, g: 2.11, b: 2.12 },
+    shadowColor: { r: 2.2, g: 2.21, b: 2.22 },
+    coverage: 2.3,
+    softness: 2.4,
+    scale: 2.5,
+    bandScale: 2.6,
+    speed: 2.7,
+    density: 2.8,
+    height: 2.9,
+  },
+  ground: {
+    primary: { r: 3.1, g: 3.11, b: 3.12 },
+    secondary: { r: 3.2, g: 3.21, b: 3.22 },
+    accent: { r: 3.3, g: 3.31, b: 3.32 },
+    paved: { r: 3.4, g: 3.41, b: 3.42 },
+    detailScale: 3.5,
+    breakupScale: 3.6,
+    stripScale: 3.7,
+    patchScale: 3.8,
+    pavementBias: 3.9,
+    shoulderDepth: 4.0,
+  },
+  emissive: {
+    color: { r: 4.1, g: 4.11, b: 4.12 },
+    strength: 4.2,
+    threshold: 4.3,
+    saturationBoost: 4.4,
+  },
+};
 
 describe("isFiniteVec3", () => {
   it("returns true for valid Vec3", () => {
@@ -208,5 +269,21 @@ describe("buildGroundRingGeometry", () => {
     const result = buildGroundRingGeometry(eye, { r: 0.5, g: 0.5, b: 0.5 });
     expect(result).toBeInstanceOf(Float32Array);
     expect(result.length).toBeGreaterThan(0);
+  });
+});
+
+describe("buildFrameUniformTemplate", () => {
+  it("writes frame data once and leaves the model slot zeroed", () => {
+    const viewProj = new Float32Array(16).fill(2);
+    const eye = { p: { x: 1, y: 2, z: 3 }, a: { h: 0, p: 0, b: 0 } };
+    const prj = getStdProjection(640, 480);
+    const template = buildFrameUniformTemplate(viewProj, eye, prj, TEST_ENV, 640, 480);
+    expect(template.length).toBe(140);
+    expect(Array.from(template.subarray(0, 16))).toEqual(Array(16).fill(2));
+    expect(Array.from(template.subarray(16, 32))).toEqual(Array(16).fill(0));
+    // eye position lands at floats 44..47
+    expect(template[44]).toBe(1);
+    expect(template[45]).toBe(2);
+    expect(template[46]).toBe(3);
   });
 });

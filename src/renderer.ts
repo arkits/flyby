@@ -9,12 +9,14 @@ import type {
   Color,
   Vec3,
   Field,
+  FieldFld,
   Pc2,
   Pc2Object,
   Axis,
   Projection,
   GpuSrf,
   GpuField,
+  GpuFieldLodChunk,
   Terrain,
   GpuPrimitive,
   MapEnvironment,
@@ -49,13 +51,15 @@ const SHADOW_GROUND_Y = 0.05;
 const SHADOW_COLOR: Color = { r: 0.05, g: 0.08, b: 0.05 };
 const GROUND_RING_SEGMENTS = [14, 16, 18, 20];
 const GROUND_RING_RADII = [480, 1400, 3600, 8600];
+const GROUND_RING_SNAP = 120;
 
 const srfTriangulationCache = new WeakMap<SrfPolygon, number[]>();
 const pc2TriangulationCache = new WeakMap<Pc2Object, number[]>();
 const fieldGeometryWarnings = new Set<string>();
 
 export class Renderer {
-  private static readonly UNIFORM_FLOAT_COUNT = 140;
+  private lastFrameStats = { lodChunks: 0, visibleLodChunks: 0 };
+  static readonly UNIFORM_FLOAT_COUNT = 140;
   private static readonly UNIFORM_BYTE_SIZE = Renderer.UNIFORM_FLOAT_COUNT * 4;
   private static readonly MAX_UNIFORM_DRAWS = 64;
 
@@ -91,6 +95,7 @@ export class Renderer {
   groundBuffer!: GPUBuffer;
   groundVertCount = 0;
   groundBufferSize = { value: 0 };
+  private groundRingKey = "";
 
   // Ring buffer system for smoke/vapor to eliminate per-frame reallocation
   private readonly RING_BUFFER_COUNT = 3;
@@ -102,6 +107,9 @@ export class Renderer {
 
   private width = 0;
   private height = 0;
+
+  private frameTemplate: Float32Array | null = null;
+  private drawScratch = new Float32Array(Renderer.UNIFORM_FLOAT_COUNT);
 
   private initRingBuffers(): void {
     this.smokeBufferRing = Array(this.RING_BUFFER_COUNT)
@@ -773,7 +781,34 @@ export class Renderer {
 
   buildFieldGpuBuffer(field: Field, lightDirection: Vec3): GpuField {
     try {
-      const staticScene = buildFieldSceneGeometry(field, null, lightDirection);
+      const { base, lodChunks } = partitionFieldForLod(field);
+      const staticScene = buildFieldSceneGeometry(base, null, lightDirection);
+      const gpuLodChunks: GpuFieldLodChunk[] = [];
+      for (const chunk of lodChunks) {
+        const chunkScene = buildFieldSceneGeometry(chunk.field, null, lightDirection);
+        const totalVertexFloats =
+          chunkScene.scene.lit.length +
+          chunkScene.scene.shadow.length +
+          chunkScene.scene.unlit.length +
+          chunkScene.scene.lines.length +
+          chunkScene.scene.points.length +
+          chunkScene.overlay.unlit.length +
+          chunkScene.overlay.lines.length +
+          chunkScene.overlay.points.length;
+        if (totalVertexFloats === 0) continue;
+        gpuLodChunks.push({
+          center: chunk.center,
+          lodDist: chunk.lodDist,
+          sceneLit: this.createPrimitive(chunkScene.scene.lit, LIT_STRIDE),
+          sceneShadow: this.createPrimitive(chunkScene.scene.shadow, UNLIT_STRIDE),
+          sceneUnlit: this.createPrimitive(chunkScene.scene.unlit, UNLIT_STRIDE),
+          sceneLines: this.createPrimitive(chunkScene.scene.lines, UNLIT_STRIDE),
+          scenePoints: this.createPrimitive(chunkScene.scene.points, UNLIT_STRIDE),
+          overlayUnlit: this.createPrimitive(chunkScene.overlay.unlit, UNLIT_STRIDE),
+          overlayLines: this.createPrimitive(chunkScene.overlay.lines, UNLIT_STRIDE),
+          overlayPoints: this.createPrimitive(chunkScene.overlay.points, UNLIT_STRIDE),
+        });
+      }
       return {
         sceneLit: this.createPrimitive(staticScene.scene.lit, LIT_STRIDE),
         sceneShadow: this.createPrimitive(staticScene.scene.shadow, UNLIT_STRIDE),
@@ -791,6 +826,7 @@ export class Renderer {
         overlayUnlitBufferSize: Math.max(16, staticScene.overlay.unlit.byteLength),
         overlayLinesBufferSize: Math.max(16, staticScene.overlay.lines.byteLength),
         overlayPointsBufferSize: Math.max(16, staticScene.overlay.points.byteLength),
+        lodChunks: gpuLodChunks,
       };
     } catch (error) {
       const wrapped = new Error("Failed to assemble field GPU buffers.");
@@ -808,120 +844,30 @@ export class Renderer {
 
   // --- Uniform Updates ---
 
-  private makeUniformData(
-    viewProj: Float32Array,
-    model: Float32Array,
-    eye: PosAtt,
-    prj: Projection,
-    environment: MapEnvironment
-  ): Float32Array {
-    const basis = getCameraBasis(eye);
-    const data = new Float32Array(Renderer.UNIFORM_FLOAT_COUNT);
-    data.set(viewProj, 0);
-    data.set(model, 16);
-
-    writeVec4(data, 32, basis.right.x, basis.right.y, basis.right.z, 0);
-    writeVec4(data, 36, basis.up.x, basis.up.y, basis.up.z, 0);
-    writeVec4(data, 40, basis.forward.x, basis.forward.y, basis.forward.z, 0);
-    writeVec4(data, 44, eye.p.x, eye.p.y, eye.p.z, 0);
-    writeVec4(
-      data,
-      48,
-      (this.width * 0.5) / prj.magx,
-      (this.height * 0.5) / prj.magy,
-      this.width,
-      this.height
-    );
-    writeVec4(
-      data,
-      52,
-      environment.keyLight.direction.x,
-      environment.keyLight.direction.y,
-      environment.keyLight.direction.z,
-      environment.keyLight.intensity
-    );
-    writeColor4(data, 56, environment.keyLight.color, environment.keyLight.shadowStrength);
-    writeColor4(data, 60, environment.hemisphere.skyColor, environment.hemisphere.intensity);
-    writeColor4(data, 64, environment.hemisphere.groundColor, environment.hemisphere.balance);
-    writeColor4(data, 68, environment.fog.color, 0);
-    writeVec4(
-      data,
-      72,
-      environment.fog.start,
-      environment.fog.end,
-      environment.fog.density,
-      environment.fog.heightFalloff
-    );
-    writeColor4(data, 76, environment.sky.topColor, 0);
-    writeColor4(data, 80, environment.sky.horizonColor, 0);
-    writeColor4(data, 84, environment.sky.bottomColor, 0);
-    writeVec4(data, 88, environment.sky.curve, environment.sky.glow, skyModeId(environment), 0);
-    writeColor4(data, 92, environment.cloud.color, 0);
-    writeColor4(data, 96, environment.cloud.shadowColor, 0);
-    writeVec4(
-      data,
-      100,
-      environment.cloud.coverage,
-      environment.cloud.softness,
-      environment.cloud.scale,
-      environment.cloud.bandScale
-    );
-    writeVec4(
-      data,
-      104,
-      environment.cloud.speed,
-      environment.cloud.density,
-      environment.cloud.height,
-      0
-    );
-    writeColor4(data, 108, environment.ground.primary, 0);
-    writeColor4(data, 112, environment.ground.secondary, 0);
-    writeColor4(data, 116, environment.ground.accent, 0);
-    writeColor4(data, 120, environment.ground.paved, 0);
-    writeVec4(
-      data,
-      124,
-      environment.ground.detailScale,
-      environment.ground.breakupScale,
-      environment.ground.stripScale,
-      environment.ground.patchScale
-    );
-    writeVec4(
-      data,
-      128,
-      environment.ground.pavementBias,
-      environment.ground.shoulderDepth,
-      mapVariantId(environment),
-      0
-    );
-    writeColor4(data, 132, environment.emissive.color, 0);
-    writeVec4(
-      data,
-      136,
-      environment.emissive.strength,
-      environment.emissive.threshold,
-      environment.emissive.saturationBoost,
-      0
-    );
-    return data;
-  }
-
   private bindFrameUniforms(
     passEncoder: GPURenderPassEncoder,
     slotRef: { value: number },
-    viewProj: Float32Array,
+    _viewProj: Float32Array,
     model: Float32Array,
-    eye: PosAtt,
-    prj: Projection,
-    environment: MapEnvironment
+    _eye: PosAtt,
+    _prj: Projection,
+    _environment: MapEnvironment
   ): void {
     const slot = slotRef.value;
     if (slot >= Renderer.MAX_UNIFORM_DRAWS) {
       throw new Error(`Frame exceeded uniform draw budget (${Renderer.MAX_UNIFORM_DRAWS})`);
     }
-    const data = this.makeUniformData(viewProj, model, eye, prj, environment);
+    if (!this.frameTemplate) {
+      throw new Error("bindFrameUniforms called before frameTemplate was built for this frame");
+    }
+    this.drawScratch.set(this.frameTemplate);
+    this.drawScratch.set(model, 16);
     const offset = slot * this.uniformStride;
-    this.device.queue.writeBuffer(this.uniformBuffer, offset, data as Float32Array<ArrayBuffer>);
+    this.device.queue.writeBuffer(
+      this.uniformBuffer,
+      offset,
+      this.drawScratch as Float32Array<ArrayBuffer>
+    );
     passEncoder.setBindGroup(0, this.uniformBindGroup, [offset]);
     slotRef.value += 1;
   }
@@ -948,20 +894,32 @@ export class Renderer {
     const viewProj = buildViewProjMatrix(eye, prj);
     const identity = buildModelMatrix({ p: vec3(0, 0, 0), a: { h: 0, p: 0, b: 0 } });
     const uniformSlot = { value: 0 };
+    this.frameTemplate = buildFrameUniformTemplate(
+      viewProj,
+      eye,
+      prj,
+      environment,
+      this.width,
+      this.height
+    );
 
     const commandEncoder = this.device.createCommandEncoder();
     const textureView = this.context.getCurrentTexture().createView();
-    const groundPlaneVerts = buildGroundRingGeometry(eye, environment.ground.primary);
-    if (groundPlaneVerts.length > 0) {
-      this.groundBuffer = this.updateOrCreateBuffer(
-        groundPlaneVerts,
-        this.groundBuffer,
-        this.groundBufferSize,
-        "ground-plane"
-      );
-      this.groundVertCount = groundPlaneVerts.length / UNLIT_STRIDE;
-    } else {
-      this.groundVertCount = 0;
+    const groundRingKey = makeGroundRingKey(eye, environment.ground.primary);
+    if (groundRingKey !== this.groundRingKey) {
+      const groundPlaneVerts = buildGroundRingGeometry(eye, environment.ground.primary);
+      if (groundPlaneVerts.length > 0) {
+        this.groundBuffer = this.updateOrCreateBuffer(
+          groundPlaneVerts,
+          this.groundBuffer,
+          this.groundBufferSize,
+          "ground-plane"
+        );
+        this.groundVertCount = groundPlaneVerts.length / UNLIT_STRIDE;
+      } else {
+        this.groundVertCount = 0;
+      }
+      this.groundRingKey = groundRingKey;
     }
 
     const passEncoder = commandEncoder.beginRenderPass({
@@ -998,6 +956,16 @@ export class Renderer {
       passEncoder.draw(this.groundVertCount);
     }
 
+    // Distance-cull each LOD chunk once per frame; reused by both the overlay
+    // and scene draw sections below to preserve painter ordering.
+    const chunkVisible = fieldGpu.lodChunks.map(
+      (chunk) => distanceSquared(eye.p, chunk.center) <= chunk.lodDist * chunk.lodDist
+    );
+    this.lastFrameStats = {
+      lodChunks: fieldGpu.lodChunks.length,
+      visibleLodChunks: chunkVisible.filter(Boolean).length,
+    };
+
     // --- Draw field overlays before inserted scene objects ---
     if (fieldGpu.overlayUnlit.vertexCount > 0) {
       this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
@@ -1016,6 +984,29 @@ export class Renderer {
       passEncoder.setPipeline(this.overlayPointPipeline);
       passEncoder.setVertexBuffer(0, fieldGpu.overlayPoints.buffer);
       passEncoder.draw(fieldGpu.overlayPoints.vertexCount);
+    }
+
+    for (let i = 0; i < fieldGpu.lodChunks.length; i++) {
+      if (!chunkVisible[i]) continue;
+      const chunk = fieldGpu.lodChunks[i];
+      if (chunk.overlayUnlit.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.overlayPipeline);
+        passEncoder.setVertexBuffer(0, chunk.overlayUnlit.buffer);
+        passEncoder.draw(chunk.overlayUnlit.vertexCount);
+      }
+      if (chunk.overlayLines.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.overlayLinePipeline);
+        passEncoder.setVertexBuffer(0, chunk.overlayLines.buffer);
+        passEncoder.draw(chunk.overlayLines.vertexCount);
+      }
+      if (chunk.overlayPoints.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.overlayPointPipeline);
+        passEncoder.setVertexBuffer(0, chunk.overlayPoints.buffer);
+        passEncoder.draw(chunk.overlayPoints.vertexCount);
+      }
     }
 
     // --- Draw grid (lines) ---
@@ -1056,6 +1047,41 @@ export class Renderer {
       passEncoder.setPipeline(this.shadowPipeline);
       passEncoder.setVertexBuffer(0, fieldGpu.sceneShadow.buffer);
       passEncoder.draw(fieldGpu.sceneShadow.vertexCount);
+    }
+
+    for (let i = 0; i < fieldGpu.lodChunks.length; i++) {
+      if (!chunkVisible[i]) continue;
+      const chunk = fieldGpu.lodChunks[i];
+      if (chunk.sceneUnlit.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.unlitPipeline);
+        passEncoder.setVertexBuffer(0, chunk.sceneUnlit.buffer);
+        passEncoder.draw(chunk.sceneUnlit.vertexCount);
+      }
+      if (chunk.sceneLines.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.linePipeline);
+        passEncoder.setVertexBuffer(0, chunk.sceneLines.buffer);
+        passEncoder.draw(chunk.sceneLines.vertexCount);
+      }
+      if (chunk.scenePoints.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.pointPipeline);
+        passEncoder.setVertexBuffer(0, chunk.scenePoints.buffer);
+        passEncoder.draw(chunk.scenePoints.vertexCount);
+      }
+      if (chunk.sceneLit.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.litPipeline);
+        passEncoder.setVertexBuffer(0, chunk.sceneLit.buffer);
+        passEncoder.draw(chunk.sceneLit.vertexCount);
+      }
+      if (chunk.sceneShadow.vertexCount > 0) {
+        this.bindFrameUniforms(passEncoder, uniformSlot, viewProj, identity, eye, prj, environment);
+        passEncoder.setPipeline(this.shadowPipeline);
+        passEncoder.setVertexBuffer(0, chunk.sceneShadow.buffer);
+        passEncoder.draw(chunk.sceneShadow.vertexCount);
+      }
     }
 
     // --- Draw dynamic actors before smoke, matching FLYBY.C ---
@@ -1118,6 +1144,10 @@ export class Renderer {
     passEncoder.end();
     this.device.queue.submit([commandEncoder.finish()]);
     this.advanceRingBuffer();
+  }
+
+  getLastFrameStats(): { lodChunks: number; visibleLodChunks: number } {
+    return { ...this.lastFrameStats };
   }
 
   private drawDynamicActor(
@@ -1345,10 +1375,102 @@ export function getCameraBasis(eye: PosAtt): { right: Vec3; up: Vec3; forward: V
   return { right, up, forward };
 }
 
+export function buildFrameUniformTemplate(
+  viewProj: Float32Array,
+  eye: PosAtt,
+  prj: Projection,
+  environment: MapEnvironment,
+  width: number,
+  height: number
+): Float32Array {
+  const basis = getCameraBasis(eye);
+  const data = new Float32Array(Renderer.UNIFORM_FLOAT_COUNT);
+  data.set(viewProj, 0);
+  // floats 16..31 (model matrix) intentionally left zero; patched per draw
+
+  writeVec4(data, 32, basis.right.x, basis.right.y, basis.right.z, 0);
+  writeVec4(data, 36, basis.up.x, basis.up.y, basis.up.z, 0);
+  writeVec4(data, 40, basis.forward.x, basis.forward.y, basis.forward.z, 0);
+  writeVec4(data, 44, eye.p.x, eye.p.y, eye.p.z, 0);
+  writeVec4(data, 48, (width * 0.5) / prj.magx, (height * 0.5) / prj.magy, width, height);
+  writeVec4(
+    data,
+    52,
+    environment.keyLight.direction.x,
+    environment.keyLight.direction.y,
+    environment.keyLight.direction.z,
+    environment.keyLight.intensity
+  );
+  writeColor4(data, 56, environment.keyLight.color, environment.keyLight.shadowStrength);
+  writeColor4(data, 60, environment.hemisphere.skyColor, environment.hemisphere.intensity);
+  writeColor4(data, 64, environment.hemisphere.groundColor, environment.hemisphere.balance);
+  writeColor4(data, 68, environment.fog.color, 0);
+  writeVec4(
+    data,
+    72,
+    environment.fog.start,
+    environment.fog.end,
+    environment.fog.density,
+    environment.fog.heightFalloff
+  );
+  writeColor4(data, 76, environment.sky.topColor, 0);
+  writeColor4(data, 80, environment.sky.horizonColor, 0);
+  writeColor4(data, 84, environment.sky.bottomColor, 0);
+  writeVec4(data, 88, environment.sky.curve, environment.sky.glow, skyModeId(environment), 0);
+  writeColor4(data, 92, environment.cloud.color, 0);
+  writeColor4(data, 96, environment.cloud.shadowColor, 0);
+  writeVec4(
+    data,
+    100,
+    environment.cloud.coverage,
+    environment.cloud.softness,
+    environment.cloud.scale,
+    environment.cloud.bandScale
+  );
+  writeVec4(
+    data,
+    104,
+    environment.cloud.speed,
+    environment.cloud.density,
+    environment.cloud.height,
+    0
+  );
+  writeColor4(data, 108, environment.ground.primary, 0);
+  writeColor4(data, 112, environment.ground.secondary, 0);
+  writeColor4(data, 116, environment.ground.accent, 0);
+  writeColor4(data, 120, environment.ground.paved, 0);
+  writeVec4(
+    data,
+    124,
+    environment.ground.detailScale,
+    environment.ground.breakupScale,
+    environment.ground.stripScale,
+    environment.ground.patchScale
+  );
+  writeVec4(
+    data,
+    128,
+    environment.ground.pavementBias,
+    environment.ground.shoulderDepth,
+    mapVariantId(environment),
+    0
+  );
+  writeColor4(data, 132, environment.emissive.color, 0);
+  writeVec4(
+    data,
+    136,
+    environment.emissive.strength,
+    environment.emissive.threshold,
+    environment.emissive.saturationBoost,
+    0
+  );
+  return data;
+}
+
 export function buildGroundRingGeometry(eye: PosAtt, groundColor: Color): Float32Array {
   const verts: number[] = [];
-  const centerX = Math.round(eye.p.x / 120) * 120;
-  const centerZ = Math.round(eye.p.z / 120) * 120;
+  const centerX = snapGroundRingCoord(eye.p.x);
+  const centerZ = snapGroundRingCoord(eye.p.z);
   const y = -0.08;
 
   let inner = 0;
@@ -1381,6 +1503,20 @@ export function buildGroundRingGeometry(eye: PosAtt, groundColor: Color): Float3
   }
 
   return new Float32Array(verts);
+}
+
+export function snapGroundRingCoord(value: number): number {
+  return Math.round(value / GROUND_RING_SNAP) * GROUND_RING_SNAP;
+}
+
+export function makeGroundRingKey(eye: PosAtt, groundColor: Color): string {
+  return [
+    snapGroundRingCoord(eye.p.x),
+    snapGroundRingCoord(eye.p.z),
+    groundColor.r,
+    groundColor.g,
+    groundColor.b,
+  ].join(":");
 }
 
 function pushSrfVertex(
@@ -1958,6 +2094,182 @@ export function isWithinLod(pos: PosAtt, lodDist: number, eye: PosAtt): boolean 
   }
   const safeLodDist = Math.max(0, lodDist);
   return distanceSquared(pos.p, eye.p) <= safeLodDist * safeLodDist;
+}
+
+// Matches BiReadSrf/BiReadTer/BiReadPc2/BiReadFld defaults in ifield.c, which set
+// lodDist=10000000.0F ("10000 km") when no LOD keyword is present in the .fld file.
+// This is the "no LOD tag" sentinel, NOT lodDist<=0: per BiCheckLod/isWithinLod
+// (renderer.ts:2079), lodDist=0 means "visible only at distance 0" (essentially
+// never), so it must fall through to the normal per-chunk distance test rather
+// than being treated as unlimited.
+const UNLIMITED_LOD_DISTANCE = 10_000_000;
+
+function isUnlimitedLod(lodDist: number): boolean {
+  return !Number.isFinite(lodDist) || lodDist >= UNLIMITED_LOD_DISTANCE;
+}
+
+const DUMMY_FIELD_COLOR: Color = { r: 0, g: 0, b: 0 };
+
+function makeEmptyField(): Field {
+  return {
+    sky: DUMMY_FIELD_COLOR,
+    gnd: DUMMY_FIELD_COLOR,
+    srf: [],
+    ter: [],
+    pc2: [],
+    plt: [],
+    rgn: [],
+    fld: [],
+  };
+}
+
+function fieldHasContent(field: Field): boolean {
+  return (
+    field.srf.length > 0 ||
+    field.ter.length > 0 ||
+    field.pc2.length > 0 ||
+    field.plt.length > 0 ||
+    field.fld.length > 0
+  );
+}
+
+// Re-wraps a leaf Field inside the chain of unlimited-LOD FLD ancestors it was
+// found under, so that buildFieldSceneGeometry(chunk.field, null, ...) — which
+// always starts traversal from an identity root — reproduces the exact same
+// composed transform the leaf would have received in the original tree.
+function wrapWithAncestors(ancestors: FieldFld[], leaf: Field): Field {
+  let current = leaf;
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const wrapper = makeEmptyField();
+    wrapper.fld = [{ ...ancestors[i], fld: current }];
+    current = wrapper;
+  }
+  return current;
+}
+
+export function partitionFieldForLod(field: Field): {
+  base: Field;
+  lodChunks: Array<{ center: Vec3; lodDist: number; field: Field }>;
+} {
+  const lodChunks: Array<{ center: Vec3; lodDist: number; field: Field }> = [];
+  const root: PosAtt = { p: vec3(0, 0, 0), a: { h: 0, p: 0, b: 0 } };
+  const base = partitionFieldRecursive(field, root, [], lodChunks);
+  base.rgn = field.rgn;
+  return { base, lodChunks };
+}
+
+function partitionFieldRecursive(
+  field: Field,
+  worldPos: PosAtt,
+  ancestors: FieldFld[],
+  lodChunks: Array<{ center: Vec3; lodDist: number; field: Field }>
+): Field {
+  const base = makeEmptyField();
+
+  for (const fsrf of field.srf) {
+    if (isUnlimitedLod(fsrf.lodDist)) {
+      base.srf.push(fsrf);
+      continue;
+    }
+    const objPos = composePosAttSafe(fsrf.pos, worldPos, `srf:${fsrf.fn}:${fsrf.id}`);
+    if (objPos === null) continue;
+    const leaf = makeEmptyField();
+    leaf.srf.push(fsrf);
+    lodChunks.push({
+      center: objPos.p,
+      lodDist: fsrf.lodDist,
+      field: wrapWithAncestors(ancestors, leaf),
+    });
+  }
+
+  for (const fter of field.ter) {
+    if (isUnlimitedLod(fter.lodDist)) {
+      base.ter.push(fter);
+      continue;
+    }
+    const objPos = composePosAttSafe(fter.pos, worldPos, `ter:${fter.fn}:${fter.id}`);
+    if (objPos === null) continue;
+    const leaf = makeEmptyField();
+    leaf.ter.push(fter);
+    lodChunks.push({
+      center: objPos.p,
+      lodDist: fter.lodDist,
+      field: wrapWithAncestors(ancestors, leaf),
+    });
+  }
+
+  for (const fplt of field.plt) {
+    if (isUnlimitedLod(fplt.lodDist)) {
+      base.plt.push(fplt);
+      continue;
+    }
+    const objPos = composePosAttSafe(fplt.pos, worldPos, `plt:${fplt.fn}`);
+    if (objPos === null) continue;
+    const leaf = makeEmptyField();
+    leaf.plt.push(fplt);
+    lodChunks.push({
+      center: objPos.p,
+      lodDist: fplt.lodDist,
+      field: wrapWithAncestors(ancestors, leaf),
+    });
+  }
+
+  for (const fpc2 of field.pc2) {
+    if (isUnlimitedLod(fpc2.lodDist)) {
+      base.pc2.push(fpc2);
+      continue;
+    }
+    const objPos = composePosAttSafe(fpc2.pos, worldPos, `pc2:${fpc2.fn}`);
+    if (objPos === null) continue;
+    const leaf = makeEmptyField();
+    leaf.pc2.push(fpc2);
+    lodChunks.push({
+      center: objPos.p,
+      lodDist: fpc2.lodDist,
+      field: wrapWithAncestors(ancestors, leaf),
+    });
+  }
+
+  for (const child of field.fld) {
+    if (!child.fld) {
+      warnFieldGeometryOnce(
+        `fld:${child.fn}:missing`,
+        `[renderer] Skipping nested field with missing payload (${child.fn}).`,
+        child
+      );
+      continue;
+    }
+    const objPos = composePosAttSafe(child.pos, worldPos, `fld:${child.fn}`);
+    if (objPos === null) continue;
+
+    if (isUnlimitedLod(child.lodDist)) {
+      // Unlimited-LOD wrapper: recurse to pull any LOD-limited descendants into
+      // their own chunks, keeping only the (possibly pruned) remainder in base.
+      const childBase = partitionFieldRecursive(
+        child.fld,
+        objPos,
+        [...ancestors, child],
+        lodChunks
+      );
+      if (fieldHasContent(childBase)) {
+        base.fld.push({ ...child, fld: childBase });
+      }
+      continue;
+    }
+
+    // LOD-limited FLD: the entire subtree (unmodified) becomes a single chunk;
+    // nested LOD tags deeper inside are not independently evaluated because
+    // the whole subtree already shares this one distance gate.
+    const leaf = makeEmptyField();
+    leaf.fld.push(child);
+    lodChunks.push({
+      center: objPos.p,
+      lodDist: child.lodDist,
+      field: wrapWithAncestors(ancestors, leaf),
+    });
+  }
+
+  return base;
 }
 
 export function createPrimitiveBuckets(): PrimitiveBuckets {

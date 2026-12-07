@@ -40,3 +40,4 @@ package-lock.json
 FLYBY2
 .vercel
 .env*.local
+.superpowers/

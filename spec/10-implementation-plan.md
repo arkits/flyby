@@ -40,12 +40,54 @@ to `FLYBY2`.
   every frame
 - gameplay modes now use a fixed-step vehicle/camera/input runtime separate
   from the scripted screensaver loop
+- simulator boot, input, camera, HUD, spawn logic, and vehicle registry now
+  have dedicated `src/sim/` modules instead of living entirely inside
+  `GameRuntime`
+- gameplay modes now support explicit simulator spawn presets (`airborne`,
+  `runway`, `approach`) and runway-aware HUD telemetry built from `RGN "RW"`
+  region data
+- the simulator path can now select multiple aircraft models instead of always
+  forcing the hardcoded F-16 path
+- dynamic actors now draw from prebuilt SRF GPU buffers with model matrices
+  instead of rebuilding aircraft world-space geometry every frame
+- the camera-centered browser support-ground ring now reuses its vertex buffer
+  while the camera remains in the same snapped 120-unit cell
+- per-draw uniform rebuilds are gone: frame-constant uniform data is computed
+  once per `render()` call and only the model matrix is patched per draw
+- runtime LOD distance-culling is structurally restored via chunked GPU
+  buffers and exercised by an isolated finite-LOD capture fixture
+- the fixed-step maneuver loop now draws once per accepted `0.02s` slice,
+  matching `FLYBY.C`'s draw-then-advance order (residual: only the last draw
+  in an overloaded frame is presented)
+- aircraft/car physics stepping is now pure functions under
+  `src/sim/physics/`, with `GameRuntime` reduced to a thin `PhysicsWorld`
+  adapter
+- aircraft attitude now integrates body-axis angular rates (Rodrigues
+  rotation) instead of direct Euler-rate summation, removing the vehicle
+  pitch clamp and enabling loops
+- touchdown classification now detects crashes (hard sink rate, excessive
+  bank, nose-first pitch, fast off-runway contact) with an `R`-reset recovery
+  flow
+- `GameRuntime` now owns a list of simulator actors instead of a single
+  hardcoded player field, with a (UI-unwired) API to add traffic actors
 
 ### Immediate Problems
 
-- the renderer is CPU-bound because it rebuilds most geometry every frame
-- live browser recapture is still needed after the dynamic-actor uniform fix
-- low-FPS cadence still differs from the original draw-per-step flow
+- draw cadence now matches the original draw-then-advance-per-slice order
+  (confirmed with 2026-07-05 deterministic captures); the residual is that an
+  overloaded RAF still only presents its last accepted-slice draw
+- dynamic smoke / vapor vertex data is recomputed for changed active states;
+  staging arrays and identical paused-state results are reused
+- per-draw uniform data is no longer rewritten from scratch: frame-constant
+  uniforms are now built once per `render()` call and only the model matrix
+  is patched per draw
+- aircraft systems are still shallow: no gear/flaps/airbrake/config-state layer
+- `GameRuntime` now owns an `actors: SimActor[]` list (multi-actor snapshots,
+  `addTrafficActor` API) instead of a single hardcoded player field, but
+  gameplay still has no scenario/traffic content driving additional actors —
+  the API exists without UI wiring
+- runtime LOD distance-culling is capture-verified with two finite chunks and
+  an asserted one-visible/one-hidden result (see Finding 13)
 
 ## Phase 0: Restore an Honest Baseline
 
@@ -103,14 +145,29 @@ and paying for work it already knows how to avoid.
 
 - Stop rebuilding static field geometry every frame.
 - Keep aircraft meshes in model space and draw them with model matrices or
-  instances instead of CPU-regenerating world-space vertices.
+  instances instead of CPU-regenerating world-space vertices. **Current status:**
+  dynamic actors now use prebuilt `GpuSrf` buffers and per-actor model matrices.
 - Keep dynamic smoke / vapor uploads on distinct GPU buffers and continue
   reducing per-frame buffer churn.
-- Reuse typed arrays or staging arenas for dynamic geometry.
-- Add viewport / bounding-box rejection before tessellating off-screen SRF and
-  terrain content.
-- Collapse redundant per-frame uniform uploads.
-- Reduce per-frame debug HUD DOM churn during normal playback.
+- Reuse the camera-centered support-ground geometry while its snapped cell and
+  color are unchanged. **Current status:** the ground ring now caches by snapped
+  120-unit center and ground color.
+- Reuse typed arrays or staging arenas for dynamic geometry. **Current
+  status:** smoke/vapor now write into four reusable `FloatWriter` staging
+  buffers (`src/float-writer.ts`) instead of allocating fresh `Float32Array`s
+  per frame; identical simulation/camera states also reuse generated geometry.
+- Add bounds/frustum rejection before submitting off-screen static GPU chunks
+  if profiling shows draw submission is material. Static SRF/terrain CPU
+  tessellation is already upload-time only.
+- Collapse redundant per-frame uniform uploads. **Current status:** done —
+  `buildFrameUniformTemplate` computes frame-constant uniform data once per
+  `render()` call; each draw only patches the model-matrix floats into a
+  reused scratch buffer.
+- Reduce per-frame debug HUD DOM churn during normal playback. **Current
+  status:** the `freeFlight`/`drive` game HUD (`GameHudView` in
+  `src/sim/hud.ts`) now builds its DOM once and patches `textContent` per
+  changed field. The `scriptedFlyby` debug-HUD overlay in `src/main.ts` is
+  unchanged and still rebuilds per frame.
 
 **Done when**
 
@@ -169,6 +226,11 @@ allowed to look better on purpose.
 - enhanced rendering is coherent, optional, and performant
 - the parity tier still exists and still tells the truth
 
+**Status (2026-07-10): Delivered.** Environment-driven sky/cloud/fog,
+hemisphere and key lighting, emissive night accents, support-ground and shadow
+passes, enhanced airport/city variants, and scene-specific circulation/terrain
+cleanup are isolated from the raw parity preset.
+
 ## Phase 5: Browser-Max Graphics Track
 
 This is the deliberate “push the browser hard” track. It should start only
@@ -208,22 +270,51 @@ Times Square-style core with fuller facade window coverage and a protected
 fly-through corridor, but the scene should still be treated as showcase work
 that needs continued capture review rather than a settled parity target.
 
+**Status (2026-07-10): Track delivered at the current scene scale.** The max
+preset increases cloud density, fog/haze and shadow response; balanced uses an
+85% internal render scale; parity disables browser atmosphere/shadow additions
+at full resolution. `?quality=parity|balanced|max` and
+`?weather=clear|haze|overcast` provide explicit quality/weather tiers. Existing
+shader and scene paths supply volumetric-looking procedural cloud bands,
+aurora/stars, terrain/runway breakup, smoke alpha shading, larger city variants,
+and deterministic high-end capture presets. Compute smoke, indirect draws,
+shadow atlases, and a separate bloom/TAA post stack remain intentionally
+unselected because current asset counts do not justify their complexity; they
+are optional ambitions, not parity or simulator acceptance requirements.
+
 ## Verification Loop
 
 After each non-trivial phase:
 
 1. Run `bun run build`.
 2. Run `bun run dev`.
-3. Capture deterministic frames with `bun run capture:parity -- <url> <png>`.
-4. Update `spec/validation-report.md` with the actual result.
+3. Capture deterministic frames with `bun run capture:parity` for the seeded
+   raw-airport baseline, or `bun run capture:parity -- <url> <png>` for an
+   explicit scripted-flyby case. The command fails if it reaches the launcher,
+   a runtime fault, or a page without scripted capture state. Add
+   `captureTime=<seconds>` to advance through fixed simulation slices and pause
+   at an exact state before the screenshot.
+4. Run `bun run capture:matrix` for representative fixed-time frames from all
+   six original maneuver programs plus `FLYBY2_S`, the signal-board, and four
+   smoke-mode cases. The matrix validates the active primitive, smoke type/path
+   state, and `FLYBY2_S` inventory/defaults against its original INF file, then
+   writes PNGs plus `matrix.json` under `/tmp/flyby-parity-matrix` by default.
+5. Update `spec/validation-report.md` with the actual result.
 
 ## Immediate Next Steps
 
-1. Add a raw no-augmentation airport mode for honest parity capture.
-2. Re-run deterministic signal / loop captures after the runway-overlay
-   painter-order fix.
-3. Move aircraft and static field geometry out of the per-frame rebuild path.
-4. Add earlier viewport/bounding-box rejection before CPU tessellation.
+The deterministic raw-airport matrix, smoke/signal cases, and `FLYBY2_S`
+source/default audit are complete as of 2026-07-10. Remaining work is:
 
-Those four steps unlock both trustworthy parity work and the browser-max
+1. Compare the matrix with original-executable captures, prioritizing the
+   figure-eight smoke segments that pass close to the camera.
+2. Add per-object bounds/frustum rejection for static GPU chunks where a
+   benchmark shows draw submission is material. Static field CPU tessellation
+   is already upload-time only, so this is draw visibility work rather than a
+   remaining per-frame tessellation fix.
+3. Profile active smoke-heavy playback after identical-frame caching and avoid
+   further complexity unless geometry generation remains material.
+4. Address the single-frame-presentation cadence residual described above.
+
+Those steps unlock both trustworthy parity work and the browser-max
 rendering path you want.

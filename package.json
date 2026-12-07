@@ -8,6 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "capture:parity": "node scripts/capture-parity-shot.mjs",
+    "capture:matrix": "node scripts/capture-parity-matrix.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "oxlint",
