@@ -40,6 +40,11 @@ pub struct Pc2 {
 }
 
 impl Pc2 {
+    /// `BiLoadPc2`: the same parser fed from a file.
+    pub fn load_file(vfs: &crate::vfs::Vfs, fn_org: &str) -> Option<Pc2> {
+        Self::load_from_lines(&vfs.lines(&crate::vfs::constrain_file_name(fn_org))?)
+    }
+
     /// `BiLoadPc2FromString`
     pub fn load_from_lines(lines: &[String]) -> Option<Pc2> {
         let mut src = LineSourceEx::new(lines);
@@ -157,6 +162,9 @@ impl Gfx {
         let (inside, ov_clp) = self.p2_inside_viewport(pic, &ov_axs);
         if inside {
             self.draw_pc2_objects(pic, &ov_axs, ov_clp);
+            if self.rend_link {
+                self.render_pc2(pic, &ov_axs, false);
+            }
         }
     }
 
@@ -165,6 +173,9 @@ impl Gfx {
         let ov_axs = conv_axis_l2g_f(&make_axisf(pos), &self.cnv_axs);
         let (inside, ov_clp) = self.p2_inside_viewport(pic, &ov_axs);
         if inside {
+            if self.rend_link {
+                self.render_pc2(pic, &ov_axs, true);
+            }
             self.new_3d_object(
                 self.r.tmp.lay.obj_pict2,
                 ov_axs.p.z,
@@ -175,6 +186,44 @@ impl Gfx {
                     pc2: pic.clone(),
                 },
             );
+        }
+    }
+
+    /// `BiRenderPc2`: overwrite pictures go to the renderer without the
+    /// z-buffer, inserted ones with it.
+    fn render_pc2(&mut self, pic: &Pc2, ov_axs: &AxisF, z_buf: bool) {
+        let l2g = |q: &Point2| conv_l2g(&Point::new(q.x, q.y, 0.0), ov_axs);
+        for ob in &pic.obj {
+            if !self.p2_visibility_check(ob, ov_axs) {
+                continue;
+            }
+            self.render.set_z_buffer(z_buf);
+            match ob.obj_type {
+                BIP2_PSET => {
+                    for q in &ob.p {
+                        let t = l2g(q);
+                        self.render.draw_pset(&t, &ob.col);
+                    }
+                }
+                BIP2_POLYLINE | BIP2_LINESEQ => {
+                    let step = if ob.obj_type == BIP2_POLYLINE { 1 } else { 2 };
+                    let mut i = 0;
+                    while i + 1 < ob.p.len() {
+                        let (a, b) = (l2g(&ob.p[i]), l2g(&ob.p[i + 1]));
+                        self.render.draw_line(&mut self.r, &a, &b, &ob.col);
+                        i += step;
+                    }
+                }
+                BIP2_POLYG => {
+                    let (stk, ok) = self.r.tmp.push(self.r.tmp.lay.bipoint * ob.p.len());
+                    if ok {
+                        let tab: Vec<Point> = ob.p.iter().map(l2g).collect();
+                        self.render.draw_polygon_two_side(&tab, &ob.col);
+                        self.r.tmp.pop(stk);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 

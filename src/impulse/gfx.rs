@@ -11,6 +11,7 @@ use std::rc::Rc;
 use super::calc::*;
 use super::pc2::Pc2;
 use super::raster::Raster;
+use super::render::Render;
 use super::srf::Srf;
 use super::types::*;
 
@@ -25,6 +26,13 @@ pub enum ObjKind {
         p: Vec<Point>,
         nom_sw: bool,
         nom: Point,
+    },
+    /// `BIOBJ_RPOLYGON` (`BiInsRoundPolyg`, used by solid smoke)
+    RPolygon {
+        clip: bool,
+        cen: Point,
+        p: Vec<Point>,
+        n: Vec<Point>,
     },
     SrfModel {
         clip: bool,
@@ -71,6 +79,11 @@ pub struct Gfx {
     objs: Vec<Obj>,
     obj_top: Option<usize>,
     obj_tree: Option<usize>,
+    /// The rendering module (`irender*.c`); its state persists between
+    /// renders as the C statics do.
+    pub render: Box<Render>,
+    /// `BiRendLinkFlag`
+    pub rend_link: bool,
 }
 
 impl Gfx {
@@ -92,6 +105,8 @@ impl Gfx {
             light_pos: Point::new(0.0, 10000.0, -5000.0),
             rel_light_pos: Point::default(),
             objs: Vec::new(),
+            render: Box::new(Render::new()),
+            rend_link: false,
             obj_top: None,
             obj_tree: None,
         }
@@ -130,6 +145,42 @@ impl Gfx {
         self.fov_right = (prj.lx as f64 - prj.cx as f64) / prj.magx;
         self.fov_up = prj.cy as f64 / prj.magy;
         self.fov_down = (prj.ly as f64 - prj.cy as f64) / prj.magy;
+        if self.rend_link {
+            let (w, h) = self.window_size();
+            self.render.reset_projection(prj, w, h);
+        }
+    }
+
+    /// `BiRenderResetLightPosition`
+    fn render_reset_light(&mut self) {
+        let lit = conv_l2g(&self.light_pos, &self.cnv_axs);
+        self.render.set_light_position(&lit);
+    }
+
+    /// `BiRenderOpen(fn,BIRENDER_TIFF,wid,hei)`
+    pub fn render_open(&mut self, file_name: &str, wid: i32, hei: i32) {
+        self.render.open(file_name, wid, hei, self.prj.farz);
+        let prj = self.prj;
+        let (w, h) = self.window_size();
+        self.render.reset_projection(&prj, w, h);
+        self.render_reset_light(); // BiRenderResetEyePosition
+        self.rend_link = true;
+    }
+
+    /// `BiRenderClose`: the TIFF file name and contents.
+    pub fn render_close(&mut self) -> Option<(String, Vec<u8>)> {
+        if !self.rend_link {
+            return None;
+        }
+        self.rend_link = false;
+        self.render.close()
+    }
+
+    /// `BiRenderLinkPolygon2`/`BiRenderLinkRect2`: window to render-buffer
+    /// coordinates.
+    fn render_scale(&self, s: &PointS) -> PointS {
+        let (w, h) = self.window_size();
+        self.render.scale_2d(s, w, h)
     }
 
     /// `BiClearScreen`
@@ -144,6 +195,11 @@ impl Gfx {
         self.rel_light_pos = conv_g2l(&self.light_pos, &self.eye_axs);
         self.clear_3d_object();
         self.clear_local_matrix();
+        if self.rend_link {
+            self.render_reset_light(); // BiRenderResetEyePosition
+            self.render_reset_light(); // BiRenderResetLightPosition
+            self.render.clear_z_buffer(self.prj.farz);
+        }
     }
 
     /// `BiClearLocalMatrix`
@@ -180,6 +236,9 @@ impl Gfx {
     pub fn set_light_position(&mut self, p: &Point) {
         self.light_pos = *p;
         self.rel_light_pos = conv_g2l(&self.light_pos, &self.eye_axs);
+        if self.rend_link {
+            self.render_reset_light();
+        }
     }
 
     /* ------------------------------------------------------ i3dgbbox.c */
@@ -388,6 +447,11 @@ impl Gfx {
         let tmp = [conv_l2g(p1, &self.cnv_axs), conv_l2g(p2, &self.cnv_axs)];
         let (inside, clip) = self.check_inside_viewport(&tmp);
         if inside {
+            if self.rend_link {
+                // BiRenderLinkLine
+                self.render.set_z_buffer(true);
+                self.render.draw_line(&mut self.r, &tmp[0], &tmp[1], col);
+            }
             let z = (tmp[0].z + tmp[1].z) / 2.0;
             self.new_3d_object(self.r.tmp.lay.obj_line, z, *col, ObjKind::Line { clip, p: tmp });
         }
@@ -405,6 +469,11 @@ impl Gfx {
         let q = [conv_l2g(p1, &self.cnv_axs), conv_l2g(p2, &self.cnv_axs)];
         let (inside, clip) = self.check_inside_viewport(&q);
         if inside {
+            if self.rend_link {
+                // BiRenderLinkOvwLine
+                self.render.set_z_buffer(false);
+                self.render.draw_line(&mut self.r, &q[0], &q[1], col);
+            }
             let s = if clip { near_clip_line(&q, self.prj.nearz) } else { q };
             let sc0 = project(&s[0], &self.prj);
             let sc1 = project(&s[1], &self.prj);
@@ -453,6 +522,7 @@ impl Gfx {
                 }
                 (true, nom)
             };
+            let link = if self.rend_link { Some(loc.clone()) } else { None };
             if !self.new_3d_object(
                 self.r.tmp.lay.obj_polygon,
                 cen.z,
@@ -466,6 +536,15 @@ impl Gfx {
                 },
             ) {
                 self.r.tmp.pop(ptr);
+                return;
+            }
+            if let Some(loc) = link {
+                self.render.set_z_buffer(true);
+                if nom_sw {
+                    self.render.draw_polygon_one_side(&loc, &nom, col); // BiRenderLinkPolygonOneSide
+                } else {
+                    self.render.draw_polygon_two_side(&loc, col); // BiRenderLinkPolygonTwoSide
+                }
             }
             return;
         }
@@ -497,6 +576,11 @@ impl Gfx {
         let (loc, _, bbox) = self.make_local(p);
         let (inside, clip) = self.bbox_inside_viewport(&bbox);
         if inside {
+            if self.rend_link {
+                // BiRenderLinkPolygonOneSide
+                self.render.set_z_buffer(true);
+                self.render.draw_polygon_one_side(&loc, &nom, col);
+            }
             if !self.new_3d_object(
                 self.r.tmp.lay.obj_polygon,
                 cen.z,
@@ -542,6 +626,66 @@ impl Gfx {
         }
     }
 
+    /// `BiInsRoundPolyg`: a polygon with per-vertex normals.  Note the
+    /// original keeps its scratch allocation when the object allocation
+    /// fails (it returns without `BiPopTmpStack`).
+    pub fn ins_round_polyg(&mut self, p: &[Point], n: &[Point], col: &Color) {
+        let np = p.len();
+        let (ptr, ok) = self.r.tmp.push(self.r.tmp.lay.bipoint * np * 2);
+        if !ok || np == 0 {
+            return;
+        }
+        let (lp, cen, bbox) = self.make_local(p);
+        let (inside, clip) = self.bbox_inside_viewport(&bbox);
+        if inside {
+            let ln: Vec<Point> = n.iter().map(|v| rot_fast_l2g(v, &self.cnv_axs.t)).collect();
+            if self.rend_link {
+                // BiRenderDrawRoundPolygonTwoSide (direct: BiZBuffer unchanged)
+                self.render.draw_round_polygon_two_side(&lp, &ln, col);
+            }
+            self.new_3d_object(
+                self.r.tmp.lay.obj_rpolygon,
+                cen.z,
+                *col,
+                ObjKind::RPolygon {
+                    clip,
+                    cen,
+                    p: lp,
+                    n: ln,
+                },
+            );
+            return;
+        }
+        self.r.tmp.pop(ptr);
+    }
+
+    /// `BiFlushDrawRpolyg`: flat-shaded with the first vertex normal.
+    fn flush_draw_rpolyg(&mut self, clip: bool, cen: &Point, p: &[Point], n: &[Point], c: &Color) {
+        let shad = if self.shad_mode {
+            self.shad_color(c, cen, &n[0])
+        } else {
+            *c
+        };
+        let np = p.len();
+        if !clip {
+            let (ptr, ok) = self.r.tmp.push(self.r.tmp.lay.bipoints * np);
+            if ok {
+                let s: Vec<PointS> = p.iter().map(|q| project(q, &self.prj)).collect();
+                self.r.draw_polyg_2d(&s, &shad);
+                self.r.tmp.pop(ptr);
+            }
+        } else {
+            let (ptr, qok) = self.r.tmp.push(self.r.tmp.lay.bipoint * np * 2);
+            let sok = self.r.tmp.get(self.r.tmp.lay.bipoints * np * 2);
+            if qok && sok {
+                let q = near_clip_polyg(p, self.prj.nearz);
+                let s: Vec<PointS> = q.iter().map(|v| project(v, &self.prj)).collect();
+                self.r.draw_polyg_2d(&s, &shad);
+                self.r.tmp.pop(ptr);
+            }
+        }
+    }
+
     /// `BiFlushBuffer`
     pub fn flush_buffer(&mut self) {
         let objs = std::mem::take(&mut self.objs);
@@ -557,6 +701,7 @@ impl Gfx {
                     nom_sw,
                     nom,
                 } => self.flush_draw_polyg(*clip, cen, p, *nom_sw, nom, &o.col),
+                ObjKind::RPolygon { clip, cen, p, n } => self.flush_draw_rpolyg(*clip, cen, p, n, &o.col),
                 ObjKind::SrfModel { clip, axs, mdl } => self.flush_draw_srf(mdl, axs, *clip),
                 ObjKind::Pict2 { clip, axs, pc2 } => self.flush_draw_pc2(pc2, axs, *clip),
             }
@@ -620,6 +765,19 @@ impl Gfx {
         let lup = PointS::new(0, 0);
         let rdw = PointS::new(self.prj.lx, self.prj.ly);
         self.r.draw_rect_2d(&lup, &rdw, col);
+        if self.rend_link {
+            // BiRenderLinkRect2
+            let (t1, t2) = (self.render_scale(&lup), self.render_scale(&rdw));
+            self.render.draw_rect2(&t1, &t2, col);
+        }
+    }
+
+    /// `BiRenderLinkPolygon2`
+    fn render_link_polygon2(&mut self, s: &[PointS], col: &Color) {
+        let (stk, _) = self.r.tmp.push(self.r.tmp.lay.bipoints * s.len());
+        let t: Vec<PointS> = s.iter().map(|p| self.render_scale(p)).collect();
+        self.render.draw_polygon2(&t, col);
+        self.r.tmp.pop(stk);
     }
 
     fn gs_part_screen(&mut self, grd: &Color, sky: &Color) {
@@ -640,8 +798,14 @@ impl Gfx {
             Some((l0, l1)) => {
                 let p = self.gs_get_area(&l1, &l0);
                 self.r.draw_polyg_2d(&p, grd);
+                if self.rend_link {
+                    self.render_link_polygon2(&p, grd);
+                }
                 let p = self.gs_get_area(&l0, &l1);
                 self.r.draw_polyg_2d(&p, sky);
+                if self.rend_link {
+                    self.render_link_polygon2(&p, sky);
+                }
             }
         }
         self.r.set_clip_screen_frame(&s_lup, &s_rdw);

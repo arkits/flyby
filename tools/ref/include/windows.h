@@ -138,4 +138,88 @@ BOOL PatBlt(HDC dc, int x, int y, int w, int h, DWORD rop);
 UINT waveOutGetNumDevs(void);
 UINT waveOutGetVolume(HWAVEOUT h, DWORD *v);
 UINT waveOutSetVolume(HWAVEOUT h, DWORD v);
+/* ---- additions for the standalone app back end (win32dib/iwinapi.c) ---- */
+typedef char *LPSTR;
+typedef LOGPALETTE *LPLOGPALETTE;
+typedef LRESULT (*WNDPROC)(HWND, UINT, WPARAM, LPARAM);
+typedef void *HICON;
+typedef void *HCURSOR;
+typedef struct {
+	UINT style; WNDPROC lpfnWndProc; int cbClsExtra; int cbWndExtra; HINSTANCE hInstance;
+	HICON hIcon; HCURSOR hCursor; HBRUSH hbrBackground; LPCSTR lpszMenuName; LPCSTR lpszClassName;
+} WNDCLASS;
+typedef struct { LONG lfHeight; LONG lfWidth; char pad[84]; } LOGFONT;
+#define PASCAL
+#define CS_OWNDC 0x20
+#define CS_BYTEALIGNWINDOW 0x2000
+#define WHITE_BRUSH 0
+#define IDI_APPLICATION ((LPCSTR)32512)
+#define IDC_ARROW ((LPCSTR)32512)
+#define SM_CXSCREEN 0
+#define SM_CYSCREEN 1
+#define WS_OVERLAPPEDWINDOW 0x00CF0000
+#define WS_CLIPSIBLINGS 0x04000000
+#define WS_CLIPCHILDREN 0x02000000
+#define MF_STRING 0
+#define MF_CHECKED 8
+#define MF_UNCHECKED 0
+#define SW_HIDE 0
+#define SW_SHOWNORMAL 1
+#define MK_LBUTTON 1
+#define MK_RBUTTON 2
+#define WM_SIZE 0x0005
+#define WM_PAINT 0x000F
+#define WM_CLOSE 0x0010
+#define WM_QUERYNEWPALETTE 0x030F
+#define WM_PALETTECHANGED 0x0311
+#define WM_MOUSEMOVE 0x0200
+#define WM_LBUTTONDOWN 0x0201
+#define WM_LBUTTONUP 0x0202
+#define WM_RBUTTONDOWN 0x0204
+#define WM_RBUTTONUP 0x0205
+#define WM_SYSCOMMAND 0x0112
+#define MB_OK 0
+#define MB_YESNO 4
+#define IDYES 6
+#define RDW_INTERNALPAINT 2
+#define LOGPIXELSY 90
+#define TA_LEFT 0
+#define TA_BASELINE 24
+#define VK_PRIOR 0x21
+#define VK_NEXT 0x22
+#define VK_INSERT 0x2D
+#define VK_NUMPAD0 0x60
+#define VK_NUMPAD1 0x61
+#define VK_NUMPAD2 0x62
+#define VK_NUMPAD3 0x63
+#define VK_NUMPAD4 0x64
+#define VK_NUMPAD5 0x65
+#define VK_NUMPAD6 0x66
+#define VK_NUMPAD7 0x67
+#define VK_NUMPAD8 0x68
+#define VK_NUMPAD9 0x69
+#define VK_MULTIPLY 0x6A
+#define VK_ADD 0x6B
+#define VK_SUBTRACT 0x6D
+#define VK_DECIMAL 0x6E
+#define VK_DIVIDE 0x6F
+HINSTANCE GetModuleHandle(LPCSTR n);
+HWND CreateWindow(LPCSTR cls, LPCSTR name, DWORD style, int x, int y, int w, int h, HWND parent, HMENU menu, HINSTANCE inst, void *p);
+HICON LoadIcon(HINSTANCE i, LPCSTR n);
+HCURSOR LoadCursor(HINSTANCE i, LPCSTR n);
+WORD RegisterClass(const WNDCLASS *c);
+int GetSystemMetrics(int i);
+BOOL AdjustWindowRect(RECT *r, DWORD style, BOOL menu);
+HMENU GetSystemMenu(HWND w, BOOL revert);
+BOOL AppendMenu(HMENU m, UINT f, UINT id, LPCSTR s);
+DWORD CheckMenuItem(HMENU m, UINT id, UINT f);
+BOOL ShowWindow(HWND w, int cmd);
+BOOL IsDialogMessage(HWND w, MSG *m);
+LRESULT DefWindowProc(HWND w, UINT m, WPARAM wp, LPARAM lp);
+void PostQuitMessage(int c);
+BOOL RedrawWindow(HWND w, const RECT *r, void *rgn, UINT f);
+DWORD GetModuleFileName(HINSTANCE i, char *buf, DWORD n);
+int GetObject(HGDIOBJ o, int n, void *buf);
+int MulDiv(int a, int b, int c);
+UINT SetTextAlign(HDC dc, UINT a);
 #endif

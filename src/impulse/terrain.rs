@@ -57,6 +57,11 @@ impl Ter {
         }
     }
 
+    /// `BiLoadTer`: the same parser fed from a file.
+    pub fn load_file(vfs: &crate::vfs::Vfs, fn_org: &str) -> Option<Ter> {
+        Self::load_from_lines(&vfs.lines(&crate::vfs::constrain_file_name(fn_org))?)
+    }
+
     /// `BiLoadTerFromString`
     pub fn load_from_lines(lines: &[String]) -> Option<Ter> {
         let mut src = LineSource::new(lines);

@@ -1,0 +1,1 @@
+/* GLX is not used by the reference harness. */
