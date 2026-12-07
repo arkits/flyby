@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "installCommand": "rustup target add wasm32-unknown-unknown",
+  "installCommand": "rustup target add wasm32-unknown-unknown && (rustup toolchain install nightly --profile minimal --component rust-src --target wasm32-unknown-unknown || true)",
   "buildCommand": "./scripts/build-web.sh",
   "outputDirectory": "web",
   "headers": [
@@ -11,6 +11,19 @@
         {
           "key": "Content-Type",
           "value": "application/wasm"
+        }
+      ]
+    },
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Cross-Origin-Opener-Policy",
+          "value": "same-origin"
+        },
+        {
+          "key": "Cross-Origin-Embedder-Policy",
+          "value": "require-corp"
         }
       ]
     }
