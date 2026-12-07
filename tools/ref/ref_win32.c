@@ -129,9 +129,16 @@ HBITMAP CreateDIBSection(HDC dc, const BITMAPINFO *b, UINT u, void **bits, HANDL
 	return (HBITMAP)dibBits;
 }
 
+/* Back ends without a DIB (OpenGL) install their own capture here. */
+void (*refDumpHook)(void) = NULL;
+
 /* Write the DIB's top-left refW x refH as a PPM. */
 void refDump(void)
 {
+	if (refDumpHook) {
+		refDumpHook();
+		return;
+	}
 	{
 		int stride = ((dibW + 3) / 4) * 4 * dibBpp / 8, i, j;
 		FILE *fp = fopen(refOut, "wb");

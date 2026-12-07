@@ -9,6 +9,7 @@
 //                                 original; the app calls rand() on the same
 //                                 thread)
 //                  ?timescale=X   the program's first argument
+//                  ?renderer=gl   FLYBY2GL.exe (OpenGL 2D back end)
 
 const win = document.getElementById("window");
 const canvas = document.getElementById("screen");
@@ -29,9 +30,11 @@ if (!canvas.transferControlToOffscreen) {
   const seedParam = params.get("seed");
   const seed = seedParam !== null ? Number(seedParam) >>> 0 : Math.floor(Date.now() / 1000) >>> 0;
   const timeScale = Number(params.get("timescale") || 0);
+  const opengl = params.get("renderer") === "gl";
+  if (opengl) document.title = "FLYBY (OpenGL)";
 
   worker.postMessage(
-    { type: "init", canvas: offscreen, width: win.clientWidth, height: win.clientHeight, seed, timeScale },
+    { type: "init", canvas: offscreen, width: win.clientWidth, height: win.clientHeight, seed, timeScale, opengl },
     [offscreen],
   );
 

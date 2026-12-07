@@ -334,6 +334,12 @@ impl FlyBy {
         fb
     }
 
+    /// Switch the standalone app to the OpenGL build (`FLYBY2GL.exe`), which
+    /// differs only in its 2D drawing back end.
+    pub fn use_opengl(&mut self) {
+        self.gfx.r.backend = Backend::OpenGl;
+    }
+
     /// `LoadFile()` of `FLYBY.C`.  Returns `DefSmokeType`.
     fn load_file(&mut self, vfs: &Vfs) -> Result<i32, ()> {
         const SCRIPT: &[&str] = &[

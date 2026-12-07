@@ -64,7 +64,8 @@ async function init(m) {
     instance = (await WebAssembly.instantiate(await (await fetch(url)).arrayBuffer(), imports)).instance;
   }
   wasm = instance.exports;
-  wasm.flyby_init_standalone(Math.max(1, m.width), Math.max(1, m.height), m.seed, m.timeScale);
+  const init = m.opengl ? wasm.flyby_init_standalone_gl : wasm.flyby_init_standalone;
+  init(Math.max(1, m.width), Math.max(1, m.height), m.seed, m.timeScale);
   flushMessages();
   if (wasm.flyby_exited()) {
     post("exited");

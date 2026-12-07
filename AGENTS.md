@@ -2,10 +2,12 @@
 
 ## Purpose
 
-A Rust port of the original Windows `FLYBY2` screensaver whose C sources live
-in [`FLYBY2/`](./FLYBY2) (gitignored; keep a local copy).  The goal is
-behaviour parity with the screensaver build (`FLYBY2/flyby2_s/flyby2_s.c` +
-the software `impulse_win32scsv` renderer + Aurora), not feature expansion.
+A Rust port of the original Windows `FLYBY2` programs whose C sources live in
+[`FLYBY2/`](./FLYBY2) (gitignored; keep a local copy): the screensaver
+(`flyby2_s/flyby2_s.c` + `impulse_win32scsv` + Aurora) and the standalone app
+(`flyby2/FLYBY.C` + `ASMOKE.C`) in its DIB (`FLYBY2.exe`) and OpenGL
+(`FLYBY2GL.exe`) builds.  The goal is behaviour parity, not feature
+expansion.
 Targets: web (wasm, primary), macOS, Linux, Windows.
 
 Prefer source-faithful fixes over aesthetic rewrites.  The port mirrors the C
@@ -21,19 +23,26 @@ re-running the parity checks.
 - `cargo fmt` and `cargo clippy --release --all-targets` – keep both clean.
 - `./scripts/build-web.sh` – build `web/flyby2.wasm`; serve `web/` statically.
 - `tools/ref/build.sh` – build the original C sources into a reference binary.
-- `tools/ref/compare.sh SEED FRAMES [WxH] [STEP_MS]` – pixel-compare port vs
-  original.
+- `tools/ref/compare.sh SEED FRAMES [WxH] [STEP_MS]` – pixel-compare the
+  screensaver port vs the original.
+- `tools/ref/compare_app.sh SEED FRAMES [WxH] [STEP_MS] [KEYS] [DATA_DIR] [TS]`
+  – the same for `FLYBY2.exe`, including TIFF renders (KEYS like `100:84` =
+  T after 100 frames).
+- `tools/ref/compare_gl.sh SEED FRAMES [WxH] [STEP_MS] [KEYS]` – `FLYBY2GL.exe`
+  vs the original drawing through macOS OpenGL (lines may differ slightly).
 - `tools/ref/golden.sh` – regenerate the golden hashes (only when the reference
   harness itself changes).
 - `python3 -I tools/extract_original.py FLYBY2` – regenerate `assets/` and
   `src/impulse/tables.rs` from the original sources.
+- `cargo run --release -- --app standalone|standalone-gl` – the app natively;
+  `web/standalone.html[?renderer=gl]` in the browser.
 
 ## Source map
 
 See the table in [`README.md`](./README.md).  Entry points: `src/flyby.rs`
 (program flow), `src/impulse/gfx.rs` (3D pipeline), `src/impulse/raster.rs`
 (screensaver 2D back end), `src/web.rs` (wasm exports), `src/main.rs`
-(native).
+(native), `src/impulse/render.rs` (T key TIFF renderer).
 
 ## Working rules
 

@@ -67,6 +67,16 @@ pub extern "C" fn flyby_init(width: i32, height: i32, seed: u32) {
 /// argument; `seed` is `srand((long)time(NULL))`.
 #[no_mangle]
 pub extern "C" fn flyby_init_standalone(width: i32, height: i32, seed: u32, time_scale: f64) {
+    init_standalone(width, height, seed, time_scale, false);
+}
+
+/// As `flyby_init_standalone`, for the OpenGL build (`FLYBY2GL.exe`).
+#[no_mangle]
+pub extern "C" fn flyby_init_standalone_gl(width: i32, height: i32, seed: u32, time_scale: f64) {
+    init_standalone(width, height, seed, time_scale, true);
+}
+
+fn init_standalone(width: i32, height: i32, seed: u32, time_scale: f64, opengl: bool) {
     let (width, height) = (width.max(1), height.max(1));
     let arg = if time_scale > 0.0 {
         Some(format!("{time_scale}"))
@@ -76,6 +86,9 @@ pub extern "C" fn flyby_init_standalone(width: i32, height: i32, seed: u32, time
     let mut fb = FlyBy::new_standalone(width, height, seed, arg.as_deref(), &Vfs::standalone());
     // The T key's "TIFF FILE NAME" dialog; the page downloads the file.
     fb.save_dialog_answer = Some("flyby.tif".to_string());
+    if opengl {
+        fb.use_opengl();
+    }
     APP.with(|a| {
         *a.borrow_mut() = Some(App {
             fb,

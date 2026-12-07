@@ -3,15 +3,19 @@
 This file records exactly what the port reproduces, how it was checked, and
 where it has to adapt or choose.  "Original" means the C sources in `FLYBY2/`.
 
-## Which program is ported
+## The programs
 
-`FLYBY2/` contains two front ends:
+`FLYBY2/` contains two front ends, built into three shipped binaries
+(`FLYBY2/binary`), all ported:
 
-* `flyby2/FLYBY.C` — the standalone window app (reads `FLYBY.INF`, `PassedTime`
-  busy-waits for at least 0.02 s, smoke from `flyby2/ASMOKE.C`).
-* `flyby2_s/flyby2_s.c` — **the Windows screensaver**, which this port follows.
+* `flyby2_s/flyby2_s.c` — **the screensaver** `flyby2_s.scr`.
+* `flyby2/FLYBY.C` — **the standalone window app**, built twice: `FLYBY2.exe`
+  on the software DIB back end (`impulse_win32`) and `FLYBY2GL.exe` on the
+  OpenGL back end (`impulse_win32ogl`).
 
-Differences that follow from that choice, all taken from `flyby2_s`:
+### The screensaver
+
+Differences from the app, all taken from `flyby2_s`:
 
 * Data comes from `LoadEmbeddedFile()`: the field and 25 models embedded in
   `data.c`.  The model list includes the **hangar** (so it can fly the show)
@@ -25,7 +29,47 @@ Differences that follow from that choice, all taken from `flyby2_s`:
   `BiUpdateDevice` runs on the worker thread, which owns no window, so the
   "PRESS X-KEY TO EXIT" help text and the TIFF capture key are unreachable.
 
-## What the shipped binary tells us
+### The standalone app
+
+* Data comes from files: `FLYBY.INF` (`FIELD`, `AIRCRAFT`, `ALTITUDE`, smoke
+  type) and the `.FLD`/`.SRF`/`.PC2`/`.TER` files next to the executable,
+  loaded with Impulse's own loaders (`ifield.c`, no packed objects).  The port
+  ships the `FLYBY2/binary` copies (22 aircraft, ribbon smoke) and resolves
+  names case-insensitively as Windows does; native `--data DIR` overlays a
+  directory.
+* `PassedTime()` busy-waits until at least 0.02 s have passed (the shipped
+  exes contain the `0.02` constant; the screensaver does not), and the first
+  argument is a time scale (`max(1, atof(av[1]))`).
+* Smoke is `flyby2/ASMOKE.C`: every smoke kind walks back from the newest node,
+  and the colour test is `tc<rt`.  With the default `tc=0` that evaluates
+  `(int)(0*rt/0)` = `(int)NaN`, which on x64 is `0x80000000` and is added to
+  every smoke colour component; for shaded ribbons this makes segments whose
+  integer diffuse term is odd come out white.  All four smoke types (solid,
+  wire, trail, ribbon) are ported; solid smoke uses `BiInsRoundPolyg`.
+* Keys reach the program: `WM_KEYDOWN` goes through the original virtual-key
+  table into a key buffer read one key per frame by `BiInkey`.  X sets
+  `QuitFlag` (the frame finishes, then the program ends); T opens the "TIFF
+  FILE NAME" dialog and renders the frame to a TIFF; any other mapped key shows
+  "PRESS X-KEY TO EXIT" for 30 frames.  Unmapped keys (e.g. Alt) do nothing.
+* The DIB back end (`win32dib`) differs from the screensaver's: the DIB is the
+  client area (no `+1`), `BiDrawPolyg2D` first plots vertex 0 with `WcPset`,
+  `BiDrawRect2D` orders its corners, and text is drawn with `TextOut`.
+* `srand((long)time(NULL))` and `rand()` run on the same thread, so the app
+  really is clock-seeded; the port does the same (`?seed=N`/`--seed N`
+  override).
+
+### The OpenGL app
+
+The shipped `FLYBY2GL.exe` imports only 2D OpenGL calls (`glOrtho`,
+`glVertex2i`, the GLU tessellator, bitmap font lists) — no `glVertex3*` or
+`glNormal*`.  It was built by the CMake build, which, unlike the old
+makefiles, does not define `BIACCEL3D`: the software 3D pipeline (painter's
+algorithm, shading, smoke) runs exactly as in `FLYBY2.exe`, and only
+`BiDrawPolyg2D`/`BiDrawLine2D`/text go through OpenGL (`iopengl.c`), in true
+colour, without the WildCat rasteriser, its screen clipping or its
+scratch-memory pushes.
+
+## What the shipped binaries tell us
 
 `FLYBY2/binary/flyby2_s.scr` is the screensaver as distributed.  Its headers
 and strings establish:
@@ -54,11 +98,16 @@ Consequences the port follows:
   seed 1 accordingly; `?seed=time` / `--seed time` gives what the source text
   appears to intend, and `?seed=N` / `--seed N` picks any sequence.
 
+`FLYBY2.exe` and `FLYBY2GL.exe` are likewise PE32+ x86-64 UCRT builds, so
+the same layout and floating-point notes apply to them.
+
 ## Verified against the original
 
-`tools/ref` compiles the original sources unmodified and captures the DIB at
-`BiSwapBuffers`.  The Rust port reproduces those frames bit-for-bit (see
-README for the sweep).  This covers, among others:
+`tools/ref` compiles the original sources unmodified, as x86-64 code (run
+under Rosetta on Apple silicon) so that conversions such as `(int)NaN` behave
+as in the shipped x64 builds, and captures the DIB at `BiSwapBuffers`.  The
+Rust port reproduces those frames — and the standalone app's TIFF files —
+bit-for-bit (see README for the sweeps).  This covers, among others:
 
 * the screensaver back end: `(W+1)×(H+1)` DIB (`GetWindowRect` + 1), 16 bpp
   X1R5G5B5 (`WcGetColorIndex16`), `WcLine` Bresenham, the WildCat region fill
@@ -74,7 +123,22 @@ README for the sweep).  This covers, among others:
   `rand()%0x10000` only yields headings 0..32767 (half the compass);
 * the scratch-memory budget: the three 128 KiB `BiWork` buffers are emulated
   by counters, so when a frame has too much smoke the original drops
-  primitives and so does the port (with the x64 layout above).
+  primitives and so does the port (with the x64 layout above);
+* the standalone app: `LoadFile`, the file loaders, `PassedTime`'s busy-wait,
+  the time scale, `BiInkey`, X/T keys (including their `PassedTime` resets),
+  window resizes, all smoke types and the `ASMOKE.C` colour quirk;
+* the TIFF renderer (`irender.c` and friends): per-pixel lighting, the
+  Gouraud-weighted round triangles of models and solid smoke, line depth,
+  the triangulator, the window→640×480 scaling and the TIFF file layout.
+
+The OpenGL app is compared against the original `iopengl.c` drawing through
+macOS's software OpenGL renderer (`tools/ref/compare_gl.sh`).  Polygon
+coverage matches exactly (pixel-centre sampling, fan vs. tessellated
+odd-winding coverage chosen by `BiQuickCheckConvexS`).  Lines differ in a few
+dozen pixels per frame (≈0.02%; long, almost horizontal lines change row at
+slightly different points): OpenGL leaves line rasterization partly to the
+implementation, so no single answer exists — Windows drivers differ among
+themselves the same way.
 
 ## Adaptations and choices
 
@@ -89,6 +153,11 @@ README for the sweep).  This covers, among others:
 | `clock()` | milliseconds since start (`CLOCKS_PER_SEC` 1000) | `performance.now()` / `Instant`, floored to ms | |
 | Random seed | effectively 1 (see above) | 1; `seed=time` or `seed=N` overrides | |
 | Exit | any key / mouse activity ends the screensaver | native: any key closes; web: input ignored, double-click toggles fullscreen | |
+| App help text | `TextOut`/`wglUseFontBitmaps` with `SYSTEM_FIXED_FONT` (Fixedsys) | hand-drawn Fixedsys-style 8-pixel glyphs on the same baseline | The Windows font bitmaps are not available; the reference harness stubs text out, so these pixels are not compared. |
+| App TIFF dialog | `HtSaveFileDialog` (common file dialog) | web: downloads `flyby.tif`; native: `--tiff NAME` or `flybyNNN.tif` | No native file dialog in either host. |
+| App window | 640×480 resizable window; closing asks "Really Quit?" | web: a resizable 640×480 box; native: resizable window, closes without asking | |
+| App busy-wait | spins in `PassedTime` | spins too (natively; on the web inside a Worker) | Faithful timing; the page stays responsive. |
+| GL pixel format | `ChoosePixelFormat` for 16 bits, which true-colour displays answer with 24/32 bits | 8 bits per channel | |
 
 ### Frame-rate dependence
 
@@ -111,9 +180,13 @@ the display's refresh rate, so trails look like the original at 60 Hz (or
 120 Hz) rather than like the unthrottled screensaver on a modern PC, which
 renders far faster than any display.
 
-## Not ported (unreachable from the screensaver)
+## Not ported
 
-Orthographic projection, solid and net smoke, `BiInsRoundPolyg`, text
-primitives and the help string, TIFF/EPS/VRML/ray-trace output, `FLD` files
-nested in fields, loading data from external files, and the OpenGL screensaver
-variant (`flyby2_s_gl.scr`, `impulse_win32scsvogl`).
+* Code none of the programs reaches: orthographic projection, net smoke,
+  EPS/VRML output, BMP/PPM render output, the `BIACCEL3D` hardware-3D paths,
+  and the OpenGL screensaver variant (`flyby2_s_gl.scr`), which was not
+  shipped.
+* Windows-only extras of the app's window: the "Really Quit?" confirmation and
+  the system-menu colour-depth choice ("256 Colors" switches the DIB to an
+  8-bit halftone palette whose first 40 entries come from Windows'
+  `CreateHalftonePalette`, which cannot be reproduced exactly).

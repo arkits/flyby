@@ -3,7 +3,7 @@
 //! Usage:
 //!
 //! ```text
-//! flyby2 [--app screensaver|standalone] [--size WxH] [--seed N|time]
+//! flyby2 [--app screensaver|standalone|standalone-gl] [--size WxH] [--seed N|time]
 //!        [--timescale X] [--data DIR] [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...]]
 //! ```
 //!
@@ -13,6 +13,8 @@
 //! * `standalone`: `FLYBY2.exe`, a 640x480 window.  X quits, T asks for a TIFF
 //!   file name, any other key shows "PRESS X-KEY TO EXIT".  It seeds from the
 //!   clock like the original; `--timescale` is the original's first argument.
+//! * `standalone-gl`: `FLYBY2GL.exe`, the same program drawing its 2D
+//!   primitives through OpenGL (see `docs/PARITY.md` on its precision).
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
@@ -62,6 +64,7 @@ mod native {
         step_ms: i64,
         x86: bool,
         program: Program,
+        opengl: bool,
         seed_given: bool,
         timescale: Option<String>,
         data_dir: Option<String>,
@@ -83,6 +86,7 @@ mod native {
             step_ms: 16,
             x86: false,
             program: Program::ScreenSaver,
+            opengl: false,
             seed_given: false,
             timescale: None,
             data_dir: None,
@@ -116,9 +120,13 @@ mod native {
                 "--app" => {
                     a.program = match v.as_str() {
                         "standalone" => Program::Standalone,
+                        "standalone-gl" => {
+                            a.opengl = true;
+                            Program::Standalone
+                        }
                         "screensaver" => Program::ScreenSaver,
                         _ => {
-                            eprintln!("--app must be screensaver or standalone");
+                            eprintln!("--app must be screensaver, standalone or standalone-gl");
                             std::process::exit(2);
                         }
                     };
@@ -162,7 +170,7 @@ mod native {
                 }
                 "-h" | "--help" => {
                     println!(
-                        "flyby2 [--app screensaver|standalone] [--size WxH] [--seed N|time] [--timescale X] [--data DIR]\n       \
+                        "flyby2 [--app screensaver|standalone|standalone-gl] [--size WxH] [--seed N|time] [--timescale X] [--data DIR]\n       \
                          [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...] [--tiff NAME] [--layout x86]]"
                     );
                     std::process::exit(0);
@@ -263,7 +271,11 @@ mod native {
                     }
                 }
             }
-            FlyBy::new_standalone(wx, wy, seed, args.timescale.as_deref(), &vfs)
+            let mut fb = FlyBy::new_standalone(wx, wy, seed, args.timescale.as_deref(), &vfs);
+            if args.opengl {
+                fb.use_opengl();
+            }
+            fb
         } else {
             FlyBy::new(wx, wy, args.seed)
         };

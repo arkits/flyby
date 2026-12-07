@@ -125,13 +125,30 @@ pub fn color_index16(c: &Color) -> u16 {
     (((c.r >> 3) << 10).wrapping_add((c.g >> 3) << 5).wrapping_add(c.b >> 3)) as u16
 }
 
+/// A 16-bit DIB pixel as it appears on a true-colour display: GDI expands
+/// each 5-bit channel by shifting it left by three.  Returned as 0x00RRGGBB.
+#[inline]
+pub fn expand555(c: u16) -> u32 {
+    let r = ((c >> 10) & 31) as u32;
+    let g = ((c >> 5) & 31) as u32;
+    let b = (c & 31) as u32;
+    (r << 19) | (g << 11) | (b << 3)
+}
+
+/// The displayed colour of `col` written into the 16-bit DIB.
+#[inline]
+pub fn dib_pixel(col: &Color) -> u32 {
+    expand555(color_index16(col))
+}
+
 /// The drawing surface plus the 2D state that lives in `iwinscsv.c`/`iscrn.c`.
 pub struct Raster {
     /// `winX`,`winY`
     pub win_x: i32,
     pub win_y: i32,
-    /// 16-bit DIB pixels, `win_x * win_y`.
-    pub fb: Vec<u16>,
+    /// Displayed pixels (0x00RRGGBB), `win_x * win_y`.  The DIB back ends
+    /// only ever store 16-bit colours expanded with [`expand555`].
+    pub fb: Vec<u32>,
     rgn_x: Vec<i32>,
     rgn_y1: i32,
     rgn_y2: i32,
@@ -157,6 +174,46 @@ pub enum Backend {
     /// `BiDrawPolyg2D` first plots vertex 0 with `WcPset`, `BiDrawRect2D`
     /// orders its corners, and `BiDrawString2D` draws text.
     Dib,
+    /// `impulse/src/win32ogl/iopengl.c` without `BIACCEL3D` (the shipped
+    /// `FLYBY2GL.exe`): the same sorted 2D primitives drawn by OpenGL under
+    /// `glOrtho(0,w,h,0)` in true colour.  See [`Raster::gl_polygon`].
+    OpenGl,
+}
+
+/// `glColor3ub((GLubyte)c->r,(GLubyte)c->g,(GLubyte)c->b)` on a true-colour
+/// framebuffer.
+#[inline]
+pub fn gl_pixel(c: &Color) -> u32 {
+    ((c.r as u8 as u32) << 16) | ((c.g as u8 as u32) << 8) | (c.b as u8 as u32)
+}
+
+/// A polygon edge crossing a scanline centre at the exact rational x = n/d
+/// (d > 0).
+#[derive(Clone, Copy)]
+struct Crossing {
+    n: i128,
+    d: i128,
+}
+
+/// `ceil(a/b)` for b > 0.
+#[inline]
+fn ceil_div(a: i128, b: i128) -> i128 {
+    let q = a.div_euclid(b);
+    if a.rem_euclid(b) == 0 {
+        q
+    } else {
+        q + 1
+    }
+}
+
+/// `floor(a/b)` for b != 0.
+#[inline]
+fn floor_div(a: i128, b: i128) -> i128 {
+    if b < 0 {
+        (-a).div_euclid(-b)
+    } else {
+        a.div_euclid(b)
+    }
 }
 
 impl Raster {
@@ -180,7 +237,7 @@ impl Raster {
     }
 
     #[inline]
-    fn put(&mut self, x: i32, y: i32, c: u16) {
+    fn put(&mut self, x: i32, y: i32, c: u32) {
         if x >= 0 && y >= 0 && x < self.win_x && y < self.win_y {
             self.fb[(y * self.win_x + x) as usize] = c;
         }
@@ -190,7 +247,7 @@ impl Raster {
 
     /// `WcLine` (16-bit branch)
     pub fn wc_line(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, col: &Color) {
-        let c = color_index16(col);
+        let c = dib_pixel(col);
         let mut x = x1;
         let mut y = y1;
         let mut dx = (x2 - x1).abs();
@@ -256,7 +313,7 @@ impl Raster {
     /// but it never draws points; the DIB back end's copy (which plots polygon
     /// vertex 0) writes the 16-bit colour as here.
     pub fn wc_pset(&mut self, x: i32, y: i32, col: &Color) {
-        let c = color_index16(col);
+        let c = dib_pixel(col);
         self.put(x, y, c);
     }
 
@@ -486,7 +543,7 @@ impl Raster {
     /// `WcPaintRegion` (16-bit branch)
     fn wc_paint_region(&mut self, col: &Color) {
         if self.rgn_y1 <= self.rgn_y2 {
-            let c = color_index16(col);
+            let c = dib_pixel(col);
             for y in self.rgn_y1..=self.rgn_y2 {
                 if y < 0 || y >= self.win_y {
                     continue;
@@ -505,7 +562,7 @@ impl Raster {
     }
 
     /// `WcFillLine16`
-    fn wc_fill_line16(&mut self, y: i32, mut x1: i32, mut x2: i32, c: u16) {
+    fn wc_fill_line16(&mut self, y: i32, mut x1: i32, mut x2: i32, c: u32) {
         if x1 & 1 != 0 {
             self.put(x1, y, c);
             x1 += 1;
@@ -526,7 +583,7 @@ impl Raster {
 
     /// `WcRect` (16-bit branch)
     pub fn wc_rect(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, col: &Color) {
-        let c = color_index16(col);
+        let c = dib_pixel(col);
         let xs = x1.min(x2);
         let xl = x1.max(x2);
         let mut y = y1;
@@ -634,6 +691,97 @@ impl Raster {
         self.set_clip_screen_frame(&org.0, &org.1);
     }
 
+    /* ----------------------------------------------- OpenGL back end */
+
+    /// Exact even-odd coverage of a polygon with vertices on pixel corners:
+    /// a pixel is covered when its centre is inside, and a centre exactly on
+    /// an edge belongs to the pixel on the edge's right (left edges are
+    /// inclusive), the usual OpenGL tie rule.  This is also the coverage of
+    /// the GLU tessellator's odd-winding triangulation.
+    pub fn gl_polygon(&mut self, s: &[PointS], col: u32) {
+        let n = s.len();
+        if n < 3 {
+            return;
+        }
+        let ymin = s.iter().map(|p| p.y).min().unwrap().max(0);
+        let ymax = s.iter().map(|p| p.y).max().unwrap().min(self.win_y);
+        let mut xs: Vec<Crossing> = Vec::with_capacity(n);
+        for y in ymin..ymax {
+            xs.clear();
+            // Scanline centre yc = y + 1/2; vertices have integer y, so a
+            // centre never passes through a vertex.
+            let yc2 = 2 * y as i128 + 1;
+            for i in 0..n {
+                let (a, b) = (&s[i], &s[(i + 1) % n]);
+                let (y1, y2) = (a.y as i128, b.y as i128);
+                if y1 == y2 || yc2 < 2 * y1.min(y2) || yc2 > 2 * y1.max(y2) {
+                    continue;
+                }
+                // x = x1 + (yc - y1) * dx / dy  =  num / den
+                let (x1, dx, dy) = (a.x as i128, b.x as i128 - a.x as i128, y2 - y1);
+                let mut num = 2 * x1 * dy + (yc2 - 2 * y1) * dx;
+                let mut den = 2 * dy;
+                if den < 0 {
+                    num = -num;
+                    den = -den;
+                }
+                xs.push(Crossing { n: num, d: den });
+            }
+            xs.sort_by(|p, q| (p.n * q.d).cmp(&(q.n * p.d)));
+            let row = (y * self.win_x) as usize;
+            for pair in xs.chunks(2) {
+                if pair.len() < 2 {
+                    break;
+                }
+                // pixels with  xl <= x + 1/2 < xr
+                let x0 = ceil_div(2 * pair[0].n - pair[0].d, 2 * pair[0].d).max(0);
+                let x1 = ceil_div(2 * pair[1].n - pair[1].d, 2 * pair[1].d).min(self.win_x as i128);
+                if x0 < x1 {
+                    self.fb[row + x0 as usize..row + x1 as usize].fill(col);
+                }
+            }
+        }
+    }
+
+    /// `glBegin(GL_POLYGON)`: drawn as a triangle fan from vertex 0.
+    pub fn gl_polygon_fan(&mut self, s: &[PointS], col: u32) {
+        for i in 1..s.len().saturating_sub(1) {
+            self.gl_polygon(&[s[0], s[i], s[i + 1]], col);
+        }
+    }
+
+    /// `glBegin(GL_LINES)` between pixel corners (diamond-exit rule): one
+    /// fragment per pixel column (x-major) or row (y-major) whose centre lies
+    /// in the span between the endpoints, so the last pixel is not drawn, on
+    /// the row (column) containing the line at that centre.  OpenGL leaves
+    /// line rasterization partly implementation-defined; against Apple's
+    /// software OpenGL this matches all but ~0.02% of a frame's pixels (see
+    /// docs/PARITY.md).
+    pub fn gl_line(&mut self, s1: &PointS, s2: &PointS, col: u32) {
+        let (x0, y0, x1, y1) = (s1.x as i128, s1.y as i128, s2.x as i128, s2.y as i128);
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let (w, h) = (self.win_x as i128, self.win_y as i128);
+        if dx.abs() >= dy.abs() {
+            for x in x0.min(x1).max(0)..x0.max(x1).min(w) {
+                // y at the column centre: y0 + (x + 1/2 - x0) dy/dx, floored
+                let y = floor_div(2 * y0 * dx + (2 * x + 1 - 2 * x0) * dy, 2 * dx);
+                if (0..h).contains(&y) {
+                    self.fb[(y * w + x) as usize] = col;
+                }
+            }
+        } else {
+            for y in y0.min(y1).max(0)..y0.max(y1).min(h) {
+                let x = floor_div(2 * x0 * dy + (2 * y + 1 - 2 * y0) * dx, 2 * dy);
+                if (0..w).contains(&x) {
+                    self.fb[(y * w + x) as usize] = col;
+                }
+            }
+        }
+    }
+
     /// `BiClearScreenD`
     pub fn clear_screen(&mut self) {
         let (w, h) = (self.win_x, self.win_y);
@@ -642,6 +790,10 @@ impl Raster {
 
     /// `BiDrawLine2D`
     pub fn draw_line_2d(&mut self, s1: &PointS, s2: &PointS, c: &Color) {
+        if self.backend == Backend::OpenGl {
+            self.gl_line(s1, s2, gl_pixel(c));
+            return;
+        }
         let org = self.set_clip_scrn_rect();
         if self.in_bound(s1) && self.in_bound(s2) {
             self.wc_line(s1.x, s1.y, s2.x, s2.y, c);
@@ -653,14 +805,30 @@ impl Raster {
 
     /// `BiDrawString2D` (DIB back end; the screensaver never draws text).
     pub fn draw_string_2d(&mut self, s: &PointS, text: &str, c: &Color) {
-        if self.backend == Backend::Dib && self.in_bound(s) {
-            let col = color_index16(c);
+        // DIB: TextOut(TA_BASELINE).  GL: glRasterPos2i + wglUseFontBitmaps
+        // lists, whose origin is also the baseline; an invalid (outside)
+        // raster position draws nothing.
+        if self.backend != Backend::ScreenSaver && self.in_bound(s) {
+            let col = if self.backend == Backend::OpenGl {
+                gl_pixel(c)
+            } else {
+                dib_pixel(c)
+            };
             super::font::text_out(s.x, s.y, text, |x, y| self.put(x, y, col));
         }
     }
 
     /// `BiDrawPset2D`
     pub fn draw_pset_2d(&mut self, s: &PointS, c: &Color) {
+        if self.backend == Backend::OpenGl {
+            // GL_POINTS at the four corners of pixel (x,y): each lands on the
+            // pixel whose square contains it.
+            let col = gl_pixel(c);
+            for (dx, dy) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                self.put(s.x.wrapping_add(dx), s.y.wrapping_add(dy), col);
+            }
+            return;
+        }
         if self.in_bound(s) {
             self.wc_pset(s.x, s.y, c);
         }
@@ -668,6 +836,17 @@ impl Raster {
 
     /// `BiDrawPolyg2D`
     pub fn draw_polyg_2d(&mut self, s: &[PointS], c: &Color) {
+        if self.backend == Backend::OpenGl {
+            let col = gl_pixel(c);
+            if quick_check_convex_s(s) {
+                self.gl_polygon_fan(s, col);
+            } else {
+                // gluBeginPolygon tessellation: odd winding rule.
+                let n = s.len().min(128); // BIOGL_MAX_VTX_PER_POLYG
+                self.gl_polygon(&s[..n], col);
+            }
+            return;
+        }
         let dib = self.backend == Backend::Dib;
         if s.iter().all(|p| self.in_bound(p)) {
             if dib {
@@ -700,6 +879,11 @@ impl Raster {
 
     /// `BiDrawRect2D`
     pub fn draw_rect_2d(&mut self, s1: &PointS, s2: &PointS, c: &Color) {
+        if self.backend == Backend::OpenGl {
+            let q = [*s1, PointS::new(s2.x, s1.y), *s2, PointS::new(s1.x, s2.y)];
+            self.gl_polygon_fan(&q, gl_pixel(c));
+            return;
+        }
         if self.in_bound(s1) && self.in_bound(s2) {
             if self.backend == Backend::Dib {
                 let (x1, y1) = (s1.x.min(s2.x), s1.y.min(s2.y));
@@ -721,6 +905,59 @@ impl Raster {
             self.wc_rect(a1.x, a1.y, a2.x, a2.y, c);
         }
     }
+}
+
+/// `BiQuickCheckConvexS` (`iopengl.c`): true when the polygon may be drawn
+/// as a plain `GL_POLYGON`.
+pub fn quick_check_convex_s(p: &[PointS]) -> bool {
+    let mut p = p;
+    let mut np = p.len();
+    while np > 3 && p[0] == p[1] {
+        p = &p[1..];
+        np -= 1;
+    }
+    while np > 3 && p[np - 1] == p[np - 2] {
+        np -= 1;
+    }
+    if np > 3 && p[np - 1] == p[0] {
+        np -= 1;
+    }
+    if np <= 3 {
+        return true;
+    }
+    let sub2 = |a: &PointS, b: &PointS| (a.x.wrapping_sub(b.x) as f64, a.y.wrapping_sub(b.y) as f64);
+    let mut p2 = np - 1;
+    let mut v2 = sub2(&p[np - 1], &p[np - 2]);
+    let mut o1 = 0.0;
+    let mut i = 0;
+    while i < np {
+        let p1 = p2;
+        p2 = i;
+        if p[p1] != p[p2] {
+            let v1 = v2;
+            v2 = sub2(&p[p2], &p[p1]);
+            o1 = v1.0 * v2.1 - v1.1 * v2.0;
+            if super::calc::bi_abs(o1) > YSEPS {
+                break;
+            }
+        }
+        i += 1;
+    }
+    i += 1;
+    while i < np {
+        let p1 = p2;
+        p2 = i;
+        if p[p1] != p[p2] {
+            let v1 = v2;
+            v2 = sub2(&p[p2], &p[p1]);
+            let o2 = v1.0 * v2.1 - v1.1 * v2.0;
+            if super::calc::bi_abs(o2) > YSEPS && o1 * o2 < 0.0 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
 }
 
 struct RegionState {
@@ -826,7 +1063,7 @@ mod tests {
             ],
             &c,
         );
-        let w = color_index16(&c);
+        let w = dib_pixel(&c);
         // Rows (2,10] get crossings; each row spans x=2..=10.
         assert_eq!(r.fb[(5 * 16 + 2) as usize], w);
         assert_eq!(r.fb[(5 * 16 + 10) as usize], w);
