@@ -14,8 +14,12 @@ engine shell styled after Source's VGUI (Half-Life 2 era):
 * every option is a **console variable** (`cl_showfps 1`, `smoke_style wire`,
   `host_timescale 2`, …), keys are **bindable** (`bind K "toggle
   r_drawsmoke"`), and settings persist as a config file of commands;
+* **enhanced mode** (`enhanced`, E key, `--enhanced`, `?enhanced=1`): 2×
+  supersampling, 32-bit colour and a fractional-millisecond simulation
+  clock for smoother motion on high-refresh displays;
 * **graphics options**: render resolution scale with nearest or
-  bilinear upscaling, frame-rate limit, brightness/contrast, colour grading,
+  bilinear upscaling, supersampling anti-aliasing (2×–4×), 32-bit colour
+  (the original framebuffer is 16-bit 5:5:5), frame-rate limit, brightness/contrast, colour grading,
   vignette, scanlines, and toggles for sky, airfield, grid, aircraft, smoke
   and vapour;
 * **simulation controls**: smoke style (ribbon as shipped, solid, wire,
@@ -67,7 +71,9 @@ Open `http://localhost:8000/`.  T downloads `flyby.tif`; double-click toggles
 fullscreen.  Settings are kept in `localStorage`.  URL options: `?seed=N` or
 `?seed=time` (default 1, as shipped), `?smoke=ribbon|solid|wire|trail`,
 `?timescale=X`, `?menu=0` (start flying), `?exec=cmd;cmd` (console commands),
-`?config=0` (ignore stored settings).
+`?config=0` (ignore stored settings), `?enhanced=1` (enhanced mode).  The
+canvas is sized in device pixels, so on high-DPI screens the 3D view renders
+at the display's native resolution.
 
 `web/` is a static site; no JS build step or binding generator is involved.
 
@@ -75,7 +81,7 @@ fullscreen.  Settings are kept in `localStorage`.  URL options: `?seed=N` or
 
 ```sh
 cargo run --release -- [--size 1280x720] [--seed N|time] [--smoke solid] [--timescale 2] [--tiff NAME]
-                       [--exec "cl_showfps 1; mat_vignette 1"] [--no-menu] [--no-config]
+                       [--exec "cl_showfps 1; mat_vignette 1"] [--no-menu] [--no-config] [--enhanced]
 ```
 
 T writes `flyby000.tif`, `flyby001.tif`, … (or `--tiff NAME`); Quit is on the

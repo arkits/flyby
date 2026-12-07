@@ -16,9 +16,19 @@ and is kept outside the ported code:
 * Options map onto things the port already has: the `FLYBY.INF` smoke
   styles (`smoke_style`) and the T key's TIFF render.  The app always draws
   with the screensaver's 2D back end; the DIB and OpenGL back ends are only
-  used by the standalone programs (`--app standalone|standalone-gl`).  Display-side options (render scale, upscale filter,
-  brightness, contrast, colour grading, vignette, scanlines) act only on the
-  presented copy.
+  used by the standalone programs (`--app standalone|standalone-gl`).
+  Display-side options (render scale, upscale filter, brightness, contrast,
+  colour grading, vignette, scanlines) act only on the presented copy.
+* Enhanced options, all off by default, change what the port renders and are
+  therefore deliberate deviations:
+  * `mat_supersample` renders into a surface 2–4× the render size (capped
+    at 24 Mpixel) and box-filters it down.  The projection scales with the
+    surface, so the scene is the same, but 1-pixel lines become thinner.
+  * `mat_truecolor` makes `Raster` store 8-bit channels (as the OpenGL back
+    end does) instead of the 16-bit DIB's 5:5:5 (`Raster::truecolor`).
+  * `host_hires_clock` lets the screensaver's `PassedTime` use the clock's
+    fractional milliseconds (`FlyBy::hires_clock`) instead of `clock()`'s
+    whole ones, so frame-to-frame steps are no longer quantised to 1 ms.
 * `DrawFlags` (`r_drawsky`, `r_drawfield`, `r_drawgrid`, `r_drawaircraft`,
   `r_drawsmoke`, `r_drawvapor`) skip calls in `DrawScreen`; all on (the
   default) is the original sequence.
@@ -178,7 +188,7 @@ themselves the same way.
 | Scratch layout | x64 MSVC struct sizes | `Layout::MSVC_X64` (object core 64 B, polygon 72, line 56, model 104) | Matches the shipped build and the reference harness. |
 | Display depth | `GetDeviceCaps(BITSPIXEL)`; ≥16 bpp gives a 16-bit DIB, 8 bpp a palette | always the 16-bit path | Every modern display is ≥16 bpp. |
 | 5→8 bit expansion | done by GDI when blitting | `v << 3` | GDI's 555→888 conversion, assumed. |
-| Window | full screen, buffer capped at 4096 | browser: canvas sized to the window in CSS pixels; native: resizable window (default 640×480) | The buffer keeps the original `(W+1)×(H+1)` sizing and is rebuilt on resize (the original never resizes). |
+| Window | full screen, buffer capped at 4096 | browser: canvas sized to the window in device pixels (`devicePixelRatio`); native: resizable window (default 640×480) | The buffer keeps the original `(W+1)×(H+1)` sizing and is rebuilt on resize (the original never resizes). |
 | Frame pacing | unthrottled loop on a worker thread | `requestAnimationFrame` on the web; unthrottled natively | See "Frame-rate dependence" below. |
 | `clock()` | milliseconds since start (`CLOCKS_PER_SEC` 1000) | `performance.now()` / `Instant`, floored to ms | |
 | Random seed | effectively 1 (see above) | 1; `seed=time` or `seed=N` overrides | |

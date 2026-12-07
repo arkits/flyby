@@ -18,6 +18,54 @@ impl PostParams {
     }
 }
 
+/// Average `k`x`k` blocks of `src` (row stride `stride`) into a `w`x`h` frame.
+pub fn downsample(src: &[u32], stride: usize, k: usize, w: usize, h: usize, out: &mut Vec<u32>) {
+    out.resize(w * h, 0);
+    if k == 2 {
+        // The common case: average 2x2 blocks with a carry-free lane trick.
+        for y in 0..h {
+            let r0 = &src[2 * y * stride..][..2 * w];
+            let r1 = &src[(2 * y + 1) * stride..][..2 * w];
+            let dst = &mut out[y * w..(y + 1) * w];
+            for ((d, a), b) in dst.iter_mut().zip(r0.chunks_exact(2)).zip(r1.chunks_exact(2)) {
+                let rb = (a[0] & 0xff00ff) + (a[1] & 0xff00ff) + (b[0] & 0xff00ff) + (b[1] & 0xff00ff) + 0x20002;
+                let g = (a[0] & 0xff00) + (a[1] & 0xff00) + (b[0] & 0xff00) + (b[1] & 0xff00) + 0x200;
+                *d = ((rb >> 2) & 0xff00ff) | ((g >> 2) & 0xff00);
+            }
+        }
+        return;
+    }
+    let n = (k * k) as u32;
+    let half = n / 2;
+    // Channels are accumulated two at a time in one u32 (red+blue in the
+    // 0xff00ff lanes, green alone); with k <= 4 the sums fit in 16 bits.
+    let mut rb = vec![0u32; w];
+    let mut g = vec![0u32; w];
+    for y in 0..h {
+        rb.fill(0);
+        g.fill(0);
+        for sy in 0..k {
+            let row = &src[(y * k + sy) * stride..][..w * k];
+            for (x, block) in row.chunks_exact(k).enumerate() {
+                let (mut a, mut c) = (0u32, 0u32);
+                for &p in block {
+                    a += p & 0x00ff_00ff;
+                    c += p & 0x0000_ff00;
+                }
+                rb[x] += a;
+                g[x] += c;
+            }
+        }
+        let dst = &mut out[y * w..(y + 1) * w];
+        for x in 0..w {
+            let r = ((rb[x] >> 16) + half) / n;
+            let b = ((rb[x] & 0xffff) + half) / n;
+            let gg = ((g[x] >> 8) + half) / n;
+            dst[x] = (r << 16) | (gg << 8) | b;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Post {
     lut: Vec<u8>,

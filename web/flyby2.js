@@ -14,6 +14,7 @@
 //                   ?smoke=S      ribbon (default), solid, wire or trail
 //                   ?timescale=X  speed-up factor (>= 1)
 //                   ?menu=0       start flying without the main menu
+//                   ?enhanced=1   2x supersampling, 32-bit colour, hi-res clock
 //                   ?exec=CMDS    console commands to run at start
 //                   ?config=0     ignore (and do not save) stored settings
 
@@ -40,9 +41,9 @@ async function load() {
   }
 }
 
-// The canvas is sized in device pixels so the UI is crisp on high-DPI
-// screens; `mat_resolution_scale auto` still renders the 3D frame at one
-// pixel per CSS pixel.
+// The canvas is sized in device pixels (devicePixelRatio), so both the 3D
+// view and the UI are rendered at the display's native resolution on
+// high-DPI screens; `mat_resolution_scale` trades that for speed.
 function dpr() {
   return Math.max(1, Math.min(4, window.devicePixelRatio || 1));
 }
@@ -69,7 +70,6 @@ async function main() {
 
   let [w, h] = screenSize();
   wasm.flyby_init(w, h, seed, params.get("menu") === "0" ? 0 : 1);
-  wasm.flyby_set_dpr(dpr());
 
   const encoder = new TextEncoder();
   function exec(text, quiet) {
@@ -87,6 +87,7 @@ async function main() {
   if (smoke) wasm.flyby_set_smoke(smoke);
   const timeScale = Number(params.get("timescale"));
   if (timeScale > 0) wasm.flyby_set_timescale(timeScale);
+  if (params.get("enhanced") === "1") exec("enhanced 1", true);
   if (params.get("exec")) exec(params.get("exec"), true);
 
   // Keys: KeyboardEvent.keyCode is the Windows virtual-key code.  Browser
@@ -150,10 +151,6 @@ async function main() {
     storage((s) => s.setItem(CONFIG_KEY, text));
   }
 
-  let pending = false;
-  window.addEventListener("resize", () => {
-    pending = true;
-  });
   canvas.addEventListener("dblclick", () => {
     if (wasm.flyby_wants_cursor()) return;
     if (document.fullscreenElement) document.exitFullscreen();
@@ -167,10 +164,10 @@ async function main() {
     const cap = wasm.flyby_fps_max();
     if (cap > 0 && now - last < 1000 / cap - 1) return;
     last = now;
-    if (pending) {
-      pending = false;
-      [w, h] = screenSize();
-      wasm.flyby_set_dpr(dpr());
+    // Window size or devicePixelRatio (zoom, moving to another monitor).
+    const [nw, nh] = screenSize();
+    if (nw !== w || nh !== h) {
+      [w, h] = [nw, nh];
       wasm.flyby_resize(w, h);
     }
     const ptr = wasm.flyby_frame();

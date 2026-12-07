@@ -24,6 +24,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pause / unpause", "Freeze the simulation clock"),
     ("nextshow", "Skip to the next aircraft and maneuver"),
     ("newflight [seed]", "Restart with a new random seed"),
+    (
+        "enhanced [0|1]",
+        "2x supersampling + 32-bit colour + hi-res clock (toggle)",
+    ),
     ("render_tiff", "Render the scene to a 640x480 TIFF (the T key)"),
     ("status", "Flight and renderer status"),
     ("gamemenu / options / resume", "Open or close the menus"),
@@ -50,6 +54,7 @@ const COMMAND_NAMES: &[&str] = &[
     "unpause",
     "nextshow",
     "newflight",
+    "enhanced",
     "render_tiff",
     "screenshot",
     "status",
@@ -68,6 +73,9 @@ pub fn cvar_label(name: &str) -> &'static str {
     match name {
         "mat_resolution_scale" => "Render resolution",
         "mat_filter" => "Upscale filter",
+        "mat_supersample" => "Anti-aliasing",
+        "mat_truecolor" => "32-bit colour",
+        "host_hires_clock" => "High-resolution clock",
         "mat_brightness" => "Brightness",
         "mat_contrast" => "Contrast",
         "mat_colormode" => "Colour grading",
@@ -92,7 +100,8 @@ pub fn cvar_label(name: &str) -> &'static str {
     }
 }
 
-const RES_NAMES: &[&str] = &["Automatic", "100% (native)", "75%", "50%", "33%", "25%"];
+const RES_NAMES: &[&str] = &["100% (native)", "75%", "50%", "33%", "25%"];
+const SS_NAMES: &[&str] = &["Off", "2x supersampling", "3x supersampling", "4x supersampling"];
 const FILTER_NAMES: &[&str] = &["Nearest (sharp pixels)", "Bilinear (smooth)"];
 const COLOR_NAMES: &[&str] = &["Normal", "Monochrome", "Sepia", "Night vision", "Amber CRT"];
 const SMOKE_NAMES: &[&str] = &["Ribbon (as shipped)", "Solid", "Wire", "Trail"];
@@ -117,6 +126,7 @@ pub fn cvar_pretty(c: &Cvar) -> String {
     match c.name {
         "mat_resolution_scale" => pick(RES_NAMES),
         "mat_filter" => pick(FILTER_NAMES),
+        "mat_supersample" => pick(SS_NAMES),
         "mat_colormode" => pick(COLOR_NAMES),
         "smoke_style" => pick(SMOKE_NAMES),
         "cl_showfps" => pick(FPS_NAMES),
@@ -816,14 +826,30 @@ fn page_video(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect) {
     combo_row(ui, o, r, y, "Render resolution", "mat_resolution_scale", RES_NAMES);
     let (rw, rh) = e.render_size_for(o.get("mat_resolution_scale") as usize);
     let cx = r.x + 190.0 + (r.w - 190.0).min(280.0) + 10.0;
-    if cx + 60.0 < r.right() {
+    let readout = cx + 60.0 < r.right();
+    if readout {
         ui.text(cx, y + 5.0, &format!("{rw}×{rh}"), FONT_SMALL, DULL_WHITE);
+    }
+    y += sp;
+    combo_row(ui, o, r, y, "Anti-aliasing", "mat_supersample", SS_NAMES);
+    let k = o.get("mat_supersample") as usize + 1;
+    if readout && k > 1 {
+        ui.text(cx, y + 5.0, &format!("{}×{}", rw * k, rh * k), FONT_SMALL, DULL_WHITE);
     }
     y += sp;
     combo_row(ui, o, r, y, "Upscale filter", "mat_filter", FILTER_NAMES);
     y += sp;
     mapped_combo_row(ui, o, r, y, "Frame rate limit", "fps_max", FPSMAX_NAMES, FPSMAX_VALUES);
-    y += sp + 6.0;
+    y += sp + 2.0;
+    check_row(
+        ui,
+        o,
+        r.x,
+        y,
+        "32-bit colour (the original uses 16-bit)",
+        "mat_truecolor",
+    );
+    y += 32.0;
     slider_row(ui, o, r, y, "Brightness", "mat_brightness", 0.5, 2.0, 0.05, &|v| {
         format!("{v:.2}")
     });
@@ -831,7 +857,11 @@ fn page_video(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect) {
     slider_row(ui, o, r, y, "Contrast", "mat_contrast", 0.5, 1.5, 0.05, &|v| {
         format!("{v:.2}")
     });
-    hint(ui, r, "Automatic renders the 3D view at one pixel per screen point.");
+    hint(
+        ui,
+        r,
+        "Supersampling renders the 3D view at a higher resolution and averages it down.",
+    );
 }
 
 fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
@@ -877,7 +907,16 @@ fn page_sim(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect, cmds: &mut 
         0.25,
         &|v| format!("{v:.2}x"),
     );
-    y += 44.0;
+    y += 34.0;
+    check_row(
+        ui,
+        o,
+        r.x,
+        y,
+        "High-resolution clock (smoother motion on fast displays)",
+        "host_hires_clock",
+    );
+    y += 36.0;
 
     let g2 = Rect::new(r.x, y, r.w, 92.0);
     group(ui, g2, "Flight");

@@ -73,6 +73,10 @@ impl Clock for ClockAdapter<'_> {
     fn clock_ms(&mut self) -> i64 {
         self.sim.at((self.now)()).floor() as i64
     }
+
+    fn clock_ms_f64(&mut self) -> f64 {
+        self.sim.at((self.now)())
+    }
 }
 
 /// Console line colours.
@@ -110,8 +114,8 @@ pub struct Engine {
     toast: Option<(String, f64)>,
     in_bind: bool,
     tiff_requests: u32,
-    /// Device pixels per CSS pixel (web high-DPI); 1 natively.
-    dpr: f64,
+    /// Downsampled frame when supersampling.
+    ss_buf: Vec<u32>,
 }
 
 impl Engine {
@@ -146,7 +150,7 @@ impl Engine {
             toast: None,
             in_bind: false,
             tiff_requests: 0,
-            dpr: 1.0,
+            ss_buf: Vec::new(),
         };
         e.print("FLYBY2 engine — Blue Impulse renderer, Rust port", Tone::Value);
         e.print("Type 'help' for commands, 'cvarlist' for settings.", Tone::Dim);
@@ -161,12 +165,6 @@ impl Engine {
 
     pub fn size(&self) -> (usize, usize) {
         self.screen
-    }
-
-    /// Device pixels per CSS pixel; `mat_resolution_scale auto` renders the
-    /// 3D frame at CSS resolution.
-    pub fn set_device_pixel_ratio(&mut self, dpr: f64) {
-        self.dpr = if dpr.is_finite() { dpr.clamp(1.0, 4.0) } else { 1.0 };
     }
 
     pub fn quit_requested(&self) -> bool {
@@ -229,6 +227,12 @@ impl Engine {
 
     /// Set a cvar from text; returns false if the name or value is invalid.
     pub fn set(&mut self, name: &str, value: &str) -> bool {
+        // `auto` was a resolution-scale value in earlier configs.
+        let value = if name.eq_ignore_ascii_case("mat_resolution_scale") && value.trim() == "auto" {
+            "100"
+        } else {
+            value
+        };
         let Some(i) = self.cvar_index(name) else { return false };
         let Some(v) = self.cvars[i].parse(value) else {
             return false;
@@ -487,6 +491,21 @@ impl Engine {
                 self.config_dirty = true;
                 self.print("Config will be saved.", Tone::Dim);
             }
+            "enhanced" => {
+                let on = match a.get(1) {
+                    Some(v) => v != "0",
+                    None => !self.on("mat_truecolor"),
+                };
+                let v = if on { "1" } else { "0" };
+                self.exec(&format!(
+                    "mat_supersample {}; mat_truecolor {v}; host_hires_clock {v}",
+                    if on { "2x" } else { "off" }
+                ));
+                if self.in_bind {
+                    let msg = format!("Enhanced mode: {}", if on { "On" } else { "Off" });
+                    self.toast = Some((msg, (self.now)()));
+                }
+            }
             // Retired setting (the engine always uses the screensaver's
             // back end); ignore it in old config files.
             "mat_renderer" => {}
@@ -567,14 +586,32 @@ impl Engine {
         self.render_size_for(self.get("mat_resolution_scale") as usize)
     }
 
-    /// The 3D render size for resolution-scale option `idx`.  `auto` renders
-    /// at one pixel per CSS pixel on high-DPI displays (so the 3D frame looks
-    /// and costs what it did before), while the UI uses every device pixel.
+    /// Supersampling factor actually used for a `rw`x`rh` render: the
+    /// requested `mat_supersample`, reduced so the supersampled surface stays
+    /// within 24 Mpixel (2x on a 2880x1800 Retina window fits).
+    fn supersample_for(&self, rw: usize, rh: usize) -> usize {
+        const MAX_PIXELS: usize = 24_000_000;
+        let mut k = self.get("mat_supersample") as usize + 1;
+        while k > 1 && rw * rh * k * k > MAX_PIXELS {
+            k -= 1;
+        }
+        k
+    }
+
+    /// The 3D surface size (before `window_size_for_screen`): render size
+    /// times the supersampling factor.
+    fn surface_size(&self) -> (usize, usize, usize) {
+        let (rw, rh) = self.render_size();
+        let k = self.supersample_for(rw, rh);
+        (rw * k, rh * k, k)
+    }
+
+    /// The 3D render size (device pixels) for resolution-scale option `idx`.
     fn render_size_for(&self, idx: usize) -> (usize, usize) {
-        let pct = match cvar::RESOLUTION_SCALES.get(idx).copied().unwrap_or("auto") {
-            "auto" => 100.0 / self.dpr.max(1.0),
-            p => p.parse::<f64>().unwrap_or(100.0),
-        };
+        let pct = cvar::RESOLUTION_SCALES
+            .get(idx)
+            .and_then(|p| p.parse::<f64>().ok())
+            .unwrap_or(100.0);
         let (w, h) = self.screen;
         if pct >= 100.0 {
             return (w, h);
@@ -610,8 +647,10 @@ impl Engine {
             self.sim.rebase(wall);
             self.sim.speed = speed;
         }
-        let (rw, rh) = self.render_size();
-        let (wx, wy) = window_size_for_screen(rw as i32, rh as i32);
+        self.fb.gfx.r.truecolor = self.on("mat_truecolor");
+        self.fb.hires_clock = self.on("host_hires_clock");
+        let (sw, sh, _) = self.surface_size();
+        let (wx, wy) = window_size_for_screen(sw as i32, sh as i32);
         if self.fb.gfx.r.win_x != wx || self.fb.gfx.r.win_y != wy {
             self.fb.resize(wx, wy);
         }
@@ -698,13 +737,23 @@ impl Engine {
         // presentation
         let (sw, sh) = self.screen;
         let (rw, rh) = self.render_size();
+        let (_, _, k) = self.surface_size();
         {
             let r = &self.fb.gfx.r;
-            let vw = rw.min(r.win_x as usize);
-            let vh = rh.min(r.win_y as usize);
             let bilinear = self.get("mat_filter") as usize == 1;
-            self.post
-                .scale(&r.fb, r.win_x as usize, vw, vh, &mut self.out, sw, sh, bilinear);
+            if k > 1 {
+                // Supersampled: box-filter k x k blocks down to the render
+                // size, then scale that to the window as usual.
+                let mut small = std::mem::take(&mut self.ss_buf);
+                post::downsample(&r.fb, r.win_x as usize, k, rw, rh, &mut small);
+                self.post.scale(&small, rw, rw, rh, &mut self.out, sw, sh, bilinear);
+                self.ss_buf = small;
+            } else {
+                let vw = rw.min(r.win_x as usize);
+                let vh = rh.min(r.win_y as usize);
+                self.post
+                    .scale(&r.fb, r.win_x as usize, vw, vh, &mut self.out, sw, sh, bilinear);
+            }
         }
         let params = PostParams {
             brightness: self.get("mat_brightness"),
@@ -923,15 +972,51 @@ mod tests {
     }
 
     #[test]
+    fn truecolor_keeps_low_bits() {
+        let (mut e, t) = engine(320, 240);
+        for _ in 0..30 {
+            step(&mut e, &t, &Input::default());
+        }
+        let low = |e: &Engine| e.fb.gfx.r.fb.iter().any(|p| p & 0x070707 != 0);
+        assert!(!low(&e), "the original stores 5:5:5 colours");
+        e.exec("enhanced 1");
+        for _ in 0..30 {
+            step(&mut e, &t, &Input::default());
+        }
+        assert!(low(&e));
+        assert!(e.fb.hires_clock);
+        assert_eq!(e.fb.gfx.r.win_x, 641);
+    }
+
+    #[test]
+    fn downsample_2x_matches_generic_box_filter() {
+        let src: Vec<u32> = (0..64u32 * 32).map(|i| i.wrapping_mul(2654435761)).collect();
+        let mut fast = Vec::new();
+        post::downsample(&src, 64, 2, 32, 16, &mut fast);
+        for y in 0..16 {
+            for x in 0..32 {
+                let px = [
+                    src[2 * y * 64 + 2 * x],
+                    src[2 * y * 64 + 2 * x + 1],
+                    src[(2 * y + 1) * 64 + 2 * x],
+                    src[(2 * y + 1) * 64 + 2 * x + 1],
+                ];
+                let ch = |s: u32| (px.iter().map(|p| (p >> s) & 255).sum::<u32>() + 2) / 4;
+                assert_eq!(fast[y * 32 + x], (ch(16) << 16) | (ch(8) << 8) | ch(0));
+            }
+        }
+    }
+
+    #[test]
     fn render_scale_resizes_surface() {
         let (mut e, t) = engine(400, 300);
         e.exec("mat_resolution_scale 50");
         step(&mut e, &t, &Input::default());
         assert_eq!((e.fb.gfx.r.win_x, e.fb.gfx.r.win_y), (201, 151));
         assert_eq!(e.pixels().len(), 400 * 300);
-        e.set_device_pixel_ratio(2.0);
-        e.exec("mat_resolution_scale auto");
+        e.exec("mat_resolution_scale 100; mat_supersample 2x");
         step(&mut e, &t, &Input::default());
-        assert_eq!((e.fb.gfx.r.win_x, e.fb.gfx.r.win_y), (201, 151));
+        assert_eq!((e.fb.gfx.r.win_x, e.fb.gfx.r.win_y), (801, 601));
+        assert_eq!(e.pixels().len(), 400 * 300);
     }
 }

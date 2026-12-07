@@ -162,6 +162,10 @@ pub struct Raster {
     pub tmp: TmpStack,
     /// Which machine-dependent module is emulated.
     pub backend: Backend,
+    /// Engine option: store full 8-bit channels instead of the 16-bit DIB's
+    /// 5-bit ones (the screensaver and DIB back ends only).  Off is the
+    /// original.
+    pub truecolor: bool,
 }
 
 /// The two software back ends FLYBY2 ships with.  They share the WildCat
@@ -233,6 +237,18 @@ impl Raster {
             clip_rdw: PointS::new(32767, 32767),
             tmp: TmpStack::new(0x20000),
             backend: Backend::ScreenSaver,
+            truecolor: false,
+        }
+    }
+
+    /// The stored pixel for `col` on the 16-bit DIB, or in true colour when
+    /// [`Raster::truecolor`] is set.
+    #[inline]
+    fn dib(&self, col: &Color) -> u32 {
+        if self.truecolor {
+            gl_pixel(col)
+        } else {
+            dib_pixel(col)
         }
     }
 
@@ -247,7 +263,7 @@ impl Raster {
 
     /// `WcLine` (16-bit branch)
     pub fn wc_line(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, col: &Color) {
-        let c = dib_pixel(col);
+        let c = self.dib(col);
         let mut x = x1;
         let mut y = y1;
         let mut dx = (x2 - x1).abs();
@@ -313,7 +329,7 @@ impl Raster {
     /// but it never draws points; the DIB back end's copy (which plots polygon
     /// vertex 0) writes the 16-bit colour as here.
     pub fn wc_pset(&mut self, x: i32, y: i32, col: &Color) {
-        let c = dib_pixel(col);
+        let c = self.dib(col);
         self.put(x, y, c);
     }
 
@@ -543,7 +559,7 @@ impl Raster {
     /// `WcPaintRegion` (16-bit branch)
     fn wc_paint_region(&mut self, col: &Color) {
         if self.rgn_y1 <= self.rgn_y2 {
-            let c = dib_pixel(col);
+            let c = self.dib(col);
             for y in self.rgn_y1..=self.rgn_y2 {
                 if y < 0 || y >= self.win_y {
                     continue;
@@ -583,7 +599,7 @@ impl Raster {
 
     /// `WcRect` (16-bit branch)
     pub fn wc_rect(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, col: &Color) {
-        let c = dib_pixel(col);
+        let c = self.dib(col);
         let xs = x1.min(x2);
         let xl = x1.max(x2);
         let mut y = y1;
@@ -812,7 +828,7 @@ impl Raster {
             let col = if self.backend == Backend::OpenGl {
                 gl_pixel(c)
             } else {
-                dib_pixel(c)
+                self.dib(c)
             };
             super::font::text_out(s.x, s.y, text, |x, y| self.put(x, y, col));
         }

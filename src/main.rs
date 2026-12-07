@@ -163,6 +163,7 @@ mod native {
                     i += 1;
                 }
                 "--no-menu" => a.no_menu = true,
+                "--enhanced" => a.exec.insert(0, "enhanced 1".to_string()),
                 "--no-config" => a.no_config = true,
                 "--shot" => a.shot = true,
                 "--data" => {

@@ -147,6 +147,12 @@ pub fn vk_to_kc(vk: u32) -> i32 {
 /// Source of `clock()` in milliseconds (`CLOCKS_PER_SEC` is 1000 with MSVC).
 pub trait Clock {
     fn clock_ms(&mut self) -> i64;
+
+    /// Milliseconds with a fractional part, for the engine's high-resolution
+    /// clock option.  Defaults to [`Clock::clock_ms`].
+    fn clock_ms_f64(&mut self) -> f64 {
+        self.clock_ms() as f64
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -212,6 +218,10 @@ pub struct FlyBy {
     time_scale: f64,
     /// `static long last` in `PassedTime`
     last_clock: i64,
+    /// Engine option: the screensaver's `PassedTime` reads a fractional
+    /// millisecond clock instead of `clock()`'s whole milliseconds.
+    pub hires_clock: bool,
+    last_clock_f: f64,
 
     obj: PosAtt,
     eye: PosAtt,
@@ -340,6 +350,8 @@ impl FlyBy {
             current_time: 0.0,
             time_scale: 1.0,
             last_clock: 0,
+            hires_clock: false,
+            last_clock_f: 0.0,
             obj: PosAtt::default(),
             eye: PosAtt::default(),
             aircraft: 0,
@@ -597,6 +609,7 @@ impl FlyBy {
         g.set_shad_mode(true);
         g.r.tmp.lay = self.layout;
         g.r.backend = self.gfx.r.backend;
+        g.r.truecolor = self.gfx.r.truecolor;
         std::mem::swap(&mut g.render, &mut self.gfx.render);
         g.rend_link = self.gfx.rend_link;
         self.gfx = g;
@@ -605,6 +618,13 @@ impl FlyBy {
     /// `PassedTime()`.  The screensaver reads the clock once; `FLYBY.C`
     /// busy-waits until at least 0.02 s have passed.
     fn passed_time(&mut self, clock: &mut dyn Clock) -> f64 {
+        if self.hires_clock && self.program == Program::ScreenSaver {
+            let current = clock.clock_ms_f64();
+            let pass = (current - self.last_clock_f) / 1000.0;
+            self.last_clock_f = current;
+            self.last_clock = current.floor() as i64;
+            return pass * self.time_scale;
+        }
         let (current, pass) = match self.program {
             Program::ScreenSaver => {
                 let current = clock.clock_ms();
@@ -621,6 +641,7 @@ impl FlyBy {
             }
         };
         self.last_clock = current;
+        self.last_clock_f = current as f64;
         pass * self.time_scale
     }
 

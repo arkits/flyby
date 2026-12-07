@@ -71,7 +71,8 @@ impl Cvar {
     }
 }
 
-pub const RESOLUTION_SCALES: &[&str] = &["auto", "100", "75", "50", "33", "25"];
+pub const RESOLUTION_SCALES: &[&str] = &["100", "75", "50", "33", "25"];
+pub const SUPERSAMPLE: &[&str] = &["off", "2x", "3x", "4x"];
 pub const FILTERS: &[&str] = &["nearest", "bilinear"];
 pub const COLOR_MODES: &[&str] = &["normal", "mono", "sepia", "nightvision", "amber"];
 pub const SMOKE_STYLES: &[&str] = &["ribbon", "solid", "wire", "trail"];
@@ -91,13 +92,25 @@ pub fn registry() -> Vec<Cvar> {
             "mat_resolution_scale",
             Kind::Enum(RESOLUTION_SCALES),
             0.0,
-            "3D render resolution: auto (CSS pixels) or percent of the window",
+            "3D render resolution in percent of the window (device pixels)",
         ),
         c(
             "mat_filter",
             Kind::Enum(FILTERS),
             0.0,
             "Upscaling filter when rendering below window resolution",
+        ),
+        c(
+            "mat_supersample",
+            Kind::Enum(SUPERSAMPLE),
+            0.0,
+            "Supersampling anti-aliasing: render at 2x-4x and downsample",
+        ),
+        c(
+            "mat_truecolor",
+            Kind::Bool,
+            0.0,
+            "32-bit colour instead of the original 16-bit (5:5:5) framebuffer",
         ),
         c(
             "mat_brightness",
@@ -133,6 +146,12 @@ pub fn registry() -> Vec<Cvar> {
             Kind::Float(0.1, 8.0),
             1.0,
             "Simulation speed multiplier",
+        ),
+        c(
+            "host_hires_clock",
+            Kind::Bool,
+            0.0,
+            "Advance the simulation by fractional milliseconds (smoother motion)",
         ),
         // HUD
         c(
@@ -323,6 +342,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("Normal speed", "host_timescale 1", "BACKSPACE"),
     ("Cycle colour mode", "incrementvar mat_colormode 0 4 1", "M"),
     ("Toggle scanlines", "toggle mat_scanlines", "L"),
+    ("Toggle enhanced mode", "enhanced", "E"),
 ];
 
 #[derive(Clone, Debug, Default)]
