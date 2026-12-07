@@ -121,6 +121,9 @@ pub struct Engine {
     /// Description of the GPU back end (for the performance overlay).
     pub gpu_info: String,
     scene: Option<crate::gpu::scene::Scene>,
+    /// Lens focus distance (follows the aircraft with autofocus lag).
+    focus: f64,
+    focus_time: f64,
     field_mesh: Option<std::rc::Rc<crate::gpu::scene::FieldMesh>>,
     field_gen: u64,
     /// Downsampled frame when supersampling.
@@ -163,6 +166,8 @@ impl Engine {
             gpu_available: false,
             gpu_info: String::new(),
             scene: None,
+            focus: 0.0,
+            focus_time: 0.0,
             field_mesh: None,
             field_gen: 0,
             ss_buf: Vec::new(),
@@ -786,6 +791,25 @@ impl Engine {
                 };
                 crate::gpu::scene::build(&parts, field, sw as f64, sh as f64, 0.9)
             });
+            // autofocus on the aircraft, with a little lag like a real lens
+            if let Some(parts) = self.fb.scene_parts() {
+                let d = crate::impulse::types::sub(&parts.obj.p, &parts.eye.p);
+                let target = libm::sqrt(d.x * d.x + d.y * d.y + d.z * d.z).max(3.0);
+                // wall time, or simulation time when it runs faster
+                let sim_dt = (parts.time - self.focus_time).max(0.0);
+                // (at least a 60 Hz frame, so focus settles even when the
+                // clock stalls: pause, skipped shows, throttled pages)
+                let dt = (frame_ms as f64 / 1000.0).max(sim_dt).clamp(1.0 / 60.0, 1.0);
+                let k = 1.0 - libm::exp(-dt * self.get("mat_dof_speed"));
+                // a new show is a new shot: refocus at once
+                let new_shot = parts.time < self.focus_time;
+                self.focus_time = parts.time;
+                self.focus = if self.focus <= 0.0 || new_shot {
+                    target
+                } else {
+                    self.focus + (target - self.focus) * k
+                };
+            }
         } else {
             self.scene = None;
         }
@@ -873,6 +897,11 @@ impl Engine {
         &self.out
     }
 
+    /// The lens focus distance (GPU depth of field).
+    pub fn focus_distance(&self) -> f64 {
+        self.focus
+    }
+
     /// True when the GPU back end draws the 3D scene this frame.
     pub fn gpu_mode(&self) -> bool {
         self.gpu_available && self.get("r_renderer") as usize == 0
@@ -903,6 +932,14 @@ impl Engine {
             vignette: p.vignette,
             scanlines: p.scanlines,
             bloom: if self.on("mat_bloom") { 0.6 } else { 0.0 },
+            dof_focus: if self.on("mat_dof") && self.focus > 0.0 {
+                self.focus as f32
+            } else {
+                0.0
+            },
+            dof_radius: 9.0 * self.get("mat_dof_aperture") as f32,
+            chroma: if self.on("mat_chromatic") { 1.0 } else { 0.0 },
+            dof_debug: self.on("mat_dof_debug"),
         }
     }
 
@@ -1086,6 +1123,35 @@ mod tests {
                 assert_eq!(fast[y * 32 + x], (ch(16) << 16) | (ch(8) << 8) | ch(0));
             }
         }
+    }
+
+    #[test]
+    fn autofocus_tracks_the_aircraft() {
+        let (mut e, t) = engine(320, 240);
+        e.gpu_available = true; // the engine only builds the scene
+        let range = |e: &Engine| {
+            let p = e.fb.scene_parts().unwrap();
+            let d = crate::impulse::types::sub(&p.obj.p, &p.eye.p);
+            libm::sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
+        };
+        for _ in 0..120 {
+            step(&mut e, &t, &Input::default());
+        }
+        assert!(e.gpu_scene().is_some());
+        let err = (e.focus_distance() - range(&e)).abs() / range(&e);
+        assert!(err < 0.05, "focus {} range {}", e.focus_distance(), range(&e));
+        assert!(e.gpu_post().dof_focus > 0.0);
+        // a new show refocuses at once
+        e.exec("nextshow");
+        step(&mut e, &t, &Input::default());
+        step(&mut e, &t, &Input::default());
+        let err = (e.focus_distance() - range(&e)).abs() / range(&e);
+        assert!(
+            err < 0.05,
+            "after nextshow: focus {} range {}",
+            e.focus_distance(),
+            range(&e)
+        );
     }
 
     #[test]

@@ -29,7 +29,12 @@ and is kept outside the ported code:
   directional light with specular instead of the point light at eye + 1000,
   fog and sky gradient, translucent smoke (ribbons along `left`, solid smoke
   as camera-facing bands), a ground shadow, a noise-textured ground, and
-  bloom in the post pass (`mat_bloom`, GPU only).
+  bloom in the post pass (`mat_bloom`), and camera-lens effects: a
+  bokeh depth of field that autofocuses on the aircraft with a lag
+  (`mat_dof`, `mat_dof_aperture`, `mat_dof_speed`; depth comes from a
+  separate non-multisampled pass) and lateral chromatic aberration
+  (`mat_chromatic`).  These are GPU-only; the software renderer has no
+  depth buffer to drive them.
   The scene is taken at `DrawScreen` time (the pose before `Proceed`), and
   the software rasteriser is skipped (`FlyBy::draw_raster`) except for the
   T key's TIFF render.  `r_renderer software` (or no GPU) presents the

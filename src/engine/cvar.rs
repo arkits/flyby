@@ -133,6 +133,36 @@ pub fn registry() -> Vec<Cvar> {
             "Colour grading: normal, mono, sepia, nightvision, amber",
         ),
         c(
+            "mat_dof",
+            Kind::Bool,
+            1.0,
+            "Depth of field: the lens focuses on the aircraft (GPU renderer)",
+        ),
+        c(
+            "mat_dof_aperture",
+            Kind::Float(0.2, 4.0),
+            1.0,
+            "Lens aperture: larger = shallower depth of field, more bokeh",
+        ),
+        c(
+            "mat_dof_speed",
+            Kind::Float(0.5, 20.0),
+            12.0,
+            "Autofocus speed (how quickly focus follows the aircraft)",
+        ),
+        c(
+            "mat_dof_debug",
+            Kind::Bool,
+            0.0,
+            "Show the depth-of-field depth buffer (debug)",
+        ),
+        c(
+            "mat_chromatic",
+            Kind::Bool,
+            0.0,
+            "Chromatic aberration towards the frame edges (GPU renderer)",
+        ),
+        c(
             "mat_bloom",
             Kind::Bool,
             1.0,

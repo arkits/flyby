@@ -44,6 +44,12 @@ fn vs_mesh(v: VIn) -> VOut {
     return o;
 }
 
+// Log distance for the post pass's depth of field (alpha channel).
+fn depth_code(world: vec3<f32>) -> f32 {
+    let d = max(distance(world, g.eye.xyz), 2.5);
+    return clamp(log(d / 2.5) / 10.0858, 0.0, 1.0);
+}
+
 fn fog(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let d = distance(world, g.eye.xyz) / g.params.x;
     let f = 1.0 - exp(-d * d);
@@ -72,7 +78,7 @@ fn shade(base: vec3<f32>, mat: f32, n_in: vec3<f32>, world: vec3<f32>) -> vec3<f
 @fragment
 fn fs_mesh(i: VOut) -> @location(0) vec4<f32> {
     let c = shade(i.color.rgb, i.color.a, i.normal, i.world);
-    return vec4(fog(c, i.world), 1.0);
+    return vec4(fog(c, i.world), depth_code(i.world));
 }
 
 // value noise for the ground texture
@@ -101,7 +107,12 @@ fn fs_ground(i: VOut) -> @location(0) vec4<f32> {
     let detail = clamp(1.0 - dist / 4000.0, 0.0, 1.0);
     let k = 1.0 + (n - 0.5) * 0.22 * (0.35 + 0.65 * detail);
     let c = g.ground.rgb * k * (0.32 + 0.68 * max(g.light.y, 0.0) * 0.5 + 0.34);
-    return vec4(fog(c, i.world), 1.0);
+    return vec4(fog(c, i.world), depth_code(i.world));
+}
+
+@fragment
+fn fs_depth(i: VOut) -> @location(0) vec4<f32> {
+    return vec4(depth_code(i.world), 0.0, 0.0, 1.0);
 }
 
 @fragment
@@ -185,6 +196,8 @@ struct Targets {
     msaa: Option<wgpu::TextureView>,
     depth: wgpu::TextureView,
     resolve: wgpu::TextureView,
+    dcode: wgpu::TextureView,
+    dcode_depth: wgpu::TextureView,
     post_bind: wgpu::BindGroup,
 }
 
@@ -244,6 +257,7 @@ pub struct SceneRenderer {
     shadow: wgpu::RenderPipeline,
     opaque: wgpu::RenderPipeline,
     smoke: wgpu::RenderPipeline,
+    depth_code: wgpu::RenderPipeline,
     post: wgpu::RenderPipeline,
     post_layout: wgpu::BindGroupLayout,
     post_uniform: wgpu::Buffer,
@@ -313,7 +327,8 @@ impl SceneRenderer {
                     topo: wgpu::PrimitiveTopology,
                     depth_write: bool,
                     compare: wgpu::CompareFunction,
-                    blend: Option<wgpu::BlendState>| {
+                    blend: Option<wgpu::BlendState>,
+                    n: u32| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -336,7 +351,7 @@ impl SceneRenderer {
                     bias: Default::default(),
                 }),
                 multisample: wgpu::MultisampleState {
-                    count: samples,
+                    count: n,
                     ..Default::default()
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -355,9 +370,32 @@ impl SceneRenderer {
         };
         use wgpu::CompareFunction as C;
         use wgpu::PrimitiveTopology as T;
-        let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
+        // Blend colour over; keep the destination alpha, which holds the
+        // depth for the depth of field.
+        let alpha = Some(wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::SrcAlpha,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        });
         let mb = [Some(mesh_buf.clone())];
-        let sky = pipe("sky", "vs_sky", "fs_sky", &[], T::TriangleList, false, C::Always, None);
+        let sky = pipe(
+            "sky",
+            "vs_sky",
+            "fs_sky",
+            &[],
+            T::TriangleList,
+            false,
+            C::Always,
+            None,
+            samples,
+        );
         let ground = pipe(
             "ground",
             "vs_mesh",
@@ -367,6 +405,7 @@ impl SceneRenderer {
             false,
             C::Always,
             None,
+            samples,
         );
         let decal = pipe(
             "decal",
@@ -377,6 +416,7 @@ impl SceneRenderer {
             false,
             C::Always,
             None,
+            samples,
         );
         let decal_lines = pipe(
             "decal lines",
@@ -387,6 +427,7 @@ impl SceneRenderer {
             false,
             C::Always,
             None,
+            samples,
         );
         let shadow = pipe(
             "shadow",
@@ -397,6 +438,7 @@ impl SceneRenderer {
             true,
             C::Less,
             alpha,
+            samples,
         );
         let opaque = pipe(
             "opaque",
@@ -407,6 +449,7 @@ impl SceneRenderer {
             true,
             C::Less,
             None,
+            samples,
         );
         let smoke = pipe(
             "smoke",
@@ -417,13 +460,28 @@ impl SceneRenderer {
             false,
             C::Less,
             alpha,
+            samples,
+        );
+
+        // Depth for the depth of field: a non-multisampled pass so thin
+        // geometry keeps its own depth instead of an MSAA-averaged one.
+        let depth_code = pipe(
+            "depth code",
+            "vs_mesh",
+            "fs_depth",
+            &mb,
+            T::TriangleList,
+            true,
+            C::Less,
+            None,
+            1,
         );
 
         let post_layout = super::blit_bind_layout(device);
         let post = super::blit_pipeline(device, &post_layout, format, None);
         let post_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post"),
-            size: 48,
+            size: std::mem::size_of::<super::BlitUniform>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -448,6 +506,7 @@ impl SceneRenderer {
             shadow,
             opaque,
             smoke,
+            depth_code,
             post,
             post_layout,
             post_uniform,
@@ -491,6 +550,8 @@ impl SceneRenderer {
         let msaa = (self.samples > 1).then(|| tex("msaa", OFFSCREEN, self.samples, att));
         let depth = tex("depth", DEPTH, self.samples, att);
         let resolve = tex("resolve", OFFSCREEN, 1, att | wgpu::TextureUsages::TEXTURE_BINDING);
+        let dcode = tex("depth code", OFFSCREEN, 1, att | wgpu::TextureUsages::TEXTURE_BINDING);
+        let dcode_depth = tex("depth code z", DEPTH, 1, att);
         let post_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("post"),
             layout: &self.post_layout,
@@ -507,6 +568,10 @@ impl SceneRenderer {
                     binding: 2,
                     resource: self.post_uniform.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&dcode),
+                },
             ],
         });
         self.targets = Some(Targets {
@@ -514,6 +579,8 @@ impl SceneRenderer {
             msaa,
             depth,
             resolve,
+            dcode,
+            dcode_depth,
             post_bind,
         });
     }
@@ -682,6 +749,47 @@ impl SceneRenderer {
                 pass.set_pipeline(&self.smoke);
                 pass.set_vertex_buffer(0, self.smoke_buf.buf.slice(..));
                 pass.draw(0..scene.smoke.len() as u32, 0..1);
+            }
+        }
+
+        // depth for the depth of field (only when it is on)
+        if post.dof_focus > 0.0 {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("depth code"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.dcode,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.dcode_depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+            pass.set_pipeline(&self.depth_code);
+            pass.set_vertex_buffer(0, self.dynamic.buf.slice(..));
+            if ground_n > 0 {
+                pass.draw(0..ground_n, 0..1);
+            }
+            if grid_at > air_at {
+                pass.draw(air_at..grid_at, 0..1);
+            }
+            let field = scene.field.as_ref().and(self.field.as_ref());
+            if let Some((_, buf, n_op, ..)) = field {
+                if *n_op > 0 {
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..*n_op, 0..1);
+                }
             }
         }
 

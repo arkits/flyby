@@ -82,6 +82,10 @@ pub fn cvar_label(name: &str) -> &'static str {
         "mat_colormode" => "Colour grading",
         "mat_vignette" => "Vignette",
         "mat_bloom" => "Bloom",
+        "mat_dof" => "Depth of field",
+        "mat_dof_aperture" => "Aperture",
+        "mat_dof_speed" => "Autofocus speed",
+        "mat_chromatic" => "Chromatic aberration",
         "mat_scanlines" => "Scanlines",
         "fps_max" => "Frame rate limit",
         "r_drawsky" => "Sky and ground",
@@ -877,7 +881,7 @@ fn page_video(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect) {
 }
 
 fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
-    let g1 = Rect::new(r.x, r.y, r.w, 112.0);
+    let g1 = Rect::new(r.x, r.y, r.w, 100.0);
     group(ui, g1, "Post-processing");
     let ir = Rect::new(g1.x + 16.0, g1.y + 24.0, g1.w - 32.0, g1.h);
     combo_row(ui, o, ir, ir.y, "Colour grading", "mat_colormode", COLOR_NAMES);
@@ -885,7 +889,25 @@ fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     check_row(ui, o, ir.x + 190.0, ir.y + 40.0, "CRT scanlines", "mat_scanlines");
     check_row(ui, o, ir.x + 380.0, ir.y + 40.0, "Bloom (GPU)", "mat_bloom");
 
-    let g2 = Rect::new(r.x, g1.bottom() + 16.0, r.w, 98.0);
+    let gl = Rect::new(r.x, g1.bottom() + 12.0, r.w, 92.0);
+    group(ui, gl, "Camera lens (GPU)");
+    let il = Rect::new(gl.x + 16.0, gl.y + 24.0, gl.w - 32.0, gl.h);
+    check_row(ui, o, il.x, il.y, "Depth of field (autofocus)", "mat_dof");
+    check_row(ui, o, il.x + 270.0, il.y, "Chromatic aberration", "mat_chromatic");
+    slider_row(
+        ui,
+        o,
+        il,
+        il.y + 28.0,
+        "Aperture",
+        "mat_dof_aperture",
+        0.2,
+        4.0,
+        0.1,
+        &|v| format!("f/{:.1}", 5.6 / v),
+    );
+
+    let g2 = Rect::new(r.x, gl.bottom() + 12.0, r.w, 90.0);
     group(ui, g2, "World detail");
     let (x0, x1, y0) = (g2.x + 16.0, g2.x + 16.0 + 190.0, g2.y + 26.0);
     check_row(ui, o, x0, y0, "Sky and ground", "r_drawsky");
@@ -1316,8 +1338,12 @@ fn draw_perf(ui: &mut Ui, e: &Engine) {
             ui,
             &mut y,
             &format!(
-                "pos {:.0} {:.0} {:.0}   range {:.0}",
-                t.position.x, t.position.y, t.position.z, t.range
+                "pos {:.0} {:.0} {:.0}   range {:.0}   focus {:.0}",
+                t.position.x,
+                t.position.y,
+                t.position.z,
+                t.range,
+                e.focus_distance()
             ),
             DULL_WHITE,
         );
