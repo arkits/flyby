@@ -362,6 +362,19 @@ pub struct Shell {
     hints_from: Option<f64>,
     /// A line submitted with the console's Submit button.
     pub pending_submit: Option<String>,
+    menu_focus: Option<usize>,
+    menu_activate: Option<usize>,
+    menu_len: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuAction {
+    Resume,
+    NewFlight,
+    Options,
+    Console,
+    Tiff,
+    Quit,
 }
 
 impl Shell {
@@ -375,12 +388,30 @@ impl Shell {
             last_tab: 0,
             hints_from: None,
             pending_submit: None,
+            menu_focus: None,
+            menu_activate: None,
+            menu_len: 0,
         }
     }
 
     pub fn show_hints(&mut self, now: f64) {
         self.started = true;
         self.hints_from = Some(now);
+    }
+
+    /// Up / Down / Enter on the main menu (true if consumed).
+    pub fn menu_key(&mut self, vk: u32) -> bool {
+        if !self.menu_open || self.options.is_some() || self.menu_len == 0 {
+            return false;
+        }
+        let n = self.menu_len;
+        match vk {
+            0x26 => self.menu_focus = Some(self.menu_focus.map_or(n - 1, |i| (i + n - 1) % n)),
+            0x28 | 0x09 => self.menu_focus = Some(self.menu_focus.map_or(0, |i| (i + 1) % n)),
+            0x0D | 0x20 => self.menu_activate = Some(self.menu_focus.unwrap_or(0)),
+            _ => return false,
+        }
+        true
     }
 
     /// Key capture for the Keyboard tab; true if the key was consumed.
@@ -474,38 +505,50 @@ impl Shell {
         let mut y = (h * 0.52).max(y + 50.0);
         let step = 36.0;
         let size = FONT_MENU;
-        let modal = self.options.is_none();
+        let modal = self.options.is_none() && !self.console_open;
         let resume = if self.started { "RESUME FLIGHT" } else { "START FLIGHT" };
-        if ui.menu_item(id("mm-resume"), x, y, resume, size, modal) {
-            self.started = true;
-            cmds.push("resume".into());
-            self.hints_from = Some(f64::MIN);
-        }
-        y += step;
-        if ui.menu_item(id("mm-new"), x, y, "NEW FLIGHT", size, modal) {
-            self.started = true;
-            cmds.push("newflight; resume".into());
-        }
-        y += step;
-        if ui.menu_item(id("mm-opt"), x, y, "OPTIONS", size, modal) {
-            cmds.push("options".into());
-        }
-        y += step;
+        let mut items: Vec<(MenuAction, &str)> = vec![
+            (MenuAction::Resume, resume),
+            (MenuAction::NewFlight, "NEW FLIGHT"),
+            (MenuAction::Options, "OPTIONS"),
+        ];
         if e.on("con_enable") {
-            if ui.menu_item(id("mm-con"), x, y, "DEVELOPER CONSOLE", size, modal) {
-                self.console_open = true;
+            items.push((MenuAction::Console, "DEVELOPER CONSOLE"));
+        }
+        items.push((MenuAction::Tiff, "RENDER TIFF SNAPSHOT"));
+        if e.can_quit {
+            items.push((MenuAction::Quit, "QUIT"));
+        }
+        self.menu_len = items.len();
+        let activate = self.menu_activate.take();
+        for (i, (action, label)) in items.into_iter().enumerate() {
+            if action == MenuAction::Quit {
+                y += step * 0.4;
+            }
+            let wid = id("mm").wrapping_add(action as u64);
+            let focused = self.menu_focus == Some(i);
+            let (hover, clicked) = ui.menu_item(wid, x, y, label, size, modal, focused);
+            if hover {
+                self.menu_focus = Some(i);
+            }
+            if clicked || (modal && activate == Some(i)) {
+                match action {
+                    MenuAction::Resume => {
+                        self.started = true;
+                        cmds.push("resume".into());
+                        self.hints_from = Some(f64::MIN);
+                    }
+                    MenuAction::NewFlight => {
+                        self.started = true;
+                        cmds.push("newflight; resume".into());
+                    }
+                    MenuAction::Options => cmds.push("options".into()),
+                    MenuAction::Console => self.console_open = true,
+                    MenuAction::Tiff => cmds.push("render_tiff".into()),
+                    MenuAction::Quit => cmds.push("quit".into()),
+                }
             }
             y += step;
-        }
-        if ui.menu_item(id("mm-tiff"), x, y, "RENDER TIFF SNAPSHOT", size, modal) {
-            cmds.push("render_tiff".into());
-        }
-        y += step;
-        if e.can_quit {
-            y += step * 0.4;
-            if ui.menu_item(id("mm-quit"), x, y, "QUIT", size, modal) {
-                cmds.push("quit".into());
-            }
         }
 
         // Footer
@@ -526,8 +569,6 @@ impl Shell {
             FONT_SMALL,
             Rgba(200, 200, 200, 120),
         );
-        // A key or click on empty space is not needed: ESC resumes.
-        let _ = y;
     }
 
     fn draw_options(&mut self, ui: &mut Ui, e: &Engine, cmds: &mut Vec<String>) {

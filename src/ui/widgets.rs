@@ -483,13 +483,23 @@ impl<'a> Ui<'a> {
         self.raised(thumb, if hot { CONTROL_HOVER } else { CONTROL_BG });
     }
 
-    /// A Half-Life 2 style main-menu entry.  Returns true when clicked.
-    pub fn menu_item(&mut self, wid: u64, x: f32, y: f32, label: &str, size: f32, enabled: bool) -> bool {
+    /// A Half-Life 2 style main-menu entry; `focused` highlights it as the
+    /// keyboard selection.  Returns (hovered, clicked).
+    pub fn menu_item(
+        &mut self,
+        wid: u64,
+        x: f32,
+        y: f32,
+        label: &str,
+        size: f32,
+        enabled: bool,
+        focused: bool,
+    ) -> (bool, bool) {
         let w = self.c.measure(label, Face::Bold, size);
         let lh = self.c.line_height(Face::Bold, size);
         let r = Rect::new(x - 8.0, y - 3.0, w + 16.0, lh + 6.0);
         let (hover, clicked) = if enabled { self.interact(wid, r) } else { (false, false) };
-        let t = self.s.anim(wid, hover, 8.0);
+        let t = self.s.anim(wid, enabled && (hover || focused), 8.0);
         let col = if enabled {
             Rgba(200, 200, 200, 230).lerp(WHITE, t)
         } else {
@@ -508,6 +518,6 @@ impl<'a> Ui<'a> {
         } else {
             self.c.text(x, y, label, Face::Bold, size, col);
         }
-        clicked
+        (hover, clicked)
     }
 }

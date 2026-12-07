@@ -661,7 +661,7 @@ impl Engine {
                 }
                 continue;
             }
-            if self.shell.menu_open || self.shell.options.is_some() {
+            if self.shell.menu_key(vk) || self.shell.menu_open || self.shell.options.is_some() {
                 continue;
             }
             if let Some(cmd) = self.binds.get(vk).map(str::to_string) {
@@ -858,6 +858,20 @@ mod tests {
         step(&mut e, &t, &keys(&[b'3' as u32]));
         assert_eq!(e.get("smoke_style"), 2.0);
         assert_eq!(e.fb.smoke_type(), ARS_WIRESMOKE);
+    }
+
+    #[test]
+    fn menu_keyboard_navigation() {
+        let (mut e, t) = engine(640, 480);
+        e.set_menu(true);
+        step(&mut e, &t, &Input::default());
+        // The first Down selects Resume; two more reach Options.
+        step(&mut e, &t, &keys(&[0x28, 0x28, 0x28, 0x0D]));
+        assert!(e.shell.options.is_some());
+        step(&mut e, &t, &keys(&[cvar::VK_ESCAPE]));
+        assert!(e.shell.options.is_none() && e.shell.menu_open);
+        step(&mut e, &t, &keys(&[0x26, 0x26, 0x0D]));
+        assert!(!e.shell.menu_open);
     }
 
     #[test]
