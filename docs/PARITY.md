@@ -28,7 +28,8 @@ and is kept outside the ported code:
   instead of the depth-sort tree, MSAA, smooth shading on `R` vertices, a
   directional light with specular instead of the point light at eye + 1000,
   fog and sky gradient, translucent smoke (ribbons along `left`, solid smoke
-  as camera-facing bands), a ground shadow, and a noise-textured ground.
+  as camera-facing bands), a ground shadow, a noise-textured ground, and
+  bloom in the post pass (`mat_bloom`, GPU only).
   The scene is taken at `DrawScreen` time (the pose before `Proceed`), and
   the software rasteriser is skipped (`FlyBy::draw_raster`) except for the
   T key's TIFF render.  `r_renderer software` (or no GPU) presents the

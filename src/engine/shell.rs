@@ -81,6 +81,7 @@ pub fn cvar_label(name: &str) -> &'static str {
         "mat_contrast" => "Contrast",
         "mat_colormode" => "Colour grading",
         "mat_vignette" => "Vignette",
+        "mat_bloom" => "Bloom",
         "mat_scanlines" => "Scanlines",
         "fps_max" => "Frame rate limit",
         "r_drawsky" => "Sky and ground",
@@ -882,6 +883,7 @@ fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     combo_row(ui, o, ir, ir.y, "Colour grading", "mat_colormode", COLOR_NAMES);
     check_row(ui, o, ir.x, ir.y + 40.0, "Vignette", "mat_vignette");
     check_row(ui, o, ir.x + 190.0, ir.y + 40.0, "CRT scanlines", "mat_scanlines");
+    check_row(ui, o, ir.x + 380.0, ir.y + 40.0, "Bloom (GPU)", "mat_bloom");
 
     let g2 = Rect::new(r.x, g1.bottom() + 16.0, r.w, 98.0);
     group(ui, g2, "World detail");

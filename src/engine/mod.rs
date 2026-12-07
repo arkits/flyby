@@ -902,6 +902,7 @@ impl Engine {
             color_mode: p.color_mode as u32,
             vignette: p.vignette,
             scanlines: p.scanlines,
+            bloom: if self.on("mat_bloom") { 0.6 } else { 0.0 },
         }
     }
 

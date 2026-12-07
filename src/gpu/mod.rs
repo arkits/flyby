@@ -27,6 +27,8 @@ pub struct PostUniform {
     pub color_mode: u32,
     pub vignette: bool,
     pub scanlines: bool,
+    /// Bloom strength (0 = off); GPU renderer only.
+    pub bloom: f32,
 }
 
 impl Default for PostUniform {
@@ -37,6 +39,7 @@ impl Default for PostUniform {
             color_mode: 0,
             vignette: false,
             scanlines: false,
+            bloom: 0.0,
         }
     }
 }
@@ -50,7 +53,7 @@ pub(crate) struct BlitUniform {
     flags: [f32; 4],
     /// brightness, contrast, colour mode, vignette
     post: [f32; 4],
-    /// scanlines, screen height, unused, unused
+    /// scanlines, screen height, bloom strength, unused
     post2: [f32; 4],
 }
 
@@ -61,7 +64,7 @@ impl BlitUniform {
         BlitUniform {
             flags: [f(srgb), f(opaque), f(post.is_some()), f(bgra)],
             post: [p.brightness, p.contrast, p.color_mode as f32, f(p.vignette)],
-            post2: [f(p.scanlines), height as f32, 0.0, 0.0],
+            post2: [f(p.scanlines), height as f32, p.bloom, 0.0],
         }
     }
 }
@@ -191,12 +194,32 @@ fn grade(c_in: vec3<f32>, uv: vec2<f32>, frag_y: f32) -> vec3<f32> {
     return clamp(c, vec3(0.0), vec3(1.0));
 }
 
+// Bright-pass bloom: two rings of taps around the pixel, weighted by how
+// far each tap is above the threshold.
+fn bloom(uv: vec2<f32>) -> vec3<f32> {
+    let dim = vec2<f32>(textureDimensions(tex));
+    let px = vec2(1.0 / dim.x, 1.0 / dim.y) * (dim.y / 720.0);
+    var acc = vec3(0.0);
+    for (var i = 0; i < 12; i = i + 1) {
+        let a = f32(i) * 0.5236;
+        let d = vec2(cos(a), sin(a));
+        for (var k = 1; k <= 3; k = k + 1) {
+            let r = f32(k) * 5.0;
+            let s = textureSampleLevel(tex, smp, uv + d * r * px, 0.0).rgb;
+            let l = dot(s, vec3(0.299, 0.587, 0.114));
+            acc = acc + s * max(l - 0.72, 0.0) * (1.0 / f32(k));
+        }
+    }
+    return acc / 12.0;
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     var c = textureSample(tex, smp, in.uv);
     if (u.flags.w > 0.5) { c = c.bgra; }
     if (u.flags.y > 0.5) { c.a = 1.0; }
     var rgb = c.rgb;
+    if (u.post2.z > 0.0) { rgb = rgb + bloom(in.uv) * u.post2.z * 2.2; }
     if (u.flags.z > 0.5) { rgb = grade(rgb, in.uv, in.pos.y); }
     if (u.flags.x > 0.5) { rgb = to_linear(rgb); }
     // texels are premultiplied (the overlay) or opaque
