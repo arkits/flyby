@@ -17,7 +17,6 @@ mod shell;
 
 use crate::aurora::smoke::{ARS_RIBBONSMOKE, ARS_SOLIDSMOKE, ARS_TRAILSMOKE, ARS_WIRESMOKE};
 use crate::flyby::{window_size_for_screen, Clock, DrawFlags, FlyBy};
-use crate::impulse::raster::Backend;
 use crate::ui::{Canvas, Fonts, Pointer, Rgba, Ui, UiState};
 use cvar::{Binds, Cvar, Kind};
 use metrics::{Metrics, Sample};
@@ -488,6 +487,9 @@ impl Engine {
                 self.config_dirty = true;
                 self.print("Config will be saved.", Tone::Dim);
             }
+            // Retired setting (the engine always uses the screensaver's
+            // back end); ignore it in old config files.
+            "mat_renderer" => {}
             "quit" | "exit" => {
                 if self.can_quit {
                     self.quit = true;
@@ -585,12 +587,6 @@ impl Engine {
 
     /// Push cvar values into the simulation.
     fn apply(&mut self) {
-        let backend = match self.get("mat_renderer") as usize {
-            1 => Backend::Dib,
-            2 => Backend::OpenGl,
-            _ => Backend::ScreenSaver,
-        };
-        self.fb.gfx.r.backend = backend;
         let smoke = match self.get("smoke_style") as usize {
             1 => ARS_SOLIDSMOKE,
             2 => ARS_WIRESMOKE,
@@ -910,7 +906,7 @@ mod tests {
     #[test]
     fn config_round_trip() {
         let (mut a, _) = engine(64, 48);
-        a.exec("mat_renderer opengl; mat_brightness 1.35; cl_showperf 2; bind Q \"nextshow\"; unbind T");
+        a.exec("mat_colormode sepia; mat_brightness 1.35; cl_showperf 2; bind Q \"nextshow\"; unbind T");
         let text = a.config_text();
         let (mut b, _) = engine(64, 48);
         b.exec(&text);

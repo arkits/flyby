@@ -71,7 +71,6 @@ impl Cvar {
     }
 }
 
-pub const RENDERERS: &[&str] = &["screensaver", "dib", "opengl"];
 pub const RESOLUTION_SCALES: &[&str] = &["auto", "100", "75", "50", "33", "25"];
 pub const FILTERS: &[&str] = &["nearest", "bilinear"];
 pub const COLOR_MODES: &[&str] = &["normal", "mono", "sepia", "nightvision", "amber"];
@@ -88,12 +87,6 @@ pub fn registry() -> Vec<Cvar> {
     };
     vec![
         // Video
-        c(
-            "mat_renderer",
-            Kind::Enum(RENDERERS),
-            0.0,
-            "2D back end: screensaver (WinG), dib (FLYBY2.exe) or opengl (FLYBY2GL.exe)",
-        ),
         c(
             "mat_resolution_scale",
             Kind::Enum(RESOLUTION_SCALES),
@@ -328,7 +321,6 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("Slower", "stepvar host_timescale -0.25", "-"),
     ("Faster", "stepvar host_timescale 0.25", "="),
     ("Normal speed", "host_timescale 1", "BACKSPACE"),
-    ("Cycle renderer", "incrementvar mat_renderer 0 2 1", "R"),
     ("Cycle colour mode", "incrementvar mat_colormode 0 4 1", "M"),
     ("Toggle scanlines", "toggle mat_scanlines", "L"),
 ];

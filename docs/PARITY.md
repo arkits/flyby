@@ -13,9 +13,10 @@ and is kept outside the ported code:
   *presented copy* of the frame.  `Raster::fb` is untouched, so `--dump` and
   the golden tests still see the original renderer's output.  With default
   settings the presented copy is `Raster::fb` verbatim.
-* Options map onto things the port already has: the three original 2D back
-  ends (`mat_renderer`), the `FLYBY.INF` smoke styles (`smoke_style`), the
-  T key's TIFF render.  Display-side options (render scale, upscale filter,
+* Options map onto things the port already has: the `FLYBY.INF` smoke
+  styles (`smoke_style`) and the T key's TIFF render.  The app always draws
+  with the screensaver's 2D back end; the DIB and OpenGL back ends are only
+  used by the standalone programs (`--app standalone|standalone-gl`).  Display-side options (render scale, upscale filter,
   brightness, contrast, colour grading, vignette, scanlines) act only on the
   presented copy.
 * `DrawFlags` (`r_drawsky`, `r_drawfield`, `r_drawgrid`, `r_drawaircraft`,

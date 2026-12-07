@@ -1,13 +1,15 @@
-//! Glyph cache over the embedded DejaVu Sans faces (a free stand-in for the
-//! Verdana/Tahoma look of Source's VGUI).  Glyphs are rasterised by
-//! `fontdue` on first use and kept as 8-bit coverage masks.
+//! Glyph cache over the embedded Tahoma face (Wine's metric-compatible
+//! Tahoma replacement, as Microsoft's Tahoma cannot be redistributed); VGUI
+//! used Tahoma throughout.  Glyphs are rasterised by `fontdue` on first use
+//! and kept as 8-bit coverage masks.  Wine's bold Tahoma only has regular
+//! outlines (it targets bitmap rendering), so bold is synthesised from the
+//! regular outlines by widening strokes, as FreeType's emboldening does.
 
 use std::collections::HashMap;
 
 use fontdue::{Font, FontSettings, Metrics};
 
-const REGULAR: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
-const BOLD: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-Bold.ttf");
+const REGULAR: &[u8] = include_bytes!("../../assets/fonts/WineTahoma.ttf");
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Face {
@@ -21,7 +23,7 @@ pub struct Glyph {
 }
 
 pub struct Fonts {
-    faces: [Font; 2],
+    font: Font,
     cache: HashMap<(Face, char, u32), Glyph>,
 }
 
@@ -38,15 +40,14 @@ fn size_key(px: f32) -> u32 {
 
 impl Fonts {
     pub fn new() -> Self {
-        let load = |b: &[u8]| Font::from_bytes(b, FontSettings::default()).expect("embedded font");
         Fonts {
-            faces: [load(REGULAR), load(BOLD)],
+            font: Font::from_bytes(REGULAR, FontSettings::default()).expect("embedded font"),
             cache: HashMap::new(),
         }
     }
 
-    fn font(&self, f: Face) -> &Font {
-        &self.faces[f as usize]
+    fn font(&self, _f: Face) -> &Font {
+        &self.font
     }
 
     /// Ascent and descent (positive) in pixels.
@@ -63,7 +64,10 @@ impl Fonts {
             if self.cache.len() > 6000 {
                 self.cache.clear();
             }
-            let (m, cov) = self.faces[f as usize].rasterize(ch, key.2 as f32 / 4.0);
+            let (mut m, mut cov) = self.font.rasterize(ch, key.2 as f32 / 4.0);
+            if f == Face::Bold {
+                (m, cov) = embolden(m, &cov, key.2 as f32 / 4.0);
+            }
             self.cache.insert(key, Glyph { m, cov });
         }
         &self.cache[&key]
@@ -86,4 +90,44 @@ impl Fonts {
         }
         w
     }
+}
+
+/// Stroke widening for synthetic bold: each row of the coverage mask is
+/// dilated to the right by `px / 14` pixels (fractional last step), and the
+/// advance grows by the same amount.
+fn embolden(m: Metrics, cov: &[u8], px: f32) -> (Metrics, Vec<u8>) {
+    let s = (px / 14.0).max(0.6);
+    let whole = s.floor() as usize;
+    let frac = s - whole as f32;
+    let extra = whole + usize::from(frac > 0.0);
+    if m.width == 0 || extra == 0 {
+        return (m, cov.to_vec());
+    }
+    let nw = m.width + extra;
+    let mut out = vec![0u8; nw * m.height];
+    for y in 0..m.height {
+        let src = &cov[y * m.width..(y + 1) * m.width];
+        let dst = &mut out[y * nw..(y + 1) * nw];
+        for x in 0..nw {
+            let at = |i: isize| -> f32 {
+                if i >= 0 && (i as usize) < m.width {
+                    src[i as usize] as f32
+                } else {
+                    0.0
+                }
+            };
+            let mut v = 0.0f32;
+            for k in 0..=whole {
+                v = v.max(at(x as isize - k as isize));
+            }
+            if frac > 0.0 {
+                v = v.max(at(x as isize - whole as isize - 1) * frac);
+            }
+            dst[x] = v as u8;
+        }
+    }
+    let mut nm = m;
+    nm.width = nw;
+    nm.advance_width += s;
+    (nm, out)
 }

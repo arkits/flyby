@@ -14,8 +14,7 @@ engine shell styled after Source's VGUI (Half-Life 2 era):
 * every option is a **console variable** (`cl_showfps 1`, `smoke_style wire`,
   `host_timescale 2`, …), keys are **bindable** (`bind K "toggle
   r_drawsmoke"`), and settings persist as a config file of commands;
-* **graphics options**: the original 2D back end to rasterise with
-  (screensaver / DIB / OpenGL), render resolution scale with nearest or
+* **graphics options**: render resolution scale with nearest or
   bilinear upscaling, frame-rate limit, brightness/contrast, colour grading,
   vignette, scanlines, and toggles for sky, airfield, grid, aircraft, smoke
   and vapour;
@@ -41,8 +40,8 @@ presented frame is the shipped screensaver's.
 | F | FPS counter | G | performance graph |
 | H | telemetry HUD | C / 1–4 | smoke style |
 | K | smoke on/off | V | vapour trails |
-| − / = / Backspace | slower / faster / normal speed | R | cycle renderer |
-| M | colour grading | L | scanlines |
+| − / = / Backspace | slower / faster / normal speed | M | colour grading |
+| L | scanlines | | |
 
 All of these are rebindable on Options › Keyboard or with `bind`.  The standalone programs (`FLYBY2.exe` and its OpenGL build
 `FLYBY2GL.exe`) are ported in full as well and verified against the
@@ -146,7 +145,7 @@ Status:
   and frames where the original runs out of scratch memory.  Every TIFF render
   compared is byte-identical.  The golden test covers 12 screensaver frames,
   11 app frames and 7 TIFF renders, and also passes on Linux and in wasm.
-* The app's additions (T render, smoke style, time scale, back-end choice)
+* The app's additions (T render, smoke style, time scale)
   reuse those verified code paths on the screensaver; the engine shell only
   draws on the presented copy of the frame, and `--dump` still captures the
   original renderer's framebuffer.
@@ -162,7 +161,7 @@ that cannot be verified from source alone.
 ```
 src/            the port (library + native binary + wasm entry points)
 web/            static browser host
-assets/         data extracted from FLYBY2 (+ original licence), UI fonts (DejaVu Sans)
+assets/         data extracted from FLYBY2 (+ original licence), UI font (Wine's Tahoma clone)
 tests/          asset loading and golden-frame tests
 tools/          extraction script and the C reference harness
 docs/PARITY.md  parity notes and known deviations
@@ -173,5 +172,7 @@ docs/PARITY.md  parity notes and known deviations
 The original FLYBY2 sources and data are Copyright 2022 Soji Yamakawa and
 distributed under the BSD 3-Clause licence reproduced in
 [`assets/LICENSE-FLYBY2`](assets/LICENSE-FLYBY2).  This port is offered under
-the same terms.  The UI font is a Latin subset of DejaVu Sans (Bitstream Vera
-licence, [`assets/fonts/LICENSE-DejaVu`](assets/fonts/LICENSE-DejaVu)).
+the same terms.  The UI font is a Latin subset of Wine's Tahoma replacement
+(LGPL 2.1, [`assets/fonts/LICENSE-WineTahoma`](assets/fonts/LICENSE-WineTahoma)),
+a metric-compatible stand-in for Microsoft Tahoma, which cannot be
+redistributed.

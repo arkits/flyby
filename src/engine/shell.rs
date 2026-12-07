@@ -66,7 +66,6 @@ const COMMAND_NAMES: &[&str] = &[
 /// Human-readable name of a cvar (notifications).
 pub fn cvar_label(name: &str) -> &'static str {
     match name {
-        "mat_renderer" => "Renderer",
         "mat_resolution_scale" => "Render resolution",
         "mat_filter" => "Upscale filter",
         "mat_brightness" => "Brightness",
@@ -93,11 +92,6 @@ pub fn cvar_label(name: &str) -> &'static str {
     }
 }
 
-const RENDERER_NAMES: &[&str] = &[
-    "Screensaver (WinG)",
-    "Software DIB (FLYBY2.exe)",
-    "OpenGL (FLYBY2GL.exe)",
-];
 const RES_NAMES: &[&str] = &["Automatic", "100% (native)", "75%", "50%", "33%", "25%"];
 const FILTER_NAMES: &[&str] = &["Nearest (sharp pixels)", "Bilinear (smooth)"];
 const COLOR_NAMES: &[&str] = &["Normal", "Monochrome", "Sepia", "Night vision", "Amber CRT"];
@@ -121,7 +115,6 @@ pub fn cvar_pretty(c: &Cvar) -> String {
     let i = c.value as usize;
     let pick = |names: &[&str]| names.get(i).copied().unwrap_or("?").to_string();
     match c.name {
-        "mat_renderer" => pick(RENDERER_NAMES),
         "mat_resolution_scale" => pick(RES_NAMES),
         "mat_filter" => pick(FILTER_NAMES),
         "mat_colormode" => pick(COLOR_NAMES),
@@ -498,8 +491,7 @@ impl Shell {
         let lw =
             ui.c.text_glow(x, y, "FLYBY", Face::Bold, big, WHITE, Rgba(255, 255, 255, 26));
         ui.c.text(x + lw + 4.0, y - big * 0.04, "2", Face::Bold, big * 0.52, ORANGE);
-        y += ui.c.line_height(Face::Bold, big) + 2.0;
-        spaced(ui, x + 3.0, y, "BLUE  IMPULSE  AIRSHOW", 11.5, Rgba(200, 200, 200, 170));
+        y += ui.c.line_height(Face::Bold, big);
 
         // Menu entries
         let mut y = (h * 0.52).max(y + 50.0);
@@ -553,22 +545,9 @@ impl Shell {
 
         // Footer
         let t = e.fb.telemetry();
-        let foot = format!(
-            "seed {}   ·   {}   ·   {}   ·   {}",
-            e.seed,
-            t.aircraft,
-            t.maneuver,
-            RENDERER_NAMES[e.get("mat_renderer") as usize]
-        );
+        let foot = format!("seed {}   ·   {}   ·   {}", e.seed, t.aircraft, t.maneuver);
         let fw = ui.c.measure(&foot, Face::Regular, FONT_SMALL);
         ui.text(w - fw - 16.0, h - 24.0, &foot, FONT_SMALL, Rgba(200, 200, 200, 140));
-        ui.text(
-            16.0,
-            h - 24.0,
-            "FLYBY2 by Soji Yamakawa  ·  Rust engine port",
-            FONT_SMALL,
-            Rgba(200, 200, 200, 120),
-        );
     }
 
     fn draw_options(&mut self, ui: &mut Ui, e: &Engine, cmds: &mut Vec<String>) {
@@ -834,8 +813,6 @@ fn hint(ui: &mut Ui, r: Rect, text: &str) {
 fn page_video(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect) {
     let mut y = r.y;
     let sp = 36.0;
-    combo_row(ui, o, r, y, "Renderer", "mat_renderer", RENDERER_NAMES);
-    y += sp;
     combo_row(ui, o, r, y, "Render resolution", "mat_resolution_scale", RES_NAMES);
     let (rw, rh) = e.render_size_for(o.get("mat_resolution_scale") as usize);
     let cx = r.x + 190.0 + (r.w - 190.0).min(280.0) + 10.0;
@@ -854,11 +831,7 @@ fn page_video(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect) {
     slider_row(ui, o, r, y, "Contrast", "mat_contrast", 0.5, 1.5, 0.05, &|v| {
         format!("{v:.2}")
     });
-    hint(
-        ui,
-        r,
-        "The renderer picks which original 2D back end rasterises the scene.",
-    );
+    hint(ui, r, "Automatic renders the 3D view at one pixel per screen point.");
 }
 
 fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
@@ -1019,14 +992,6 @@ fn page_keyboard(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
 
 /* ------------------------------------------------------------------ */
 /* HUD                                                                 */
-
-fn spaced(ui: &mut Ui, x: f32, y: f32, t: &str, size: f32, c: Rgba) {
-    let mut cx = x;
-    for ch in t.chars() {
-        let s = ch.to_string();
-        cx += ui.c.text(cx, y, &s, Face::Bold, size, c) + size * 0.18;
-    }
-}
 
 /// An HL2-style HUD panel: label in small caps, value large with glow.
 fn hud_box(ui: &mut Ui, x: f32, y: f32, label: &str, value: &str, min_w: f32) -> f32 {
@@ -1261,15 +1226,7 @@ fn draw_perf(ui: &mut Ui, e: &Engine) {
         y += 16.0;
         let (rw, rh) = e.render_dims();
         let (sw, sh) = e.size();
-        line(
-            ui,
-            &mut y,
-            &format!(
-                "render {rw}×{rh} → {sw}×{sh}   {}",
-                cvar::RENDERERS[e.get("mat_renderer") as usize]
-            ),
-            OFF_WHITE,
-        );
+        line(ui, &mut y, &format!("render {rw}×{rh}  display {sw}×{sh}"), OFF_WHITE);
         let t = e.fb.telemetry();
         line(
             ui,
