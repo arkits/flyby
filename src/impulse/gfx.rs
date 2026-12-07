@@ -26,6 +26,13 @@ pub enum ObjKind {
         nom_sw: bool,
         nom: Point,
     },
+    /// `BIOBJ_RPOLYGON` (`BiInsRoundPolyg`, used by solid smoke)
+    RPolygon {
+        clip: bool,
+        cen: Point,
+        p: Vec<Point>,
+        n: Vec<Point>,
+    },
     SrfModel {
         clip: bool,
         axs: AxisF,
@@ -542,6 +549,62 @@ impl Gfx {
         }
     }
 
+    /// `BiInsRoundPolyg`: a polygon with per-vertex normals.  Note the
+    /// original keeps its scratch allocation when the object allocation
+    /// fails (it returns without `BiPopTmpStack`).
+    pub fn ins_round_polyg(&mut self, p: &[Point], n: &[Point], col: &Color) {
+        let np = p.len();
+        let (ptr, ok) = self.r.tmp.push(self.r.tmp.lay.bipoint * np * 2);
+        if !ok || np == 0 {
+            return;
+        }
+        let (lp, cen, bbox) = self.make_local(p);
+        let (inside, clip) = self.bbox_inside_viewport(&bbox);
+        if inside {
+            let ln: Vec<Point> = n.iter().map(|v| rot_fast_l2g(v, &self.cnv_axs.t)).collect();
+            self.new_3d_object(
+                self.r.tmp.lay.obj_rpolygon,
+                cen.z,
+                *col,
+                ObjKind::RPolygon {
+                    clip,
+                    cen,
+                    p: lp,
+                    n: ln,
+                },
+            );
+            return;
+        }
+        self.r.tmp.pop(ptr);
+    }
+
+    /// `BiFlushDrawRpolyg`: flat-shaded with the first vertex normal.
+    fn flush_draw_rpolyg(&mut self, clip: bool, cen: &Point, p: &[Point], n: &[Point], c: &Color) {
+        let shad = if self.shad_mode {
+            self.shad_color(c, cen, &n[0])
+        } else {
+            *c
+        };
+        let np = p.len();
+        if !clip {
+            let (ptr, ok) = self.r.tmp.push(self.r.tmp.lay.bipoints * np);
+            if ok {
+                let s: Vec<PointS> = p.iter().map(|q| project(q, &self.prj)).collect();
+                self.r.draw_polyg_2d(&s, &shad);
+                self.r.tmp.pop(ptr);
+            }
+        } else {
+            let (ptr, qok) = self.r.tmp.push(self.r.tmp.lay.bipoint * np * 2);
+            let sok = self.r.tmp.get(self.r.tmp.lay.bipoints * np * 2);
+            if qok && sok {
+                let q = near_clip_polyg(p, self.prj.nearz);
+                let s: Vec<PointS> = q.iter().map(|v| project(v, &self.prj)).collect();
+                self.r.draw_polyg_2d(&s, &shad);
+                self.r.tmp.pop(ptr);
+            }
+        }
+    }
+
     /// `BiFlushBuffer`
     pub fn flush_buffer(&mut self) {
         let objs = std::mem::take(&mut self.objs);
@@ -557,6 +620,7 @@ impl Gfx {
                     nom_sw,
                     nom,
                 } => self.flush_draw_polyg(*clip, cen, p, *nom_sw, nom, &o.col),
+                ObjKind::RPolygon { clip, cen, p, n } => self.flush_draw_rpolyg(*clip, cen, p, n, &o.col),
                 ObjKind::SrfModel { clip, axs, mdl } => self.flush_draw_srf(mdl, axs, *clip),
                 ObjKind::Pict2 { clip, axs, pc2 } => self.flush_draw_pc2(pc2, axs, *clip),
             }

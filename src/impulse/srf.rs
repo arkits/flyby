@@ -35,6 +35,11 @@ const SRF_CMD: &[&str] = &["BLK", "EBK", "R", "V", "F", "B", "E"];
 const PLG_CMD: &[&str] = &["BLK", "EBK", "C", "N", "V", "B", "E"];
 
 impl Srf {
+    /// `BiLoadSrf`: the same parser fed from a file.
+    pub fn load_file(vfs: &crate::vfs::Vfs, fn_org: &str) -> Option<Srf> {
+        Self::load_from_lines(&vfs.lines(&crate::vfs::constrain_file_name(fn_org))?)
+    }
+
     /// `BiLoadSrfFromString`
     pub fn load_from_lines(lines: &[String]) -> Option<Srf> {
         let mut src = LineSourceEx::new(lines);

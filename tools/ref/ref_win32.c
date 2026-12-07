@@ -1,5 +1,7 @@
-/* Stubs for the Win32 calls made by the original screensaver back end, a
-   deterministic clock/rand, and a main() that drives the original program.
+/* Stubs for the Win32 calls made by the original back ends (screensaver and
+   standalone window app), a deterministic clock/rand, frame capture in
+   BitBlt, and scripted key presses.  The per-program main() lives in
+   ref_scsv.c / ref_app.c.
 
    Environment:
      REF_W, REF_H     screen (client) size; the original makes a (W+1)x(H+1) DIB
@@ -7,6 +9,8 @@
      REF_STEP_MS      clock() advance per call, in milliseconds
      REF_FRAMES       frame (BiSwapBuffers call) to capture
      REF_OUT          output .ppm path
+     REF_KEYS         app only: "F:VK,F:VK,..." delivers WM_KEYDOWN VK in the
+                      BiUpdateDevice call that follows the F-th frame
 */
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,15 +22,15 @@
 char szAppName[40];
 HINSTANCE hMainInstance;
 
-static int refW = 640, refH = 480, refFrames = 1, refStep = 16;
-static unsigned refSeed = 1;
-static const char *refOut = "ref.ppm";
+int refW = 640, refH = 480, refFrames = 1, refStep = 16;
+unsigned refSeed = 1;
+const char *refOut = "ref.ppm";
 
 static unsigned char *dibBits;
 static int dibW, dibH, dibBpp;
-static int frameCount;
+int frameCount;
 
-static int envi(const char *n, int d) { const char *v = getenv(n); return v ? atoi(v) : d; }
+int envi(const char *n, int d) { const char *v = getenv(n); return v ? atoi(v) : d; }
 
 /* ---- Microsoft CRT rand ---- */
 static unsigned holdrand = 1;
@@ -64,7 +68,31 @@ UINT GetPaletteEntries(HPALETTE p, UINT s, UINT n, PALETTEENTRY *e) { memset(e, 
 HPALETTE CreatePalette(const LOGPALETTE *l) { return (HPALETTE)1; }
 HPEN CreatePen(int s, int w, COLORREF c) { return (HPEN)1; }
 HGDIOBJ SelectObject(HDC dc, HGDIOBJ o) { return o; }
-BOOL PeekMessage(MSG *m, HWND w, UINT a, UINT b, UINT r) { return 0; }
+/* Scripted WM_KEYDOWN delivery (REF_KEYS). */
+static int keyFrame[256], keyVk[256], nKeys = -1, keyNext;
+static void loadKeys(void)
+{
+	const char *s = getenv("REF_KEYS");
+	nKeys = 0;
+	while (s && *s && nKeys < 256) {
+		keyFrame[nKeys] = atoi(s);
+		s = strchr(s, ':');
+		if (!s) break;
+		keyVk[nKeys++] = atoi(++s);
+		s = strchr(s, ',');
+		if (s) s++;
+	}
+}
+BOOL PeekMessage(MSG *m, HWND w, UINT a, UINT b, UINT r)
+{
+	if (nKeys < 0) loadKeys();
+	if (keyNext < nKeys && keyFrame[keyNext] <= frameCount) {
+		m->hwnd = w; m->message = WM_KEYDOWN; m->wParam = keyVk[keyNext]; m->lParam = 0;
+		keyNext++;
+		return 1;
+	}
+	return 0;
+}
 BOOL TranslateMessage(const MSG *m) { return 0; }
 LRESULT DispatchMessage(const MSG *m) { return 0; }
 BOOL GetKeyboardState(BYTE *k) { memset(k, 0, 256); return 1; }
@@ -92,11 +120,10 @@ HBITMAP CreateDIBSection(HDC dc, const BITMAPINFO *b, UINT u, void **bits, HANDL
 	return (HBITMAP)dibBits;
 }
 
-/* BiSwapBuffers ends in BitBlt: capture the requested frame from the DIB. */
-BOOL BitBlt(HDC d, int x, int y, int w, int h, HDC s, int sx, int sy, DWORD rop)
+/* Write the DIB's top-left refW x refH as a PPM. */
+void refDump(void)
 {
-	frameCount++;
-	if (frameCount >= refFrames) {
+	{
 		int stride = ((dibW + 3) / 4) * 4 * dibBpp / 8, i, j;
 		FILE *fp = fopen(refOut, "wb");
 		fprintf(fp, "P6\n%d %d\n255\n", refW, refH);
@@ -112,26 +139,48 @@ BOOL BitBlt(HDC d, int x, int y, int w, int h, HDC s, int sx, int sy, DWORD rop)
 		}
 		fclose(fp);
 		printf("wrote %s: %d frames\n", refOut, frameCount);
+	}
+}
+
+/* BiSwapBuffers ends in BitBlt: capture the requested frame from the DIB. */
+BOOL BitBlt(HDC d, int x, int y, int w, int h, HDC s, int sx, int sy, DWORD rop)
+{
+	frameCount++;
+	if (frameCount >= refFrames) {
+		refDump();
 		exit(0);
 	}
 	return 1;
 }
 
-LRESULT CALLBACK ScreenSaverProc(HWND w, UINT msg, WPARAM wPara, LPARAM lPara);
-extern int ScSvInitialize(void);
-extern int ScSvMain(void);
 
-int main(void)
+/* ---- additional stubs used by the standalone app back end ---- */
+static WNDPROC appWndProc;
+HINSTANCE GetModuleHandle(LPCSTR n) { return (HINSTANCE)1; }
+HWND CreateWindow(LPCSTR c, LPCSTR n, DWORD st, int x, int y, int w, int h, HWND p, HMENU m, HINSTANCE i, void *q) { return (HWND)2; }
+HICON LoadIcon(HINSTANCE i, LPCSTR n) { return (HICON)1; }
+HCURSOR LoadCursor(HINSTANCE i, LPCSTR n) { return (HCURSOR)1; }
+WORD RegisterClass(const WNDCLASS *c) { appWndProc = c->lpfnWndProc; return 1; }
+int GetSystemMetrics(int i) { return i == SM_CXSCREEN ? 1920 : 1080; }
+BOOL AdjustWindowRect(RECT *r, DWORD style, BOOL menu) { return 1; }
+HMENU GetSystemMenu(HWND w, BOOL revert) { return (HMENU)1; }
+BOOL AppendMenu(HMENU m, UINT f, UINT id, LPCSTR s) { return 1; }
+DWORD CheckMenuItem(HMENU m, UINT id, UINT f) { return 0; }
+BOOL IsDialogMessage(HWND w, MSG *m) { return 0; }
+LRESULT DefWindowProc(HWND w, UINT m, WPARAM wp, LPARAM lp) { return 0; }
+void PostQuitMessage(int c) {}
+BOOL RedrawWindow(HWND w, const RECT *r, void *rgn, UINT f) { return 1; }
+DWORD GetModuleFileName(HINSTANCE i, char *buf, DWORD n) { strncpy(buf, "FLYBY2.exe", n); return 10; }
+int GetObject(HGDIOBJ o, int n, void *buf) { return 0; }
+int MulDiv(int a, int b, int c) { return (int)(((int64_t)a * b) / c); }
+UINT SetTextAlign(HDC dc, UINT a) { return 0; }
+
+/* After the window is shown, deliver WM_SIZE for the requested client size
+   (as if the user had resized the 640x480 window before the first frame). */
+BOOL ShowWindow(HWND w, int cmd)
 {
-	refW = envi("REF_W", 640);
-	refH = envi("REF_H", 480);
-	refFrames = envi("REF_FRAMES", 1);
-	refStep = envi("REF_STEP_MS", 16);
-	refSeed = (unsigned)envi("REF_SEED", 1);
-	if (getenv("REF_OUT")) refOut = getenv("REF_OUT");
-
-	ScreenSaverProc((HWND)1, WM_CREATE, 0, 0); /* BiOpenWindowForScreenSaver */
-	ScSvInitialize();
-	ScSvMain();                                 /* runs until BitBlt exits */
-	return 0;
+	if (cmd == SW_SHOWNORMAL && appWndProc && (refW != 640 || refH != 480)) {
+		appWndProc(w, WM_SIZE, 0, (LPARAM)((refW & 0xffff) | ((refH & 0xffff) << 16)));
+	}
+	return 1;
 }

@@ -12,6 +12,9 @@ It regenerates:
                              screensaver embeds and loads via
                              LoadEmbeddedFile()).  One C string per line, with
                              C escapes decoded.
+  assets/standalone/*        the data files shipped next to FLYBY2.exe in
+                             FLYBY2/binary (FLYBY.INF, *.FLD, *.SRF, *.PC2,
+                             *.TER), copied byte for byte.
   src/impulse/tables.rs      BiPow60Tab[1025] and BiUnitTab[4096] from
                              FLYBY2/impulse/src/icalctab.c, kept as f32 because
                              the C initialisers are float literals (`...F`).
@@ -55,6 +58,16 @@ def extract_data(src_root, out_dir):
     return names
 
 
+def copy_standalone(src_root, out_dir):
+    import shutil
+    src = os.path.join(src_root, "binary")
+    os.makedirs(out_dir, exist_ok=True)
+    names = sorted(n for n in os.listdir(src) if n.upper().endswith((".INF", ".FLD", ".SRF", ".PC2", ".TER")))
+    for n in names:
+        shutil.copyfile(os.path.join(src, n), os.path.join(out_dir, n))
+    return names
+
+
 def extract_tables(src_root, out_path):
     path = os.path.join(src_root, "impulse", "src", "icalctab.c")
     with open(path, "r", encoding="latin-1") as f:
@@ -94,6 +107,8 @@ def main():
     names = extract_data(src_root, os.path.join(repo, "assets", "screensaver"))
     for n, c in names:
         print("{:10s} {:6d} lines".format(n, c))
+    names = copy_standalone(src_root, os.path.join(repo, "assets", "standalone"))
+    print("standalone: %d files" % len(names))
     extract_tables(src_root, os.path.join(repo, "src", "impulse", "tables.rs"))
     print("tables written")
 

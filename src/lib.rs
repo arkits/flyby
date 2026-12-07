@@ -9,7 +9,8 @@
     clippy::approx_constant,
     clippy::needless_range_loop,
     clippy::neg_cmp_op_on_partial_ord,
-    clippy::manual_range_contains
+    clippy::manual_range_contains,
+    clippy::too_many_arguments
 )]
 
 pub mod assets;
@@ -18,6 +19,7 @@ pub mod flyby;
 pub mod impulse;
 pub mod present;
 pub mod rng;
+pub mod vfs;
 
 #[cfg(target_arch = "wasm32")]
 mod web;

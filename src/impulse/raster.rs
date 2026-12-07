@@ -29,11 +29,12 @@ pub struct Layout {
     pub obj_polygon: usize,
     pub obj_srfmodel: usize,
     pub obj_pict2: usize,
+    pub obj_rpolygon: usize,
 }
 
 impl Layout {
     /// 32-bit MSVC: BIOBJECT core 48 bytes; union members BITWOPOINT 56,
-    /// BINPOINT 64, BISRFMODELPOS/BIPICT2POS 104.
+    /// BINPOINT 64, BISRFMODELPOS/BIPICT2POS 104, BINPNTNOM 40.
     pub const MSVC_X86: Layout = Layout {
         bipoint: 24,
         bipoints: 8,
@@ -42,9 +43,10 @@ impl Layout {
         obj_polygon: 48 + 64,
         obj_srfmodel: 48 + 104,
         obj_pict2: 48 + 104,
+        obj_rpolygon: 48 + 40,
     };
     /// x64 MSVC (LLP64): BIOBJECT core 64 bytes; BINPOINT 72; BITWOPOINT 56;
-    /// BISRFMODELPOS 104.
+    /// BISRFMODELPOS 104; BINPNTNOM 48.
     pub const MSVC_X64: Layout = Layout {
         bipoint: 24,
         bipoints: 8,
@@ -53,6 +55,7 @@ impl Layout {
         obj_polygon: 64 + 72,
         obj_srfmodel: 64 + 104,
         obj_pict2: 64 + 104,
+        obj_rpolygon: 64 + 48,
     };
 }
 
@@ -140,6 +143,20 @@ pub struct Raster {
     pub clip_lup: PointS,
     pub clip_rdw: PointS,
     pub tmp: TmpStack,
+    /// Which machine-dependent module is emulated.
+    pub backend: Backend,
+}
+
+/// The two software back ends FLYBY2 ships with.  They share the WildCat
+/// rasteriser but differ in small, visible ways.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// `impulse/src/winscsv/iwinscsv.c` (the screensaver).
+    ScreenSaver,
+    /// `impulse/src/win32dib/iwin95di.c` (the standalone `FLYBY2.exe`):
+    /// `BiDrawPolyg2D` first plots vertex 0 with `WcPset`, `BiDrawRect2D`
+    /// orders its corners, and `BiDrawString2D` draws text.
+    Dib,
 }
 
 impl Raster {
@@ -158,6 +175,7 @@ impl Raster {
             clip_lup: PointS::new(0, 0),
             clip_rdw: PointS::new(32767, 32767),
             tmp: TmpStack::new(0x20000),
+            backend: Backend::ScreenSaver,
         }
     }
 
@@ -234,9 +252,9 @@ impl Raster {
         }
     }
 
-    /// `WcPset`.  In the original the 16-bpp branch is inverted (it writes an
-    /// 8-bit palette index); FLYBY2's data never draws points, so this writes
-    /// the 16-bit colour instead.
+    /// `WcPset`.  The screensaver's copy has the 8/16-bpp branches swapped,
+    /// but it never draws points; the DIB back end's copy (which plots polygon
+    /// vertex 0) writes the 16-bit colour as here.
     pub fn wc_pset(&mut self, x: i32, y: i32, col: &Color) {
         let c = color_index16(col);
         self.put(x, y, c);
@@ -633,6 +651,14 @@ impl Raster {
         self.reset_clip_scrn_rect(org);
     }
 
+    /// `BiDrawString2D` (DIB back end; the screensaver never draws text).
+    pub fn draw_string_2d(&mut self, s: &PointS, text: &str, c: &Color) {
+        if self.backend == Backend::Dib && self.in_bound(s) {
+            let col = color_index16(c);
+            super::font::text_out(s.x, s.y, text, |x, y| self.put(x, y, col));
+        }
+    }
+
     /// `BiDrawPset2D`
     pub fn draw_pset_2d(&mut self, s: &PointS, c: &Color) {
         if self.in_bound(s) {
@@ -642,16 +668,28 @@ impl Raster {
 
     /// `BiDrawPolyg2D`
     pub fn draw_polyg_2d(&mut self, s: &[PointS], c: &Color) {
+        let dib = self.backend == Backend::Dib;
         if s.iter().all(|p| self.in_bound(p)) {
-            // WcSetRegion's result is ignored: WcPaintRegion always runs.
-            self.wc_set_region(s);
-            self.wc_paint_region(c);
+            if dib {
+                if !s.is_empty() {
+                    self.wc_pset(s[0].x, s[0].y, c);
+                    self.wc_set_region(s);
+                    self.wc_paint_region(c);
+                }
+            } else {
+                // WcSetRegion's result is ignored: WcPaintRegion always runs.
+                self.wc_set_region(s);
+                self.wc_paint_region(c);
+            }
             return;
         }
         let (stk, ok) = self.tmp.push(self.tmp.lay.bipoints * s.len() * 4);
         let org = self.set_clip_scrn_rect();
         if ok {
             if let Some(clipped) = self.clip_polyg_scrn(s) {
+                if dib {
+                    self.wc_pset(clipped[0].x, clipped[0].y, c);
+                }
                 self.wc_set_region(&clipped);
                 self.wc_paint_region(c);
             }
@@ -663,7 +701,13 @@ impl Raster {
     /// `BiDrawRect2D`
     pub fn draw_rect_2d(&mut self, s1: &PointS, s2: &PointS, c: &Color) {
         if self.in_bound(s1) && self.in_bound(s2) {
-            self.wc_rect(s1.x, s1.y, s2.x, s2.y, c);
+            if self.backend == Backend::Dib {
+                let (x1, y1) = (s1.x.min(s2.x), s1.y.min(s2.y));
+                let (x2, y2) = (s1.x.max(s2.x), s1.y.max(s2.y));
+                self.wc_rect(x1, y1, x2, y2, c);
+            } else {
+                self.wc_rect(s1.x, s1.y, s2.x, s2.y, c);
+            }
         } else {
             let mut a1 = PointS::new(s1.x.min(s2.x), s1.y.min(s2.y));
             let mut a2 = PointS::new(s1.x.max(s2.x), s1.y.max(s2.y));

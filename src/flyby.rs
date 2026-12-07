@@ -1,4 +1,6 @@
-//! The screensaver program itself: `flyby2_s/flyby2_s.c`.
+//! The two FLYBY2 programs: the screensaver (`flyby2_s/flyby2_s.c`) and the
+//! standalone window app (`flyby2/FLYBY.C`).  They share everything except
+//! data loading, `PassedTime`, keyboard handling and the smoke code.
 //!
 //! The C program is a set of nested blocking loops (`FlyByMain` ->
 //! `FlyByShow` -> `FlyByStraight`/... -> `FlyByAhead`/`FlyByPitch`/...), each
@@ -8,6 +10,7 @@
 //! precisely one innermost-loop iteration (plus any non-drawing work that the
 //! C code performs between two `DrawScreen` calls).
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use crate::assets;
@@ -16,9 +19,130 @@ use crate::impulse::calc::pitch_up;
 use crate::impulse::calc::vector_to_head_pitch;
 use crate::impulse::field::Field;
 use crate::impulse::gfx::Gfx;
+use crate::impulse::raster::Backend;
 use crate::impulse::srf::Srf;
+use crate::impulse::text::{arguments, atof, command_number, LineSource};
 use crate::impulse::types::*;
 use crate::rng::MsvcRand;
+use crate::vfs::Vfs;
+
+/// Which original program is being run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// `flyby2_s.scr`
+    ScreenSaver,
+    /// `FLYBY2.exe` (software DIB build)
+    Standalone,
+}
+
+/// Blue Impulse key codes (`BIKEY_*`) used by `FLYBY.C`.
+pub const BIKEY_NULL: i32 = 0;
+pub const BIKEY_T: i32 = 42;
+pub const BIKEY_X: i32 = 46;
+
+/// `BiDeviceInitialize` (`win32dib/iwinapi.c`): `BiDeviceMatchKey(kc,vk)`
+/// pairs in call order; a later pair for the same virtual key wins.
+const KEY_MATCH: &[(i32, u8)] = &[
+    (1, 0x23),
+    (2, 0),
+    (3, 0x70),
+    (4, 0x71),
+    (5, 0x72),
+    (6, 0x73),
+    (7, 0x74),
+    (8, 0x75),
+    (9, 0x76),
+    (10, 0x77),
+    (11, 0x78),
+    (12, 0x79),
+    (13, b'0'),
+    (14, b'1'),
+    (15, b'2'),
+    (16, b'3'),
+    (17, b'4'),
+    (18, b'5'),
+    (19, b'6'),
+    (20, b'7'),
+    (21, b'8'),
+    (22, b'9'),
+    (23, b'A'),
+    (24, b'B'),
+    (25, b'C'),
+    (26, b'D'),
+    (27, b'E'),
+    (28, b'F'),
+    (29, b'G'),
+    (30, b'H'),
+    (31, b'I'),
+    (32, b'J'),
+    (33, b'K'),
+    (34, b'L'),
+    (35, b'M'),
+    (36, b'N'),
+    (37, b'O'),
+    (38, b'P'),
+    (39, b'Q'),
+    (40, b'R'),
+    (41, b'S'),
+    (42, b'T'),
+    (43, b'U'),
+    (44, b'V'),
+    (45, b'W'),
+    (46, b'X'),
+    (47, b'Y'),
+    (48, b'Z'),
+    (49, 0x20),
+    (50, 0x1B),
+    (51, 0x09),
+    (52, 0x11),
+    (53, 0x10),
+    (54, 0),
+    (55, 0x08),
+    (56, 0x0D),
+    (57, 0x24),
+    (58, 0x2E),
+    (59, 0x26),
+    (60, 0x28),
+    (61, 0x25),
+    (62, 0x27),
+    (63, 0x60),
+    (64, 0x61),
+    (65, 0x62),
+    (66, 0x63),
+    (67, 0x64),
+    (68, 0x65),
+    (69, 0x66),
+    (70, 0x67),
+    (71, 0x68),
+    (72, 0x69),
+    (73, 0x6A),
+    (74, 0x6F),
+    (75, 0x6B),
+    (76, 0x6D),
+    (77, b'='),
+    (78, 0x6E),
+    (79, 0x2D),
+    (80, 0x23),
+    (81, 0x21),
+    (82, 0x22),
+    (83, 0),
+    (84, 0),
+    (85, 0),
+    (86, 0),
+    (87, 0),
+    (88, 0),
+];
+
+/// `VkToKc[vk]`
+pub fn vk_to_kc(vk: u32) -> i32 {
+    let mut kc = 0;
+    for &(k, v) in KEY_MATCH {
+        if v as u32 == vk {
+            kc = k;
+        }
+    }
+    kc
+}
 
 /// Source of `clock()` in milliseconds (`CLOCKS_PER_SEC` is 1000 with MSVC).
 pub trait Clock {
@@ -72,6 +196,7 @@ struct Active {
 }
 
 pub struct FlyBy {
+    pub program: Program,
     pub gfx: Gfx,
     rng: MsvcRand,
     fld: Option<Field>,
@@ -98,6 +223,15 @@ pub struct FlyBy {
     layout: crate::impulse::raster::Layout,
     /// Frames drawn since start (diagnostics only).
     pub frames: u64,
+
+    /* standalone app only */
+    /// `keyBuf` of `iwinapi.c` (already converted to key codes).
+    key_buf: VecDeque<i32>,
+    help_count: i32,
+    quit_flag: bool,
+    exited: bool,
+    /// `SkPrintf` / `HtMessageBox` messages not yet shown by the host.
+    messages: Vec<String>,
 }
 
 impl FlyBy {
@@ -159,7 +293,135 @@ impl FlyBy {
             in_show: false,
             layout: crate::impulse::raster::Layout::MSVC_X64,
             frames: 0,
+            key_buf: VecDeque::new(),
+            help_count: 0,
+            quit_flag: false,
+            exited: false,
+            messages: Vec::new(),
+            program: Program::ScreenSaver,
         }
+    }
+
+    /// `main()` of `FLYBY.C`: the standalone app reading `flyby.inf` and its
+    /// data files from `vfs`.  `win_x`/`win_y` is the window's client size
+    /// (`BiOpenWindow(640,480)` unless resized); `time_scale_arg` is
+    /// `av[1]`; `seed` is `srand((long)time(NULL))`.
+    pub fn new_standalone(win_x: i32, win_y: i32, seed: u32, time_scale_arg: Option<&str>, vfs: &Vfs) -> Self {
+        let mut fb = FlyBy::new(win_x, win_y, seed);
+        fb.program = Program::Standalone;
+        fb.gfx.r.backend = Backend::Dib;
+        fb.fld = None;
+        fb.air.clear();
+        if let Some(a) = time_scale_arg {
+            let v = atof(a);
+            fb.time_scale = if 1.0 > v { 1.0 } else { v };
+        }
+        match fb.load_file(vfs) {
+            Ok(def_smoke_type) => fb.setup_smoke(def_smoke_type, SmokeFlavor::Flyby2),
+            Err(()) => fb.exited = true,
+        }
+        if !fb.exited && fb.air.is_empty() {
+            fb.messages.push("No Aircraft is specified.".to_string());
+            fb.exited = true;
+        }
+        fb
+    }
+
+    /// `LoadFile()` of `FLYBY.C`.  Returns `DefSmokeType`.
+    fn load_file(&mut self, vfs: &Vfs) -> Result<i32, ()> {
+        const SCRIPT: &[&str] = &[
+            "AIRCRAFT",
+            "FIELD",
+            "ALTITUDE",
+            "SOLIDSMOKE",
+            "WIRESMOKE",
+            "TRAILSMOKE",
+            "RIBBONSMOKE",
+        ];
+        const MAX_N_AIRCRAFT: usize = 64;
+        let mut def_smoke_type = ARS_SOLIDSMOKE;
+        let Some(lines) = vfs.lines("flyby.inf") else {
+            self.messages.push("Can't Open [flyby.inf].".to_string());
+            return Err(());
+        };
+        let mut first_warning = false;
+        let mut src = LineSource::new(&lines);
+        // fgets(str,128,fp)
+        while let Some(line) = src.get_n(127) {
+            let av = arguments(&line);
+            if av.is_empty() {
+                continue;
+            }
+            let arg1 = av.get(1).map(|s| s.as_str()).unwrap_or("");
+            match command_number(&av[0], SCRIPT) {
+                Some(0) => {
+                    if self.air.len() >= MAX_N_AIRCRAFT {
+                        if !first_warning {
+                            self.messages.push("WARNING : Too Many Aircrafts.".to_string());
+                            first_warning = true;
+                        }
+                    } else if let Some(srf) = Srf::load_file(vfs, arg1) {
+                        self.air.push(Rc::new(srf));
+                    } else {
+                        self.messages.push(format!("Can't Open {arg1}"));
+                        return Err(());
+                    }
+                }
+                Some(1) => match Field::load_file(vfs, arg1) {
+                    Some(f) => self.fld = Some(f),
+                    None => self.messages.push(format!("Can't Open {arg1}\n")),
+                },
+                Some(2) => self.altitude = atof(arg1),
+                Some(3) => def_smoke_type = ARS_SOLIDSMOKE,
+                Some(4) => def_smoke_type = ARS_WIRESMOKE,
+                Some(5) => def_smoke_type = ARS_TRAILSMOKE,
+                Some(6) => def_smoke_type = ARS_RIBBONSMOKE,
+                _ => {
+                    self.messages.push(format!("Script Error = {}", av[0]));
+                    return Err(());
+                }
+            }
+        }
+        Ok(def_smoke_type)
+    }
+
+    /// The smoke set-up at the top of `FlyByMain` (identical in both
+    /// programs apart from `DefSmokeType` and which smoke code is linked).
+    fn setup_smoke(&mut self, def_smoke_type: i32, flavor: SmokeFlavor) {
+        let mut smoke_class = SmokeClass::new();
+        let mut vapor_class = SmokeClass::new();
+        smoke_class.flavor = flavor;
+        vapor_class.flavor = flavor;
+        let stp = [1, 2, 4];
+        let bbx = [Point::new(200.0, 200.0, 200.0), Point::new(500.0, 500.0, 500.0)];
+        smoke_class.set_bounding_box(stp, bbx);
+        vapor_class.set_bounding_box(stp, bbx);
+        smoke_class.set_type(def_smoke_type);
+        vapor_class.set_type(ARS_TRAILSMOKE);
+        smoke_class.set_life(def_smoke_type, flt(0.2), flt(30.0));
+        vapor_class.set_life(ARS_TRAILSMOKE, flt(0.1), flt(1.0));
+        smoke_class.set_width(def_smoke_type, flt(0.0), flt(10.0), flt(3.0));
+        vapor_class.set_width(ARS_TRAILSMOKE, flt(10.0), flt(10.0), flt(0.0));
+        self.smoke_class = smoke_class;
+        self.vapor_class = vapor_class;
+    }
+
+    /// A `WM_KEYDOWN` for virtual key `vk` (`AddKeyToBuffer`).  Only the
+    /// standalone app's window receives keys.
+    pub fn key_down(&mut self, vk: u32) {
+        if self.program == Program::Standalone && self.key_buf.len() < 256 && vk < 0x80 {
+            self.key_buf.push_back(vk_to_kc(vk));
+        }
+    }
+
+    /// True once the program has ended (X key, or a start-up error).
+    pub fn exited(&self) -> bool {
+        self.exited
+    }
+
+    /// Messages the original would show with `HtMessageBox`.
+    pub fn take_messages(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.messages)
     }
 
     pub fn aircraft_count(&self) -> usize {
@@ -189,13 +451,28 @@ impl FlyBy {
         g.set_projection(&prj);
         g.set_shad_mode(true);
         g.r.tmp.lay = self.layout;
+        g.r.backend = self.gfx.r.backend;
         self.gfx = g;
     }
 
-    /// `PassedTime()` of `flyby2_s.c` (no 0.02 s minimum, unlike `FLYBY.C`).
+    /// `PassedTime()`.  The screensaver reads the clock once; `FLYBY.C`
+    /// busy-waits until at least 0.02 s have passed.
     fn passed_time(&mut self, clock: &mut dyn Clock) -> f64 {
-        let current = clock.clock_ms();
-        let pass = (current - self.last_clock) as f64 / 1000.0;
+        let (current, pass) = match self.program {
+            Program::ScreenSaver => {
+                let current = clock.clock_ms();
+                (current, (current - self.last_clock) as f64 / 1000.0)
+            }
+            Program::Standalone => {
+                let mut current = self.last_clock;
+                let mut pass = 0.0;
+                while pass < 0.02 {
+                    current = clock.clock_ms();
+                    pass = (current - self.last_clock) as f64 / 1000.0;
+                }
+                (current, pass)
+            }
+        };
         self.last_clock = current;
         pass * self.time_scale
     }
@@ -262,8 +539,14 @@ impl FlyBy {
     /// Runs exactly one `DrawScreen` and the simulation update that follows
     /// it in the C loop.  The frame is left in `self.gfx.r.fb`.
     pub fn frame(&mut self, clock: &mut dyn Clock) {
-        if self.air.is_empty() {
+        if self.air.is_empty() || self.exited {
             // "No Aircraft is specified." – FlyByMain returns immediately.
+            return;
+        }
+        if self.quit_flag {
+            // Every loop checks QuitFlag first, so nothing more is drawn;
+            // FlyByMain returns and main() closes the window.
+            self.exited = true;
             return;
         }
         // Advance through any finished loops / shows until one is ready to
@@ -296,7 +579,7 @@ impl FlyBy {
             self.vapor_inst.append(&self.obj, self.current_time);
         }
 
-        self.draw_screen();
+        self.draw_screen(clock);
         self.frames += 1;
 
         let t = self.passed_time(clock);
@@ -328,10 +611,19 @@ impl FlyBy {
         self.active = Some(Active { step: new_step });
     }
 
-    /// `DrawScreen` (keyboard handling omitted: in the screensaver build
-    /// `BiUpdateDevice` runs on the worker thread, which owns no window, so
-    /// `BiInkey` never returns a key and the help text never appears).
-    fn draw_screen(&mut self) {
+    /// `DrawScreen`.  In the screensaver build `BiUpdateDevice` runs on the
+    /// worker thread, which owns no window, so `BiInkey` never returns a key
+    /// there; the key buffer is only fed for the standalone app.
+    fn draw_screen(&mut self, clock: &mut dyn Clock) {
+        // BiUpdateDevice + BiInkey
+        let mut rdr = false;
+        match self.key_buf.pop_front().unwrap_or(BIKEY_NULL) {
+            BIKEY_NULL => {}
+            BIKEY_T => rdr = true,
+            BIKEY_X => self.quit_flag = true,
+            _ => self.help_count = 30,
+        }
+
         let g = &mut self.gfx;
         let mut prj = g.std_projection();
         prj.magx *= 2.0;
@@ -344,6 +636,14 @@ impl FlyBy {
         let mut light = self.eye.p;
         light.y += 1000.0;
         g.set_light_position(&light);
+
+        if rdr {
+            // HtSaveFileDialog("TIFF FILE NAME"): rendering to a TIFF file is
+            // not ported yet, so the dialog is treated as cancelled.
+            rdr = false;
+            self.passed_time(clock);
+        }
+        let g = &mut self.gfx;
 
         g.clear_screen();
         g.start_buffer(&self.eye);
@@ -376,7 +676,17 @@ impl FlyBy {
         g.ins_smoke(&self.vapor_class, &self.vapor_inst, self.current_time, &self.eye);
 
         g.flush_buffer();
+
+        if self.help_count > 0 {
+            g.r.draw_string_2d(&PointS::new(48, 48), "PRESS X-KEY TO EXIT", &BI_WHITE);
+            self.help_count -= 1;
+        }
+
         // BiSwapBuffers: the caller presents `gfx.r.fb`.
+        if rdr {
+            // BiRenderClose(); PassedTime();
+            self.passed_time(clock);
+        }
     }
 }
 

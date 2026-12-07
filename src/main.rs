@@ -1,9 +1,18 @@
 //! Native desktop entry point (macOS, Linux, Windows) using `minifb`.
 //!
-//! Usage: `flyby2 [--size WxH] [--seed N|time] [--frames N --dump out.ppm]`
+//! Usage:
 //!
-//! As a screensaver would, the window closes on any key press.  The default
-//! seed is 1, which is what the shipped screensaver effectively uses.
+//! ```text
+//! flyby2 [--app screensaver|standalone] [--size WxH] [--seed N|time]
+//!        [--timescale X] [--data DIR] [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...]]
+//! ```
+//!
+//! * `screensaver` (default): `flyby2_s.scr`.  As a screensaver would, the
+//!   window closes on any key press.  The default seed is 1, which is what the
+//!   shipped screensaver effectively uses.
+//! * `standalone`: `FLYBY2.exe`, a 640x480 window.  X quits, T asks for a TIFF
+//!   file name, any other key shows "PRESS X-KEY TO EXIT".  It seeds from the
+//!   clock like the original; `--timescale` is the original's first argument.
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
@@ -17,9 +26,10 @@ fn main() {}
 mod native {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-    use flyby2::flyby::{window_size_for_screen, Clock, FlyBy};
+    use flyby2::flyby::{window_size_for_screen, Clock, FlyBy, Program};
     use flyby2::present::to_0rgb;
-    use minifb::{Key, Window, WindowOptions};
+    use flyby2::vfs::Vfs;
+    use minifb::{Key, KeyRepeat, Window, WindowOptions};
 
     struct SysClock(Instant);
 
@@ -51,6 +61,12 @@ mod native {
         dump: Option<String>,
         step_ms: i64,
         x86: bool,
+        program: Program,
+        seed_given: bool,
+        timescale: Option<String>,
+        data_dir: Option<String>,
+        /// Scripted key presses for captures: (frames drawn before, VK).
+        keys: Vec<(u64, u32)>,
     }
 
     fn parse_args() -> Args {
@@ -65,6 +81,11 @@ mod native {
             dump: None,
             step_ms: 16,
             x86: false,
+            program: Program::ScreenSaver,
+            seed_given: false,
+            timescale: None,
+            data_dir: None,
+            keys: Vec::new(),
         };
         let argv: Vec<String> = std::env::args().skip(1).collect();
         let mut i = 0;
@@ -87,6 +108,34 @@ mod native {
                     } else {
                         v.parse().unwrap_or(1)
                     };
+                    a.seed_given = true;
+                    i += 1;
+                }
+                "--app" => {
+                    a.program = match v.as_str() {
+                        "standalone" => Program::Standalone,
+                        "screensaver" => Program::ScreenSaver,
+                        _ => {
+                            eprintln!("--app must be screensaver or standalone");
+                            std::process::exit(2);
+                        }
+                    };
+                    i += 1;
+                }
+                "--data" => {
+                    a.data_dir = Some(v);
+                    i += 1;
+                }
+                "--timescale" => {
+                    a.timescale = Some(v);
+                    i += 1;
+                }
+                "--keys" => {
+                    for item in v.split(',').filter(|x| !x.is_empty()) {
+                        if let Some((f, k)) = item.split_once(':') {
+                            a.keys.push((f.parse().unwrap_or(0), k.parse().unwrap_or(0)));
+                        }
+                    }
                     i += 1;
                 }
                 "--frames" => {
@@ -106,7 +155,10 @@ mod native {
                     i += 1;
                 }
                 "-h" | "--help" => {
-                    println!("flyby2 [--size WxH] [--seed N|time] [--frames N --dump out.ppm [--step-ms MS]]");
+                    println!(
+                        "flyby2 [--app screensaver|standalone] [--size WxH] [--seed N|time] [--timescale X] [--data DIR]\n       \
+                         [--frames N --dump out.ppm [--step-ms MS] [--keys F:VK,...] [--layout x86]]"
+                    );
                     std::process::exit(0);
                 }
                 other => {
@@ -127,10 +179,91 @@ mod native {
         std::fs::write(path, data)
     }
 
+    /// Windows virtual-key code for a key, as delivered in `WM_KEYDOWN`.
+    fn vk(k: Key) -> Option<u32> {
+        use Key::*;
+        let v = match k {
+            A | B | C | D | E | F | G | H | I | J | K | L | M | N | O | P | Q | R | S | T | U | V | W | X | Y | Z => {
+                b'A' as u32 + (k as u32 - A as u32)
+            }
+            Key0 | Key1 | Key2 | Key3 | Key4 | Key5 | Key6 | Key7 | Key8 | Key9 => {
+                b'0' as u32 + (k as u32 - Key0 as u32)
+            }
+            F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12 => 0x70 + (k as u32 - F1 as u32),
+            NumPad0 | NumPad1 | NumPad2 | NumPad3 | NumPad4 | NumPad5 | NumPad6 | NumPad7 | NumPad8 | NumPad9 => {
+                0x60 + (k as u32 - NumPad0 as u32)
+            }
+            Space => 0x20,
+            Escape => 0x1B,
+            Tab => 0x09,
+            LeftCtrl | RightCtrl => 0x11,
+            LeftShift | RightShift => 0x10,
+            LeftAlt | RightAlt => 0x12,
+            Backspace => 0x08,
+            Enter | NumPadEnter => 0x0D,
+            Home => 0x24,
+            End => 0x23,
+            Delete => 0x2E,
+            Insert => 0x2D,
+            PageUp => 0x21,
+            PageDown => 0x22,
+            Up => 0x26,
+            Down => 0x28,
+            Left => 0x25,
+            Right => 0x27,
+            NumPadAsterisk => 0x6A,
+            NumPadSlash => 0x6F,
+            NumPadPlus => 0x6B,
+            NumPadMinus => 0x6D,
+            NumPadDot => 0x6E,
+            _ => return None,
+        };
+        Some(v)
+    }
+
     pub fn run() {
         let args = parse_args();
-        let (wx, wy) = window_size_for_screen(args.width as i32, args.height as i32);
-        let mut fb = FlyBy::new(wx, wy, args.seed);
+        let standalone = args.program == Program::Standalone;
+        // The screensaver's buffer is one pixel larger than the screen; the
+        // standalone app's DIB is exactly the client area.
+        let surface = |w: usize, h: usize| {
+            if standalone {
+                (w as i32, h as i32)
+            } else {
+                window_size_for_screen(w as i32, h as i32)
+            }
+        };
+        let (wx, wy) = surface(args.width, args.height);
+        let mut fb = if standalone {
+            // srand((long)time(NULL)) on the same thread as rand().
+            let seed = if args.seed_given {
+                args.seed
+            } else {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs() as u32)
+                    .unwrap_or(1)
+            };
+            // FLYBY2.exe reads flyby.inf and the data from its directory;
+            // --data DIR overlays a real directory on the shipped files.
+            let mut vfs = Vfs::standalone();
+            if let Some(dir) = &args.data_dir {
+                for entry in std::fs::read_dir(dir).expect("read --data directory").flatten() {
+                    if let (Some(name), Ok(text)) = (
+                        entry.file_name().to_str().map(str::to_string),
+                        std::fs::read_to_string(entry.path()),
+                    ) {
+                        vfs.insert(&name, &text);
+                    }
+                }
+            }
+            FlyBy::new_standalone(wx, wy, seed, args.timescale.as_deref(), &vfs)
+        } else {
+            FlyBy::new(wx, wy, args.seed)
+        };
+        for m in fb.take_messages() {
+            eprintln!("FLYBY: {m}");
+        }
         if args.x86 {
             fb.set_layout(flyby2::impulse::raster::Layout::MSVC_X86);
         }
@@ -142,7 +275,15 @@ mod native {
                 now: 0,
                 step: args.step_ms,
             };
-            for _ in 0..n {
+            for i in 0..n {
+                if fb.exited() {
+                    break;
+                }
+                for &(f, k) in &args.keys {
+                    if f == i {
+                        fb.key_down(k);
+                    }
+                }
                 fb.frame(&mut clock);
             }
             let r = &fb.gfx.r;
@@ -172,15 +313,28 @@ mod native {
 
         let mut clock = SysClock(Instant::now());
         let (mut cur_w, mut cur_h) = (args.width, args.height);
-        while window.is_open() && window.get_keys().is_empty() && !window.is_key_down(Key::Escape) {
+        while window.is_open() && !fb.exited() {
+            if !standalone && (!window.get_keys().is_empty() || window.is_key_down(Key::Escape)) {
+                break;
+            }
             let (w, h) = window.get_size();
             if (w, h) != (cur_w, cur_h) && w > 0 && h > 0 {
                 cur_w = w;
                 cur_h = h;
-                let (wx, wy) = window_size_for_screen(w as i32, h as i32);
+                let (wx, wy) = surface(w, h);
                 fb.resize(wx, wy);
             }
+            if standalone {
+                for k in window.get_keys_pressed(KeyRepeat::Yes) {
+                    if let Some(v) = vk(k) {
+                        fb.key_down(v);
+                    }
+                }
+            }
             fb.frame(&mut clock);
+            for m in fb.take_messages() {
+                eprintln!("FLYBY: {m}");
+            }
             let r = &fb.gfx.r;
             let vw = cur_w.min(r.win_x as usize);
             let vh = cur_h.min(r.win_y as usize);

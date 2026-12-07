@@ -2,9 +2,10 @@
 //! screensaver, which differs from `flyby2/ASMOKE.C`: it has the
 //! "anti smoke trembling" ribbon walk and the `rt<tc` colour test).
 //!
-//! Only the smoke kinds the screensaver can reach are drawn: the ribbon smoke
-//! (`DefSmokeType=ARS_RIBBONSMOKE` in `LoadEmbeddedFile`) and the trail used
-//! for the vapour.  Wire smoke is ported too since it only needs lines.
+//! The same module also implements `flyby2/ASMOKE.C`, the copy linked into
+//! the standalone app, selected by [`SmokeFlavor`].  Ribbon, wire, trail and
+//! solid smoke are ported; net smoke exists only in the Aurora copy and is
+//! never selected.
 
 use crate::impulse::gfx::Gfx;
 use crate::impulse::types::*;
@@ -61,7 +62,21 @@ pub struct SmokeInst {
     pub pth: Vec<SmokeNode>,
 }
 
+/// Which copy of the smoke code is in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmokeFlavor {
+    /// `aurora/src/asmoke.c` (screensaver): "anti smoke trembling" walk for
+    /// ribbon and solid smoke, colour interpolation only while `rt<tc`.
+    Aurora,
+    /// `flyby2/ASMOKE.C` (standalone app): every kind walks back from the
+    /// newest node, and the colour test is `tc<rt`.  With the default
+    /// `tc=0` that evaluates `(int)(0*rt/0)` = `(int)NaN`, which on x64 is
+    /// 0x80000000 and is added to every colour component.
+    Flyby2,
+}
+
 pub struct SmokeClass {
+    pub flavor: SmokeFlavor,
     pub stp: [i32; 3],
     pub bbx: [Point; 3],
     pub sw: i32,
@@ -77,6 +92,7 @@ impl SmokeClass {
     pub fn new() -> Self {
         let a = SmokeAttr::init(0.0, 1.0, 1.0, &BI_WHITE);
         SmokeClass {
+            flavor: SmokeFlavor::Aurora,
             stp: [1; 3],
             bbx: [BI_ORG_P; 3],
             sw: 0,
@@ -258,8 +274,12 @@ impl SmokeInst {
 }
 
 /// `ArGetCurrentSmokeColor` (Aurora version)
-fn current_smoke_color(att: &SmokeAttr, rt: f64) -> Color {
-    if rt < att.tc {
+fn current_smoke_color(att: &SmokeAttr, rt: f64, flavor: SmokeFlavor) -> Color {
+    let interpolate = match flavor {
+        SmokeFlavor::Aurora => rt < att.tc,
+        SmokeFlavor::Flyby2 => att.tc < rt,
+    };
+    if interpolate {
         let f = |i: u32, e: u32| -> u32 {
             // (real)(endc-inic) is an *unsigned* difference in C.
             let d = e.wrapping_sub(i) as f64;
@@ -286,11 +306,19 @@ fn smaller(a: f64, b: f64) -> f64 {
 
 impl Gfx {
     /// `ArInsRibbonSmoke`
-    fn ins_ribbon_smoke(&mut self, att: &SmokeAttr, node: &[SmokeNode], n0: usize, n1: usize, t: f64) {
+    fn ins_ribbon_smoke(
+        &mut self,
+        att: &SmokeAttr,
+        flavor: SmokeFlavor,
+        node: &[SmokeNode],
+        n0: usize,
+        n1: usize,
+        t: f64,
+    ) {
         let rt0 = t - node[n0].t;
         let rt1 = t - node[n1].t;
         if att.t0 <= rt0 && rt1 <= att.t1 {
-            let c = current_smoke_color(att, rt0);
+            let c = current_smoke_color(att, rt0, flavor);
             let w0 = smaller(att.iniw + att.dw * rt0, att.maxw);
             let w1 = smaller(att.iniw + att.dw * rt1, att.maxw);
             let v1 = mul(&node[n0].left, w0 / 2.0);
@@ -307,21 +335,37 @@ impl Gfx {
     }
 
     /// `ArInsWireSmoke`
-    fn ins_wire_smoke(&mut self, att: &SmokeAttr, node: &[SmokeNode], n0: usize, n1: usize, t: f64) {
+    fn ins_wire_smoke(
+        &mut self,
+        att: &SmokeAttr,
+        flavor: SmokeFlavor,
+        node: &[SmokeNode],
+        n0: usize,
+        n1: usize,
+        t: f64,
+    ) {
         let rt0 = t - node[n0].t;
         let rt1 = t - node[n1].t;
         if att.t0 <= rt0 && rt1 <= att.t1 {
-            let c = current_smoke_color(att, rt0);
+            let c = current_smoke_color(att, rt0, flavor);
             self.ins_line(&node[n0].axs.p, &node[n1].axs.p, &c);
         }
     }
 
     /// `ArInsTrailSmoke`
-    fn ins_trail_smoke(&mut self, att: &SmokeAttr, node: &[SmokeNode], n0: usize, n1: usize, t: f64) {
+    fn ins_trail_smoke(
+        &mut self,
+        att: &SmokeAttr,
+        flavor: SmokeFlavor,
+        node: &[SmokeNode],
+        n0: usize,
+        n1: usize,
+        t: f64,
+    ) {
         let rt0 = t - node[n0].t;
         let rt1 = t - node[n1].t;
         if att.t0 <= rt0 && rt1 <= att.t1 {
-            let c = current_smoke_color(att, rt0);
+            let c = current_smoke_color(att, rt0, flavor);
             let w0 = smaller(att.iniw + att.dw * rt0, att.maxw);
             let w1 = smaller(att.iniw + att.dw * rt1, att.maxw);
             let v1 = mul(&node[n0].left, w0 / 2.0);
@@ -337,46 +381,161 @@ impl Gfx {
         }
     }
 
-    /// `ArInsSmokeTips` (Aurora version)
-    fn ins_smoke_tips(&mut self, cla: &SmokeClass, inst: &SmokeInst, n_end: i32, n_sta: i32, ctim: f64, eye: &PosAtt) {
-        let pth = &inst.pth;
-
-        if cla.sw & ARS_RIBBONSMOKE != 0 {
-            let mut m = n_end;
-            while m < n_sta {
-                let Some(mp) = pth.get(m as usize).filter(|_| m >= 0) else {
-                    break;
-                };
-                let stp = cla.step(&mp.axs.p, &eye.p);
-                let n = if n_sta < m + stp { n_sta } else { m + stp };
-                let n = inst.walk_young(n, cla.rbn.t0, ctim);
-                if m < n {
-                    self.ins_ribbon_smoke(&cla.rbn, pth, n as usize, m as usize, ctim);
-                }
-                m += stp;
+    /// `ArInsSolidSmoke`: four round quads (two triangles each) around the
+    /// path, using the node's left/up vectors as normals.
+    fn ins_solid_smoke(
+        &mut self,
+        att: &SmokeAttr,
+        flavor: SmokeFlavor,
+        node: &[SmokeNode],
+        n0: usize,
+        n1: usize,
+        t: f64,
+    ) {
+        let rt0 = t - node[n0].t;
+        let rt1 = t - node[n1].t;
+        if att.t0 <= rt0 && rt1 <= att.t1 {
+            let c = current_smoke_color(att, rt0, flavor);
+            let w0 = smaller(att.iniw + att.dw * rt0, att.maxw);
+            let w1 = smaller(att.iniw + att.dw * rt1, att.maxw);
+            let lv1 = mul(&node[n0].left, w0 / 2.0);
+            let lv2 = mul(&node[n1].left, w1 / 2.0);
+            let uv1 = mul(&node[n0].up, w0 / 2.0);
+            let uv2 = mul(&node[n1].up, w1 / 2.0);
+            let (p0, p1) = (&node[n0].axs.p, &node[n1].axs.p);
+            let vtx = [
+                add(p0, &lv1),
+                sub(p0, &lv1),
+                add(p1, &lv2),
+                sub(p1, &lv2),
+                add(p0, &uv1),
+                sub(p0, &uv1),
+                add(p1, &uv2),
+                sub(p1, &uv2),
+            ];
+            let nom = [
+                node[n0].left,
+                sub(&BI_ORG_P, &node[n0].left),
+                node[n1].left,
+                sub(&BI_ORG_P, &node[n1].left),
+                node[n0].up,
+                sub(&BI_ORG_P, &node[n0].up),
+                node[n1].up,
+                sub(&BI_ORG_P, &node[n1].up),
+            ];
+            for (i1, i2, i3, i4) in [(0, 2, 6, 4), (4, 6, 3, 1), (1, 3, 7, 5), (5, 7, 2, 0)] {
+                // ArInsSolidSmokePolyg
+                self.ins_round_polyg(&[vtx[i1], vtx[i2], vtx[i3]], &[nom[i1], nom[i2], nom[i3]], &c);
+                self.ins_round_polyg(&[vtx[i1], vtx[i3], vtx[i4]], &[nom[i1], nom[i3], nom[i4]], &c);
             }
         }
+    }
 
-        // ARS_SOLIDSMOKE / ARS_NETSMOKE are unreachable from the screensaver
-        // (see module docs).
+    fn ins_segment(
+        &mut self,
+        kind: i32,
+        att: &SmokeAttr,
+        flavor: SmokeFlavor,
+        pth: &[SmokeNode],
+        n: usize,
+        m: usize,
+        t: f64,
+    ) {
+        match kind {
+            ARS_RIBBONSMOKE => self.ins_ribbon_smoke(att, flavor, pth, n, m, t),
+            ARS_WIRESMOKE => self.ins_wire_smoke(att, flavor, pth, n, m, t),
+            ARS_TRAILSMOKE => self.ins_trail_smoke(att, flavor, pth, n, m, t),
+            ARS_SOLIDSMOKE => self.ins_solid_smoke(att, flavor, pth, n, m, t),
+            _ => {}
+        }
+    }
 
-        for (bit, att, kind) in [(ARS_WIRESMOKE, &cla.wir, 0), (ARS_TRAILSMOKE, &cla.trl, 1)] {
-            if cla.sw & bit == 0 {
-                continue;
+    /// The "anti smoke trembling" walk (Aurora, ribbon and solid smoke):
+    /// oldest to newest, stepping by the level-of-detail step.
+    fn walk_forward(
+        &mut self,
+        kind: i32,
+        cla: &SmokeClass,
+        att: &SmokeAttr,
+        inst: &SmokeInst,
+        n_end: i32,
+        n_sta: i32,
+        ctim: f64,
+        eye: &PosAtt,
+    ) {
+        let pth = &inst.pth;
+        let mut m = n_end;
+        while m < n_sta {
+            let Some(mp) = pth.get(m as usize).filter(|_| m >= 0) else {
+                break;
+            };
+            let stp = cla.step(&mp.axs.p, &eye.p);
+            let n = if n_sta < m + stp { n_sta } else { m + stp };
+            let n = inst.walk_young(n, att.t0, ctim);
+            if m < n {
+                self.ins_segment(kind, att, cla.flavor, pth, n as usize, m as usize, ctim);
             }
-            let mut n = inst.walk_young(n_sta, att.t0, ctim);
-            while n > n_end {
-                let Some(np) = pth.get(n as usize).filter(|_| n >= 0) else {
-                    break;
-                };
-                let stp = cla.step(&np.axs.p, &eye.p);
-                let m = if n_end > n - stp { n_end } else { n - stp };
-                if kind == 0 {
-                    self.ins_wire_smoke(att, pth, n as usize, m as usize, ctim);
-                } else {
-                    self.ins_trail_smoke(att, pth, n as usize, m as usize, ctim);
+            m += stp;
+        }
+    }
+
+    /// The original walk: skip nodes younger than `t0`, then newest to
+    /// oldest.
+    fn walk_backward(
+        &mut self,
+        kind: i32,
+        cla: &SmokeClass,
+        att: &SmokeAttr,
+        inst: &SmokeInst,
+        n_end: i32,
+        n_sta: i32,
+        ctim: f64,
+        eye: &PosAtt,
+    ) {
+        let pth = &inst.pth;
+        let mut n = inst.walk_young(n_sta, att.t0, ctim);
+        while n > n_end {
+            let Some(np) = pth.get(n as usize).filter(|_| n >= 0) else {
+                break;
+            };
+            let stp = cla.step(&np.axs.p, &eye.p);
+            let m = if n_end > n - stp { n_end } else { n - stp };
+            self.ins_segment(kind, att, cla.flavor, pth, n as usize, m as usize, ctim);
+            n -= stp;
+        }
+    }
+
+    /// `ArInsSmokeTips`
+    fn ins_smoke_tips(&mut self, cla: &SmokeClass, inst: &SmokeInst, n_end: i32, n_sta: i32, ctim: f64, eye: &PosAtt) {
+        match cla.flavor {
+            SmokeFlavor::Aurora => {
+                if cla.sw & ARS_RIBBONSMOKE != 0 {
+                    self.walk_forward(ARS_RIBBONSMOKE, cla, &cla.rbn, inst, n_end, n_sta, ctim, eye);
                 }
-                n -= stp;
+                if cla.sw & ARS_SOLIDSMOKE != 0 {
+                    self.walk_forward(ARS_SOLIDSMOKE, cla, &cla.sld, inst, n_end, n_sta, ctim, eye);
+                }
+                if cla.sw & ARS_WIRESMOKE != 0 {
+                    self.walk_backward(ARS_WIRESMOKE, cla, &cla.wir, inst, n_end, n_sta, ctim, eye);
+                }
+                if cla.sw & ARS_TRAILSMOKE != 0 {
+                    self.walk_backward(ARS_TRAILSMOKE, cla, &cla.trl, inst, n_end, n_sta, ctim, eye);
+                }
+                // ARS_NETSMOKE is never selected by either program.
+            }
+            SmokeFlavor::Flyby2 => {
+                if cla.sw & ARS_RIBBONSMOKE != 0 {
+                    self.walk_backward(ARS_RIBBONSMOKE, cla, &cla.rbn, inst, n_end, n_sta, ctim, eye);
+                }
+                if cla.sw & ARS_WIRESMOKE != 0 {
+                    self.walk_backward(ARS_WIRESMOKE, cla, &cla.wir, inst, n_end, n_sta, ctim, eye);
+                }
+                if cla.sw & ARS_TRAILSMOKE != 0 {
+                    self.walk_backward(ARS_TRAILSMOKE, cla, &cla.trl, inst, n_end, n_sta, ctim, eye);
+                }
+                if cla.sw & ARS_SOLIDSMOKE != 0 {
+                    self.walk_backward(ARS_SOLIDSMOKE, cla, &cla.sld, inst, n_end, n_sta, ctim, eye);
+                }
             }
         }
     }

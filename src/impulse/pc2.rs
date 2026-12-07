@@ -40,6 +40,11 @@ pub struct Pc2 {
 }
 
 impl Pc2 {
+    /// `BiLoadPc2`: the same parser fed from a file.
+    pub fn load_file(vfs: &crate::vfs::Vfs, fn_org: &str) -> Option<Pc2> {
+        Self::load_from_lines(&vfs.lines(&crate::vfs::constrain_file_name(fn_org))?)
+    }
+
     /// `BiLoadPc2FromString`
     pub fn load_from_lines(lines: &[String]) -> Option<Pc2> {
         let mut src = LineSourceEx::new(lines);

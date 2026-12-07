@@ -12,6 +12,7 @@ use super::srf::Srf;
 use super::terrain::Ter;
 use super::text::*;
 use super::types::*;
+use crate::vfs::{constrain_file_name, separate_path_file, Vfs};
 
 pub struct FldSrf {
     pub pos: PosAtt,
@@ -54,6 +55,50 @@ pub struct Field {
     pub pc2: Vec<FldPc2>,
     pub rgn: Vec<FldRgn>,
     pub plt: Vec<FldPc2>,
+    pub fld: Vec<FldFld>,
+}
+
+pub struct FldFld {
+    pub pos: PosAtt,
+    pub fld: Rc<Field>,
+    pub fn_: String,
+    pub lod_dist: f64,
+}
+
+/// Where `FIL` references are resolved.
+enum Loader<'v> {
+    /// Aurora's packed objects (`PCK name nLine`), the screensaver's data.
+    Pack(PackGroup),
+    /// Files next to the field file (`sprintf(ful,"%s%s",pth,av[1])`).
+    Files { vfs: &'v Vfs, pth: String },
+}
+
+impl Loader<'_> {
+    fn srf(&mut self, name: &str) -> Option<Rc<Srf>> {
+        match self {
+            Loader::Pack(g) => load_srf_from_pack(g, name),
+            Loader::Files { vfs, pth } => Srf::load_file(vfs, &format!("{pth}{name}")).map(Rc::new),
+        }
+    }
+    fn pc2(&mut self, name: &str) -> Option<Rc<Pc2>> {
+        match self {
+            Loader::Pack(g) => load_pc2_from_pack(g, name),
+            Loader::Files { vfs, pth } => Pc2::load_file(vfs, &format!("{pth}{name}")).map(Rc::new),
+        }
+    }
+    fn ter(&mut self, name: &str) -> Option<Rc<Ter>> {
+        match self {
+            Loader::Pack(g) => load_ter_from_pack(g, name),
+            Loader::Files { vfs, pth } => Ter::load_file(vfs, &format!("{pth}{name}")).map(Rc::new),
+        }
+    }
+    fn fld(&mut self, name: &str) -> Option<Field> {
+        match self {
+            // ArReadFld calls ArLoadFld (a file); the embedded data has none.
+            Loader::Pack(_) => None,
+            Loader::Files { vfs, pth } => Field::load_file(vfs, &format!("{pth}{name}")),
+        }
+    }
 }
 
 const TOP_CMD: &[&str] = &[
@@ -102,7 +147,20 @@ impl Field {
     /// `ArLoadFldFromString`.  External files (non-packed) are not supported
     /// because the screensaver only uses embedded data.
     pub fn load_from_lines(lines: &[String]) -> Option<Field> {
-        let mut grp = PackGroup { lst: Vec::new() };
+        Self::parse(lines, &mut Loader::Pack(PackGroup { lst: Vec::new() }))
+    }
+
+    /// `BiLoadFld` (`impulse/src/ifield.c`): the standalone app's loader.
+    /// Referenced files are looked up relative to the field file's
+    /// directory in `vfs`.  There is no `PCK` support in this loader.
+    pub fn load_file(vfs: &Vfs, fn_org: &str) -> Option<Field> {
+        let fn_ = constrain_file_name(fn_org);
+        let lines = vfs.lines(&fn_)?;
+        let (pth, _) = separate_path_file(&fn_);
+        Self::parse(&lines, &mut Loader::Files { vfs, pth })
+    }
+
+    fn parse(lines: &[String], loader: &mut Loader) -> Option<Field> {
         let mut src = LineSource::new(lines);
         let mut fld = Field {
             sky: Color::rgb(32, 180, 180),
@@ -112,17 +170,24 @@ impl Field {
             pc2: Vec::new(),
             rgn: Vec::new(),
             plt: Vec::new(),
+            fld: Vec::new(),
         };
         let first = src.get()?;
         if !first.starts_with("FIELD") {
             return None;
         }
+        // impulse/src/ifield.c's command table has no PCK.
+        let top: &[&str] = if matches!(loader, Loader::Pack(_)) {
+            TOP_CMD
+        } else {
+            &TOP_CMD[..10]
+        };
         while let Some(str_) = src.get() {
             let av = arguments(&str_);
             if av.is_empty() {
                 continue;
             }
-            let Some(cmd) = command_number(&av[0], TOP_CMD) else {
+            let Some(cmd) = command_number(&av[0], top) else {
                 continue;
             };
             match cmd {
@@ -131,7 +196,7 @@ impl Field {
                     let list = if cmd == 1 { &fld.pc2 } else { &fld.plt };
                     let pc2 = match list.iter().find(|e| e.fn_ == fn_) {
                         Some(e) => e.pc2.clone(),
-                        None => load_pc2_from_pack(&mut grp, &fn_)?,
+                        None => loader.pc2(&fn_)?,
                     };
                     let e = FldPc2 {
                         pos,
@@ -149,7 +214,7 @@ impl Field {
                     let b = read_obj_block(&mut src)?;
                     let srf = match fld.srf.iter().find(|e| e.fn_ == b.fn_) {
                         Some(e) => e.srf.clone(),
-                        None => load_srf_from_pack(&mut grp, &b.fn_)?,
+                        None => loader.srf(&b.fn_)?,
                     };
                     fld.srf.push(FldSrf {
                         pos: b.pos,
@@ -164,7 +229,7 @@ impl Field {
                     let b = read_obj_block(&mut src)?;
                     let ter = match fld.ter.iter().find(|e| e.fn_ == b.fn_) {
                         Some(e) => e.ter.clone(),
-                        None => load_ter_from_pack(&mut grp, &b.fn_)?,
+                        None => loader.ter(&b.fn_)?,
                     };
                     fld.ter.push(FldTer {
                         pos: b.pos,
@@ -176,7 +241,19 @@ impl Field {
                     });
                 }
                 4 => fld.rgn.push(read_rgn(&mut src)?),
-                5 => return None, // nested FLD files are not part of the embedded data
+                5 => {
+                    let b = read_obj_block(&mut src)?;
+                    let sub = match fld.fld.iter().find(|e| e.fn_ == b.fn_) {
+                        Some(e) => e.fld.clone(),
+                        None => Rc::new(loader.fld(&b.fn_)?),
+                    };
+                    fld.fld.push(FldFld {
+                        pos: b.pos,
+                        fld: sub,
+                        fn_: b.fn_,
+                        lod_dist: b.lod,
+                    });
+                }
                 6 => fld.gnd = Color::rgb(atoi(arg(&av, 1)), atoi(arg(&av, 2)), atoi(arg(&av, 3))),
                 7 => fld.sky = Color::rgb(atoi(arg(&av, 1)), atoi(arg(&av, 2)), atoi(arg(&av, 3))),
                 8 => return Some(fld),
@@ -187,13 +264,15 @@ impl Field {
                     for _ in 0..nl {
                         pl.push(src.get_n(128).unwrap_or_default());
                     }
-                    grp.lst.push(Packed {
-                        fn_: arg(&av, 1).to_string(),
-                        lines: pl,
-                        srf: None,
-                        pc2: None,
-                        ter: None,
-                    });
+                    if let Loader::Pack(grp) = loader {
+                        grp.lst.push(Packed {
+                            fn_: arg(&av, 1).to_string(),
+                            lines: pl,
+                            srf: None,
+                            pc2: None,
+                            ter: None,
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -340,6 +419,12 @@ impl Gfx {
                 self.ovw_pc2(&e.pc2, &obj);
             }
         }
+        for e in &fld.fld {
+            let obj = conv_pos_l2g(&e.pos, &axs);
+            if self.check_lod(&obj, e.lod_dist) {
+                self.ovw_fld(&e.fld, &obj);
+            }
+        }
     }
 
     /// `BiInsFld`: SRF objects, terrain and PLT pictures go into the sorted
@@ -362,6 +447,12 @@ impl Gfx {
             let obj = conv_pos_l2g(&e.pos, &axs);
             if self.check_lod(&obj, e.lod_dist) {
                 self.ins_pc2(&e.pc2, &obj);
+            }
+        }
+        for e in &fld.fld {
+            let obj = conv_pos_l2g(&e.pos, &axs);
+            if self.check_lod(&obj, e.lod_dist) {
+                self.ins_fld(&e.fld, &obj);
             }
         }
     }
