@@ -318,6 +318,7 @@ mod native {
     /// What the window drives: the engine, or a raw ported program.
     trait Driver {
         fn resize(&mut self, w: usize, h: usize);
+        fn set_pixel_ratio(&mut self, _r: f32) {}
         fn frame(&mut self, input: &Input, gpu: Option<&mut Gpu>);
         fn wants_cursor(&self) -> bool;
         fn done(&self) -> bool;
@@ -396,6 +397,7 @@ mod native {
                     return;
                 }
             }
+            self.driver.set_pixel_ratio(window.scale_factor() as f32);
             self.driver.resize(size.width as usize, size.height as usize);
             window.request_redraw();
             self.window = Some(window);
@@ -404,6 +406,9 @@ mod native {
         fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
             match event {
                 WindowEvent::CloseRequested => el.exit(),
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    self.driver.set_pixel_ratio(scale_factor as f32);
+                }
                 WindowEvent::Resized(s) => {
                     if s.width > 0 && s.height > 0 {
                         if let Some(g) = &mut self.gpu {
@@ -502,6 +507,10 @@ mod native {
     impl Driver for EngineDriver {
         fn resize(&mut self, w: usize, h: usize) {
             self.engine.resize(w, h);
+        }
+
+        fn set_pixel_ratio(&mut self, r: f32) {
+            self.engine.set_pixel_ratio(r);
         }
 
         fn gpu_ready(&mut self, gpu: &Gpu) {

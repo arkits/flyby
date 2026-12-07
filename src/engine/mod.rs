@@ -97,6 +97,8 @@ pub struct Engine {
     sim: SimClock,
     now: Box<dyn FnMut() -> f64>,
     screen: (usize, usize),
+    /// Device pixels per logical (CSS/point) pixel of the host display.
+    pixel_ratio: f32,
     out: Vec<u32>,
     post: Post,
     pub metrics: Metrics,
@@ -142,6 +144,7 @@ impl Engine {
             },
             now,
             screen: (width.max(1), height.max(1)),
+            pixel_ratio: 1.0,
             out: Vec::new(),
             post: Post::default(),
             metrics: Metrics::default(),
@@ -173,6 +176,12 @@ impl Engine {
 
     pub fn resize(&mut self, width: usize, height: usize) {
         self.screen = (width.max(1), height.max(1));
+    }
+
+    /// The display's device-pixel ratio (`devicePixelRatio`, winit's
+    /// `scale_factor`); the UI is sized in logical pixels from it.
+    pub fn set_pixel_ratio(&mut self, r: f32) {
+        self.pixel_ratio = if r.is_finite() { r.clamp(0.5, 8.0) } else { 1.0 };
     }
 
     pub fn size(&self) -> (usize, usize) {
@@ -242,6 +251,9 @@ impl Engine {
         // `auto` was a resolution-scale value in earlier configs.
         let value = if name.eq_ignore_ascii_case("mat_resolution_scale") && value.trim() == "auto" {
             "100"
+        } else if name.eq_ignore_ascii_case("ui_scale") && value.trim().parse::<f64>() == Ok(0.0) {
+            // 0 meant "automatic" in earlier configs; it is now 100%.
+            "1"
         } else {
             value
         };
@@ -669,13 +681,16 @@ impl Engine {
         }
     }
 
+    /// Device pixels per UI unit: one UI unit is one logical pixel of the
+    /// display, shrunk if the window is too small for the dialogs, times
+    /// the user's `ui_scale` (1 = 100%).
     fn ui_scale(&self) -> f32 {
-        let s = self.get("ui_scale") as f32;
-        if s > 0.0 {
-            return s;
-        }
         let (w, h) = (self.screen.0 as f32, self.screen.1 as f32);
-        (w / 760.0).min(h / 560.0).clamp(0.6, 4.0)
+        let fit = (w / 760.0).min(h / 560.0);
+        let base = self.pixel_ratio.min(fit).max(0.5 * self.pixel_ratio);
+        let user = self.get("ui_scale") as f32;
+        let user = if user > 0.0 { user } else { 1.0 };
+        (base * user).max(0.25)
     }
 
     fn handle_keys(&mut self, input: &Input) {
@@ -1083,5 +1098,19 @@ mod tests {
         step(&mut e, &t, &Input::default());
         assert_eq!((e.fb.gfx.r.win_x, e.fb.gfx.r.win_y), (801, 601));
         assert_eq!(e.pixels().len(), 400 * 300);
+    }
+
+    #[test]
+    fn ui_scale_follows_pixel_ratio_and_slider() {
+        let (mut e, _t) = engine(1600, 1000);
+        assert_eq!(e.ui_scale(), 1.0);
+        e.set_pixel_ratio(2.0);
+        assert!((e.ui_scale() - 1000.0 / 560.0).abs() < 1e-4); // too small for 2x: fit
+        e.resize(3200, 2000);
+        assert_eq!(e.ui_scale(), 2.0);
+        e.exec("ui_scale 1.5");
+        assert_eq!(e.ui_scale(), 3.0);
+        e.exec("ui_scale 0"); // the old "automatic" value
+        assert_eq!(e.get("ui_scale"), 1.0);
     }
 }

@@ -144,6 +144,11 @@ impl WebApp {
         }
     }
 
+    /// The display's `devicePixelRatio` (sizes the UI in CSS pixels).
+    pub fn set_pixel_ratio(&mut self, r: f32) {
+        self.engine.set_pixel_ratio(r);
+    }
+
     /// Run one frame.  Returns true if it was presented on the GPU;
     /// otherwise the page copies [`WebApp::rgba_ptr`] into a 2D canvas.
     pub fn frame(&mut self) -> bool {

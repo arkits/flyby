@@ -65,6 +65,7 @@ async function main() {
   canvas.width = w;
   canvas.height = h;
   const app = new WebApp(w, h, seed, params.get("menu") !== "0");
+  app.set_pixel_ratio(dpr());
 
   // GPU back end; a canvas that got a GPU context cannot fall back to 2D,
   // so a failed attempt is replaced by a fresh canvas.
@@ -167,6 +168,7 @@ async function main() {
       [w, h] = [nw, nh];
       canvas.width = w;
       canvas.height = h;
+      app.set_pixel_ratio(dpr());
       app.resize(w, h);
     }
     const onGpu = app.frame();

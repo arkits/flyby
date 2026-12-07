@@ -175,7 +175,7 @@ pub fn registry() -> Vec<Cvar> {
         ),
         c("hud_telemetry", Kind::Bool, 0.0, "Flight telemetry HUD"),
         c("hud_hints", Kind::Bool, 1.0, "Show key hints"),
-        c("ui_scale", Kind::Float(0.0, 3.0), 0.0, "UI scale (0 = automatic)"),
+        c("ui_scale", Kind::Float(0.5, 2.0), 1.0, "UI scale (1 = 100%)"),
         c("con_enable", Kind::Bool, 1.0, "Allow the developer console (` key)"),
     ]
 }

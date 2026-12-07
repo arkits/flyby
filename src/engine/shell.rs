@@ -118,8 +118,6 @@ const FPSMAX_NAMES: &[&str] = &[
     "240 fps",
 ];
 const FPSMAX_VALUES: &[f64] = &[0.0, 30.0, 60.0, 120.0, 144.0, 240.0];
-const UISCALE_NAMES: &[&str] = &["Automatic", "75%", "100%", "125%", "150%", "200%"];
-const UISCALE_VALUES: &[f64] = &[0.0, 0.75, 1.0, 1.25, 1.5, 2.0];
 
 /// A cvar value as the UI shows it.
 pub fn cvar_pretty(c: &Cvar) -> String {
@@ -135,6 +133,7 @@ pub fn cvar_pretty(c: &Cvar) -> String {
         "cl_showfps" => pick(FPS_NAMES),
         "cl_showperf" => pick(PERF_NAMES),
         "host_timescale" => format!("{:.2}x", c.value),
+        "ui_scale" => format!("{:.0}%", c.value * 100.0),
         _ => match c.kind {
             Kind::Bool => (if c.value != 0.0 { "On" } else { "Off" }).to_string(),
             _ => c.display(),
@@ -965,7 +964,9 @@ fn page_hud(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     y += 36.0;
     combo_row(ui, o, r, y, "Performance graph", "cl_showperf", PERF_NAMES);
     y += 36.0;
-    mapped_combo_row(ui, o, r, y, "UI scale", "ui_scale", UISCALE_NAMES, UISCALE_VALUES);
+    slider_row(ui, o, r, y, "UI scale", "ui_scale", 0.5, 2.0, 0.05, &|v| {
+        format!("{:.0}%", v * 100.0)
+    });
     y += 46.0;
     check_row(ui, o, r.x, y, "Flight telemetry HUD", "hud_telemetry");
     y += 30.0;
