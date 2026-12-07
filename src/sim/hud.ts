@@ -1,4 +1,5 @@
 import type { CameraMode, RunwayApproachState, SimulatorSpawnMode, VehicleState } from "../types";
+import type { ScenarioSnapshot } from "./scenario-system";
 
 function speedString(vehicle: VehicleState): string {
   return Math.hypot(
@@ -16,6 +17,7 @@ export interface GameHudModel {
   aircraftName: string;
   cameraDistance: number;
   runwayState: RunwayApproachState;
+  scenario?: ScenarioSnapshot;
 }
 
 export interface GameHudStrings {
@@ -37,9 +39,12 @@ export function buildGameHudStrings(model: GameHudModel): GameHudStrings {
     vehicle.spec.kind === "aircraft"
       ? `alt ${vehicle.position.y.toFixed(1)} m | spawn ${spawnMode}`
       : `steer ${(vehicle.steer * 100).toFixed(0)}% | spawn ${spawnMode}`;
+  const aircraftConfiguration = vehicle.configuration
+    ? ` | gear ${vehicle.configuration.gearDown ? "down" : "up"} | flaps ${vehicle.configuration.flaps} | smoke ${vehicle.configuration.smokeEnabled ? "on" : "off"}`
+    : "";
   const secondary =
     vehicle.spec.kind === "aircraft"
-      ? `aoa ${vehicle.aoaDeg.toFixed(1)} deg | stall ${(vehicle.stall * 100).toFixed(0)}%`
+      ? `aoa ${vehicle.aoaDeg.toFixed(1)} deg | stall ${(vehicle.stall * 100).toFixed(0)}%${aircraftConfiguration}`
       : `susp ${vehicle.wheelCompression.map((value) => value.toFixed(2)).join(" / ")}`;
   const runwayLine = runwayState.runway
     ? `rw ${runwayState.runway.key} | ctr ${runwayState.lateralOffset.toFixed(1)} m | thr ${runwayState.distanceToThreshold.toFixed(0)} m | hdg ${runwayState.headingErrorDeg.toFixed(1)} deg`
@@ -50,11 +55,18 @@ export function buildGameHudStrings(model: GameHudModel): GameHudStrings {
     badge: cameraMode,
     speed: `${speedString(vehicle)} m/s`,
     rpm: vehicle.engineRpm.toFixed(0),
-    state: vehicle.condition === "crashed" ? "crashed — press R" : paused ? "paused" : "live",
+    state:
+      vehicle.condition === "crashed"
+        ? "crashed — press R"
+        : paused
+          ? "paused"
+          : (model.scenario?.phase ?? "live"),
     camera: `${cameraDistance.toFixed(1)} m`,
     primary,
     secondary,
-    runway: runwayLine,
+    runway: model.scenario?.landing
+      ? `${runwayLine} | landing ${model.scenario.landing.grade} ${model.scenario.landing.score}`
+      : runwayLine,
   };
 }
 

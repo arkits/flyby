@@ -421,6 +421,10 @@ export interface RuntimeOptions {
   forcedAircraftIndex: number | null;
   forcedManeuver: ManeuverKey | null;
   smokeOverride: number | null;
+  captureTime: number | null;
+  validationField: "lod-validation.fld" | null;
+  renderQuality: import("./render-quality").RenderQuality;
+  weather: import("./render-quality").WeatherPreset;
 }
 
 export interface VehicleCommand {
@@ -512,6 +516,30 @@ export interface VehicleState {
   wheelCompression: number[];
   wheelGrounded: boolean[];
   condition: "ok" | "crashed";
+  configuration?: AircraftConfigurationState;
+}
+
+export interface AircraftConfigurationState {
+  gearDown: boolean;
+  flaps: 0 | 1 | 2;
+  airbrake: number;
+  smokeEnabled: boolean;
+}
+
+export type SimulatorScenarioPhase =
+  | "ready"
+  | "takeoff"
+  | "airborne"
+  | "approach"
+  | "landed"
+  | "crashed";
+
+export interface LandingQuality {
+  sinkRate: number;
+  lateralOffset: number;
+  headingErrorDeg: number;
+  score: number;
+  grade: "perfect" | "good" | "rough" | "crash";
 }
 
 export interface RunwayDefinition {

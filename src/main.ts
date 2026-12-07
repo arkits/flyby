@@ -20,6 +20,7 @@ import { loadSrf } from "./srf-parser";
 import { loadField } from "./fld-parser";
 import { enhanceFieldForMap, resolveFieldFileForMap } from "./airport-enhancement";
 import { resolveMapEnvironment } from "./environment";
+import { applyRenderPreset, qualitySettings } from "./render-quality";
 import { Renderer } from "./renderer";
 import { createSimulationRuntime } from "./sim/runtime";
 import { initSmokeClass, initSmokeInstance } from "./smoke";
@@ -200,6 +201,10 @@ function defaultRuntimeOptions(): RuntimeOptions {
     forcedAircraftIndex: null,
     forcedManeuver: null,
     smokeOverride: null,
+    captureTime: null,
+    validationField: null,
+    renderQuality: "balanced",
+    weather: "clear",
   };
 }
 
@@ -250,7 +255,7 @@ function getRuntimeOptions(): RuntimeOptions | null {
     return readStoredLaunchConfig();
   }
   const scenario = parseCaptureScenario(params.get("scenario"));
-  const runtime = {
+  const runtime: RuntimeOptions = {
     appMode: parseAppMode(params.get("app")),
     mode: parseMode(params.get("mode")),
     mapVariant: parseMapVariant(params.get("map")),
@@ -260,6 +265,17 @@ function getRuntimeOptions(): RuntimeOptions | null {
     forcedAircraftIndex: parseNumber(params.get("aircraft")),
     forcedManeuver: parseManeuver(params.get("maneuver")),
     smokeOverride: parseSmokeOverride(params.get("smoke")),
+    captureTime: parseNumber(params.get("captureTime")),
+    validationField:
+      params.get("validationField") === "lod-validation.fld" ? "lod-validation.fld" : null,
+    renderQuality:
+      params.get("quality") === "parity" || params.get("quality") === "max"
+        ? (params.get("quality") as "parity" | "max")
+        : "balanced",
+    weather:
+      params.get("weather") === "haze" || params.get("weather") === "overcast"
+        ? (params.get("weather") as "haze" | "overcast")
+        : "clear",
   };
   writeStoredLaunchConfig(runtime);
   return runtime;
@@ -943,9 +959,10 @@ async function main(): Promise<void> {
     attachRendererErrorHandlers(renderer, faultOverlay, runtime, () => bootStage);
     faultOverlay.hide();
 
+    const renderScale = qualitySettings(runtime.renderQuality).renderScale;
     function onResize(): void {
-      const width = Math.max(1, Math.floor(canvas.clientWidth));
-      const height = Math.max(1, Math.floor(canvas.clientHeight));
+      const width = Math.max(1, Math.floor(canvas.clientWidth * renderScale));
+      const height = Math.max(1, Math.floor(canvas.clientHeight * renderScale));
       renderer.resize(width, height);
     }
     onResize();
@@ -955,6 +972,9 @@ async function main(): Promise<void> {
     bootStage = "Loading flight configuration";
     const config = await loadConfig(dataBase + "flyby.inf", runtime.mode);
     config.fieldFile = resolveFieldFileForMap(config.fieldFile, runtime.mapVariant);
+    if (runtime.validationField !== null) {
+      config.fieldFile = runtime.validationField;
+    }
     config.smokeType =
       runtime.smokeOverride ?? scenarioSmokeType(runtime.scenario) ?? config.smokeType;
 
@@ -965,7 +985,11 @@ async function main(): Promise<void> {
       config.fieldFile,
       runtime.mapVariant
     );
-    const environment = resolveMapEnvironment(runtime.mapVariant, field);
+    const environment = applyRenderPreset(
+      resolveMapEnvironment(runtime.mapVariant, field),
+      runtime.renderQuality,
+      runtime.weather
+    );
     console.log(
       `Field loaded: ${field.srf.length} SRF, ${field.pc2.length} PC2, ${field.ter.length} TER`
     );

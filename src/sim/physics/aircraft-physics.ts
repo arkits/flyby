@@ -47,6 +47,10 @@ export function stepAircraftPhysics(
   const stallBySpeed = clamp((spec.stallSpeed - forwardSpeed) / spec.stallSpeed, 0, 1);
   const stall = Math.max(stallByAngle, stallBySpeed);
   const controlAuthority = 1 - stall * 0.7;
+  const configuration = vehicle.configuration;
+  const flapFactor = configuration?.flaps ?? 0;
+  const gearDrag = configuration?.gearDown ? 0.018 : 0;
+  const airbrakeDrag = (configuration?.airbrake ?? 0) * 0.08;
 
   vehicle.throttle = clamp(lerp(vehicle.throttle, command.throttle, dt * 2.5), 0, 1);
   vehicle.boost = command.boost;
@@ -71,11 +75,12 @@ export function stepAircraftPhysics(
   vehicle.attitude.b = nextAttitude.b;
 
   const thrust = spec.thrust * vehicle.throttle + spec.boostThrust * vehicle.boost;
-  const liftScale = clamp(1 - stall * 0.9, 0.08, 1);
+  const liftScale = clamp(1 - stall * 0.9 + flapFactor * 0.12, 0.08, 1.25);
+  const effectiveDrag = spec.drag + flapFactor * 0.008 + gearDrag + airbrakeDrag;
   const localForce = {
     x: -localVel.x * spec.sideDrag * Math.max(16, speed),
-    y: forwardSpeed * forwardSpeed * spec.liftPower * liftScale - localVel.y * spec.drag * 180,
-    z: thrust - Math.sign(localVel.z || 1) * localVel.z * localVel.z * spec.drag * 180,
+    y: forwardSpeed * forwardSpeed * spec.liftPower * liftScale - localVel.y * effectiveDrag * 180,
+    z: thrust - Math.sign(localVel.z || 1) * localVel.z * localVel.z * effectiveDrag * 180,
   };
   if (stall > 0.2) {
     localForce.y -= stall * 36000;

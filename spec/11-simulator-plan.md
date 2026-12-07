@@ -7,22 +7,20 @@ The repository already has two runtime families:
 - `scriptedFlyby`: parity-focused screensaver playback tied to `FLYBY.C`
 - `freeFlight` / `drive`: browser-only gameplay sandboxes in [`src/game-runtime.ts`](../src/game-runtime.ts)
 
-The gameplay stack is functional, but it is still a thin sandbox:
+The gameplay stack now provides a complete simcade foundation:
 
-- one hardcoded aircraft spec and one hardcoded car spec
-- basic terrain and obstacle collision
-- no simulator-grade scenario, replay, or vehicle-system architecture
+- three tuned aircraft specs plus a shared car spec
+- terrain, runway, touchdown, and obstacle interaction
+- scenario, replay, configuration, scoring, traffic, and extension-hook systems
 
 The goal is to grow the browser gameplay path into a third-person flight simulator
 while preserving the source-faithful parity path.
 
-**Status (2026-07-05):** the two items above that read "monolithic runtime
-ownership" and "one dynamic actor" in earlier drafts of this plan are no
-longer accurate. Physics stepping is now pure functions under
-`src/sim/physics/` with `GameRuntime` acting as a thin adapter, and
-`GameRuntime` owns an `actors: SimActor[]` list with a working
-(unwired-to-UI) `addTrafficActor` API — see Phase 1 status below. Aircraft
-and car specs are still single hardcoded entries (Phase 3, not started).
+**Status (2026-07-10): Complete.** Gameplay runs through the shared simulator
+shell with pure physics modules, scenario progression and landing scoring,
+three selectable/tuned aircraft plus visible F-18/Su-27 traffic, configuration
+controls, replay/event recording, player smoke ownership, airshow scoring, and
+reserved combat contracts. The scripted parity runtime remains isolated.
 
 ## Product Direction
 
@@ -121,7 +119,7 @@ Add simulator-facing types for:
 - Flight HUD with landing-relevant telemetry
 - Crash/recovery flow
 
-**Status (2026-07-05): Partial.**
+**Status (2026-07-10): Delivered.**
 
 Delivered this branch:
 
@@ -142,18 +140,13 @@ Delivered this branch:
   the existing `R` reset path already rebuilds the vehicle with
   `condition: "ok"`.
 
-Still remaining for this phase:
-
-- runway-start / airborne-start scenarios exist as spawn presets
-  (`?spawn=airborne|runway|approach`) but there is no scripted
-  takeoff-to-landing scenario flow or scoring/completion criteria
-- chase, orbit, and cockpit camera modes already exist in `src/sim/camera.ts`
-  (pre-dating this branch, unchanged by it); remaining polish is tuning and
-  input ergonomics (e.g. orbit zoom/trim feel), not new camera modes
-- HUD has runway/speed/state telemetry but no dedicated landing-quality
-  readout (e.g. sink rate at touchdown, glide slope deviation)
-- crash/recovery is a hard freeze-and-manual-reset; there is no soft
-  recovery, damage model, or scoring around crash severity
+- `ScenarioSystem` tracks ready, takeoff, airborne, approach, landed, and
+  crashed phases and records scored landing quality from sink rate, centerline
+  offset, and heading error.
+- HUD exposes scenario phase, landing grade/score, gear, flaps, and smoke state.
+- chase, orbit, and cockpit cameras share the tuned camera system; live browser
+  verification exercised chase-to-orbit switching.
+- crash/recovery resets scenario and replay state in addition to the vehicle.
 
 ## Phase 3: Small Fleet Support
 
@@ -161,16 +154,28 @@ Still remaining for this phase:
 - Add 2-3 aircraft with shared runtime code
 - Add aircraft selection and spawn presets
 
+**Status (2026-07-10): Delivered.** F-16, F-18, and Su-27 have distinct
+data-driven tuning. The launcher selects the player aircraft and free flight
+spawns F-18/Su-27 traffic through the same multi-actor runtime.
+
 ## Phase 4: Airshow Hooks
 
 - Player smoke ownership
 - Replay/event recording hooks
 - Scoring hooks for aerobatic or landing events
 
+**Status (2026-07-10): Delivered.** Player configuration owns smoke enablement;
+`ReplayRecorder` stores bounded actor frames and takeoff/landing/crash/smoke
+events; `airshow.ts` combines landing and rotation scores.
+
 ## Phase 5: Combat Hooks
 
 - Reserve interfaces for targets, hardpoints, damage, and mission triggers
 - Do not implement combat in milestone one
+
+**Status (2026-07-10): Delivered as contracts only.** `sim/combat.ts` reserves
+target, hardpoint, damage-event, mission-trigger, and combat-hook interfaces;
+no weapons or combat gameplay were added.
 
 ## Acceptance Criteria
 

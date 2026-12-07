@@ -1294,6 +1294,20 @@ function stepSimulation(state: AppState, dt: number): void {
   }
 }
 
+function advanceToCaptureTime(state: AppState, targetTime: number): void {
+  let remaining = Math.max(0, targetTime);
+  while (!state.quitFlag && state.currentManeuver !== null && remaining >= SIMULATION_STEP) {
+    stepSimulation(state, SIMULATION_STEP);
+    remaining -= SIMULATION_STEP;
+  }
+  if (!state.quitFlag && state.currentManeuver !== null && remaining > 0.000001) {
+    stepSimulation(state, remaining);
+  }
+  state.paused = true;
+  lastTime = 0;
+  timeAccumulator = 0;
+}
+
 function restoreShowFromSnapshot(state: AppState, gpuAircraftList: GpuSrf[]): void {
   const snapshot = state.showSnapshot;
   if (!snapshot) return;
@@ -1333,6 +1347,7 @@ function applySeekToProgress(state: AppState, gpuAircraftList: GpuSrf[], ratio: 
 }
 
 function startNewShow(state: AppState, gpuAircraftList: GpuSrf[]): void {
+  smokeFrameCache = null;
   state.currentTime = 0;
   state.telemetryHistory.length = 0;
   clearSmokeInstance(state.smokeInst);
@@ -1479,6 +1494,9 @@ export function flyByMain(
   state.vaporInst = initSmokeInstance(100, 10);
 
   startNewShow(state, gpuAircraftList);
+  if (state.runtime.captureTime !== null) {
+    advanceToCaptureTime(state, state.runtime.captureTime);
+  }
 
   function mainLoop(): void {
     if (state.quitFlag) return;
@@ -1532,6 +1550,65 @@ const smokeLitWriter = new FloatWriter();
 const smokeLineWriter = new FloatWriter();
 const vaporLitWriter = new FloatWriter();
 const vaporLineWriter = new FloatWriter();
+
+type SmokeFrameGeometry = { lit: Float32Array; lines: Float32Array };
+
+interface SmokeFrameCache {
+  key: string;
+  smoke: SmokeFrameGeometry;
+  vapor: SmokeFrameGeometry;
+}
+
+let smokeFrameCache: SmokeFrameCache | null = null;
+let smokeGeometryBuilds = 0;
+let smokeGeometryReuses = 0;
+
+function smokeFrameKey(state: AppState, eye: PosAtt): string {
+  return [
+    state.currentTime,
+    state.config.smokeType,
+    state.smokeInst.nPth,
+    state.smokeInst.nTip,
+    state.vaporInst.nPth,
+    state.vaporInst.nTip,
+    eye.p.x,
+    eye.p.y,
+    eye.p.z,
+  ].join(":");
+}
+
+function getSmokeFrameGeometry(
+  state: AppState,
+  eye: PosAtt
+): { smoke: SmokeFrameGeometry; vapor: SmokeFrameGeometry } {
+  const key = smokeFrameKey(state, eye);
+  if (smokeFrameCache?.key === key) {
+    smokeGeometryReuses += 1;
+    return smokeFrameCache;
+  }
+
+  smokeGeometryBuilds += 1;
+  smokeFrameCache = {
+    key,
+    smoke: drawSmoke(
+      state.smokeClass,
+      state.smokeInst,
+      state.currentTime,
+      eye,
+      smokeLitWriter,
+      smokeLineWriter
+    ),
+    vapor: drawSmoke(
+      state.vaporClass,
+      state.vaporInst,
+      state.currentTime,
+      eye,
+      vaporLitWriter,
+      vaporLineWriter
+    ),
+  };
+  return smokeFrameCache;
+}
 
 function drawScreen(state: AppState, renderer: Renderer): void {
   if (state.helpCount > 0) {
@@ -1618,22 +1695,9 @@ function drawScreen(state: AppState, renderer: Renderer): void {
     : "-";
   state.renderDebug.referenceScreens = referenceScreens.join(" ");
 
-  const smokeVerts = drawSmoke(
-    state.smokeClass,
-    state.smokeInst,
-    state.currentTime,
-    renderEye,
-    smokeLitWriter,
-    smokeLineWriter
-  );
-  const vaporVerts = drawSmoke(
-    state.vaporClass,
-    state.vaporInst,
-    state.currentTime,
-    renderEye,
-    vaporLitWriter,
-    vaporLineWriter
-  );
+  const smokeFrame = getSmokeFrameGeometry(state, renderEye);
+  const smokeVerts = smokeFrame.smoke;
+  const vaporVerts = smokeFrame.vapor;
 
   const snapshot: WorldSnapshot = {
     camera: renderEye,
@@ -1666,6 +1730,10 @@ function drawScreen(state: AppState, renderer: Renderer): void {
     aircraftIndex: state.show.aircraft,
     maneuver: state.currentManeuver?.type ?? null,
     smokeType: state.config.smokeType,
+    simulationTime: state.currentTime,
+    paused: state.paused,
+    renderer: renderer.getLastFrameStats(),
+    smokeGeometryCache: { builds: smokeGeometryBuilds, reuses: smokeGeometryReuses },
     cameraView: state.cameraView,
     topDownMode: state.topDownMode,
     object: { position: state.obj.p, attitude: state.obj.a },

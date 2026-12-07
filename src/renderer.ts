@@ -58,6 +58,7 @@ const pc2TriangulationCache = new WeakMap<Pc2Object, number[]>();
 const fieldGeometryWarnings = new Set<string>();
 
 export class Renderer {
+  private lastFrameStats = { lodChunks: 0, visibleLodChunks: 0 };
   static readonly UNIFORM_FLOAT_COUNT = 140;
   private static readonly UNIFORM_BYTE_SIZE = Renderer.UNIFORM_FLOAT_COUNT * 4;
   private static readonly MAX_UNIFORM_DRAWS = 64;
@@ -960,6 +961,10 @@ export class Renderer {
     const chunkVisible = fieldGpu.lodChunks.map(
       (chunk) => distanceSquared(eye.p, chunk.center) <= chunk.lodDist * chunk.lodDist
     );
+    this.lastFrameStats = {
+      lodChunks: fieldGpu.lodChunks.length,
+      visibleLodChunks: chunkVisible.filter(Boolean).length,
+    };
 
     // --- Draw field overlays before inserted scene objects ---
     if (fieldGpu.overlayUnlit.vertexCount > 0) {
@@ -1139,6 +1144,10 @@ export class Renderer {
     passEncoder.end();
     this.device.queue.submit([commandEncoder.finish()]);
     this.advanceRingBuffer();
+  }
+
+  getLastFrameStats(): { lodChunks: number; visibleLodChunks: number } {
+    return { ...this.lastFrameStats };
   }
 
   private drawDynamicActor(

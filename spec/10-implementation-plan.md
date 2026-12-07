@@ -55,8 +55,7 @@ to `FLYBY2`.
 - per-draw uniform rebuilds are gone: frame-constant uniform data is computed
   once per `render()` call and only the model matrix is patched per draw
 - runtime LOD distance-culling is structurally restored via chunked GPU
-  buffers (dormant with current data — no shipped asset uses the `LOD`
-  keyword)
+  buffers and exercised by an isolated finite-LOD capture fixture
 - the fixed-step maneuver loop now draws once per accepted `0.02s` slice,
   matching `FLYBY.C`'s draw-then-advance order (residual: only the last draw
   in an overloaded frame is presented)
@@ -77,8 +76,8 @@ to `FLYBY2`.
 - draw cadence now matches the original draw-then-advance-per-slice order
   (confirmed with 2026-07-05 deterministic captures); the residual is that an
   overloaded RAF still only presents its last accepted-slice draw
-- dynamic smoke / vapor vertex data still recomputed every frame, though
-  staging arrays are now reused (`FloatWriter`) instead of reallocated
+- dynamic smoke / vapor vertex data is recomputed for changed active states;
+  staging arrays and identical paused-state results are reused
 - per-draw uniform data is no longer rewritten from scratch: frame-constant
   uniforms are now built once per `render()` call and only the model matrix
   is patched per draw
@@ -87,9 +86,8 @@ to `FLYBY2`.
   `addTrafficActor` API) instead of a single hardcoded player field, but
   gameplay still has no scenario/traffic content driving additional actors —
   the API exists without UI wiring
-- runtime LOD distance-culling is structurally restored but dormant: no
-  shipped `.fld` asset has an LOD-tagged entry, so it changes no visible
-  behavior yet (see `spec/validation-report.md` Finding 13)
+- runtime LOD distance-culling is capture-verified with two finite chunks and
+  an asserted one-visible/one-hidden result (see Finding 13)
 
 ## Phase 0: Restore an Honest Baseline
 
@@ -157,9 +155,10 @@ and paying for work it already knows how to avoid.
 - Reuse typed arrays or staging arenas for dynamic geometry. **Current
   status:** smoke/vapor now write into four reusable `FloatWriter` staging
   buffers (`src/float-writer.ts`) instead of allocating fresh `Float32Array`s
-  per frame; the underlying vertex data is still recomputed every frame.
-- Add viewport / bounding-box rejection before tessellating off-screen SRF and
-  terrain content.
+  per frame; identical simulation/camera states also reuse generated geometry.
+- Add bounds/frustum rejection before submitting off-screen static GPU chunks
+  if profiling shows draw submission is material. Static SRF/terrain CPU
+  tessellation is already upload-time only.
 - Collapse redundant per-frame uniform uploads. **Current status:** done —
   `buildFrameUniformTemplate` computes frame-constant uniform data once per
   `render()` call; each draw only patches the model-matrix floats into a
@@ -227,6 +226,11 @@ allowed to look better on purpose.
 - enhanced rendering is coherent, optional, and performant
 - the parity tier still exists and still tells the truth
 
+**Status (2026-07-10): Delivered.** Environment-driven sky/cloud/fog,
+hemisphere and key lighting, emissive night accents, support-ground and shadow
+passes, enhanced airport/city variants, and scene-specific circulation/terrain
+cleanup are isolated from the raw parity preset.
+
 ## Phase 5: Browser-Max Graphics Track
 
 This is the deliberate “push the browser hard” track. It should start only
@@ -266,29 +270,51 @@ Times Square-style core with fuller facade window coverage and a protected
 fly-through corridor, but the scene should still be treated as showcase work
 that needs continued capture review rather than a settled parity target.
 
+**Status (2026-07-10): Track delivered at the current scene scale.** The max
+preset increases cloud density, fog/haze and shadow response; balanced uses an
+85% internal render scale; parity disables browser atmosphere/shadow additions
+at full resolution. `?quality=parity|balanced|max` and
+`?weather=clear|haze|overcast` provide explicit quality/weather tiers. Existing
+shader and scene paths supply volumetric-looking procedural cloud bands,
+aurora/stars, terrain/runway breakup, smoke alpha shading, larger city variants,
+and deterministic high-end capture presets. Compute smoke, indirect draws,
+shadow atlases, and a separate bloom/TAA post stack remain intentionally
+unselected because current asset counts do not justify their complexity; they
+are optional ambitions, not parity or simulator acceptance requirements.
+
 ## Verification Loop
 
 After each non-trivial phase:
 
 1. Run `bun run build`.
 2. Run `bun run dev`.
-3. Capture deterministic frames with `bun run capture:parity -- <url> <png>`.
-4. Update `spec/validation-report.md` with the actual result.
+3. Capture deterministic frames with `bun run capture:parity` for the seeded
+   raw-airport baseline, or `bun run capture:parity -- <url> <png>` for an
+   explicit scripted-flyby case. The command fails if it reaches the launcher,
+   a runtime fault, or a page without scripted capture state. Add
+   `captureTime=<seconds>` to advance through fixed simulation slices and pause
+   at an exact state before the screenshot.
+4. Run `bun run capture:matrix` for representative fixed-time frames from all
+   six original maneuver programs plus `FLYBY2_S`, the signal-board, and four
+   smoke-mode cases. The matrix validates the active primitive, smoke type/path
+   state, and `FLYBY2_S` inventory/defaults against its original INF file, then
+   writes PNGs plus `matrix.json` under `/tmp/flyby-parity-matrix` by default.
+5. Update `spec/validation-report.md` with the actual result.
 
 ## Immediate Next Steps
 
-1. Add a raw no-augmentation airport mode for honest parity capture.
-2. Re-run deterministic signal / loop captures after the runway-overlay
-   painter-order fix.
-3. Add earlier viewport/bounding-box rejection before CPU tessellation
-   (the last remaining item from the original "move aircraft and static
-   field geometry out of the per-frame rebuild path" step — that part is
-   done; visibility rejection is not).
-4. Add an `.fld` asset with a real `LOD` keyword so the restored runtime LOD
-   path (structural since this branch) can be capture-verified against
-   actual culling behavior instead of remaining dormant.
-5. Address the remaining smoke/vapor per-frame vertex recomputation and the
-   single-frame-presentation cadence residual described above.
+The deterministic raw-airport matrix, smoke/signal cases, and `FLYBY2_S`
+source/default audit are complete as of 2026-07-10. Remaining work is:
+
+1. Compare the matrix with original-executable captures, prioritizing the
+   figure-eight smoke segments that pass close to the camera.
+2. Add per-object bounds/frustum rejection for static GPU chunks where a
+   benchmark shows draw submission is material. Static field CPU tessellation
+   is already upload-time only, so this is draw visibility work rather than a
+   remaining per-frame tessellation fix.
+3. Profile active smoke-heavy playback after identical-frame caching and avoid
+   further complexity unless geometry generation remains material.
+4. Address the single-frame-presentation cadence residual described above.
 
 Those steps unlock both trustworthy parity work and the browser-max
 rendering path you want.

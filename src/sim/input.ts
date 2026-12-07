@@ -33,6 +33,9 @@ export class DebugInputController {
   private screenshotRequested = false;
   private cycleCameraRequested = false;
   private resetVehicleRequested = false;
+  private toggleSmokeRequested = false;
+  private toggleGearRequested = false;
+  private cycleFlapsRequested = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -46,6 +49,12 @@ export class DebugInputController {
         this.cycleCameraRequested = true;
       } else if (event.key === "r" || event.key === "R") {
         this.resetVehicleRequested = true;
+      } else if (event.key === "s" || event.key === "S") {
+        this.toggleSmokeRequested = true;
+      } else if (event.key === "g" || event.key === "G") {
+        this.toggleGearRequested = true;
+      } else if (event.key === "f" || event.key === "F") {
+        this.cycleFlapsRequested = true;
       }
     });
 
@@ -122,6 +131,24 @@ export class DebugInputController {
   consumeResetVehicle(): boolean {
     const requested = this.resetVehicleRequested;
     this.resetVehicleRequested = false;
+    return requested;
+  }
+
+  consumeToggleSmoke(): boolean {
+    const requested = this.toggleSmokeRequested;
+    this.toggleSmokeRequested = false;
+    return requested;
+  }
+
+  consumeToggleGear(): boolean {
+    const requested = this.toggleGearRequested;
+    this.toggleGearRequested = false;
+    return requested;
+  }
+
+  consumeCycleFlaps(): boolean {
+    const requested = this.cycleFlapsRequested;
+    this.cycleFlapsRequested = false;
     return requested;
   }
 }
