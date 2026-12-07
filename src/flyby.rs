@@ -422,9 +422,30 @@ impl FlyBy {
     /// A `WM_KEYDOWN` for virtual key `vk` (`AddKeyToBuffer`).  Only the
     /// standalone app's window receives keys.
     pub fn key_down(&mut self, vk: u32) {
-        if self.program == Program::Standalone && self.key_buf.len() < 256 && vk < 0x80 {
-            self.key_buf.push_back(vk_to_kc(vk));
+        if self.key_buf.len() >= 256 || vk >= 0x80 {
+            return;
         }
+        match self.program {
+            Program::Standalone => self.key_buf.push_back(vk_to_kc(vk)),
+            // The app: the screensaver plus the standalone app's T key (render
+            // to TIFF).  Other keys are ignored.
+            Program::ScreenSaver => {
+                if vk_to_kc(vk) == BIKEY_T {
+                    self.key_buf.push_back(BIKEY_T);
+                }
+            }
+        }
+    }
+
+    /// Smoke style, as `FLYBY.INF`'s `RIBBONSMOKE`/`SOLIDSMOKE`/`WIRESMOKE`/
+    /// `TRAILSMOKE` selects it in the standalone app (`ARS_*SMOKE`).
+    pub fn set_smoke_type(&mut self, ty: i32) {
+        self.setup_smoke(ty, self.smoke_class.flavor);
+    }
+
+    /// The standalone app's time-scale argument: `max(1, x)`.
+    pub fn set_time_scale(&mut self, x: f64) {
+        self.time_scale = if 1.0 > x { 1.0 } else { x };
     }
 
     /// True once the program has ended (X key, or a start-up error).
