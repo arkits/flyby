@@ -195,16 +195,8 @@ impl<'a> Ui<'a> {
         if r.contains(p.pos) {
             self.s.over_ui = true;
         }
-        // soft drop shadow
-        for i in 1..=4 {
-            let d = i as f32 * 2.0;
-            self.c.fill_round(
-                Rect::new(r.x - d + 4.0, r.y - d + 6.0, r.w + 2.0 * d, r.h + 2.0 * d),
-                8.0 + d,
-                Rgba(0, 0, 0, 18),
-            );
-        }
-        self.c.fill_round(*r, 8.0, FRAME_BORDER);
+        self.c.drop_shadow(*r, 8.0, 4);
+        self.c.fill_round_edge(*r, 8.0, 9.0, FRAME_BORDER);
         self.c.fill_round(r.inset(1.0 / self.c.scale), 7.0, FRAME_BG);
         self.c.hline(r.x + 8.0, r.y + 1.0, r.w - 16.0, Rgba(255, 255, 255, 34));
         self.bold(r.x + 14.0, r.y + 9.0, title, FONT_TITLE, WHITE);

@@ -63,19 +63,63 @@ impl Rect {
     }
 }
 
+/// `x / 255` for `x` in `0..=65025`, rounded.
+#[inline]
+fn div255(x: u32) -> u32 {
+    let x = x + 128;
+    (x + (x >> 8)) >> 8
+}
+
+/// Blend colour `c` (with its alpha scaled by coverage `cov`, 0..255) over `dst`.
 #[inline]
 pub fn blend(dst: u32, c: Rgba, cov: u32) -> u32 {
-    // cov and c.3 are 0..255; a in 0..65025
-    let a = c.3 as u32 * cov;
+    let a = div255(c.3 as u32 * cov);
     if a == 0 {
         return dst;
     }
-    if a >= 65025 {
-        return (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32;
+    if a >= 255 {
+        return ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | c.2 as u32;
     }
-    let ia = 65025 - a;
-    let ch = |d: u32, s: u8| (d * ia + s as u32 * a + 32512) / 65025;
-    ch(dst >> 16 & 255, c.0) << 16 | ch(dst >> 8 & 255, c.1) << 8 | ch(dst & 255, c.2)
+    Span::new(c, a).apply(dst)
+}
+
+/// A colour with a fixed alpha, pre-multiplied for blending many pixels.
+#[derive(Clone, Copy)]
+struct Span {
+    r: u32,
+    g: u32,
+    b: u32,
+    ia: u32,
+}
+
+impl Span {
+    #[inline]
+    fn new(c: Rgba, a: u32) -> Self {
+        Span {
+            r: c.0 as u32 * a,
+            g: c.1 as u32 * a,
+            b: c.2 as u32 * a,
+            ia: 255 - a,
+        }
+    }
+
+    #[inline]
+    fn apply(&self, d: u32) -> u32 {
+        let r = div255(((d >> 16) & 255) * self.ia + self.r);
+        let g = div255(((d >> 8) & 255) * self.ia + self.g);
+        let b = div255((d & 255) * self.ia + self.b);
+        (r << 16) | (g << 8) | b
+    }
+}
+
+/// Plot one pixel with coverage, honouring `clip`.
+#[inline]
+fn plot_into(px: &mut [u32], w: i32, clip: (i32, i32, i32, i32), x: i32, y: i32, c: Rgba, cov: u32) {
+    let (cx0, cy0, cx1, cy1) = clip;
+    if x >= cx0 && x < cx1 && y >= cy0 && y < cy1 {
+        let i = y as usize * w as usize + x as usize;
+        px[i] = blend(px[i], c, cov);
+    }
 }
 
 pub struct Canvas<'a> {
@@ -144,21 +188,51 @@ impl<'a> Canvas<'a> {
             return;
         }
         let w = self.w as usize;
+        let (x0, x1) = (x0 as usize, x1 as usize);
+        if c.3 == 255 {
+            let v = ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | c.2 as u32;
+            for y in y0..y1 {
+                self.px[y as usize * w + x0..y as usize * w + x1].fill(v);
+            }
+            return;
+        }
+        let span = Span::new(c, c.3 as u32);
         for y in y0..y1 {
-            let row = &mut self.px[y as usize * w..];
-            for p in &mut row[x0 as usize..x1 as usize] {
-                *p = blend(*p, c, 255);
+            for p in &mut self.px[y as usize * w + x0..y as usize * w + x1] {
+                *p = span.apply(*p);
             }
         }
     }
 
     #[inline]
     fn plot(&mut self, x: i32, y: i32, c: Rgba, cov: u32) {
-        let (cx0, cy0, cx1, cy1) = self.clip;
-        if x >= cx0 && x < cx1 && y >= cy0 && y < cy1 {
-            let i = y as usize * self.w as usize + x as usize;
-            self.px[i] = blend(self.px[i], c, cov);
+        plot_into(self.px, self.w, self.clip, x, y, c, cov);
+    }
+
+    /// A soft drop shadow around `r`, drawn only outside it (the caller
+    /// fills `r` itself), so its cost is proportional to the perimeter.
+    pub fn drop_shadow(&mut self, r: Rect, rad: f32, layers: i32) {
+        let saved = self.clip;
+        let ext = layers as f32 * 2.0 + 8.0;
+        let bands = [
+            Rect::new(r.x - ext, r.y - ext, r.w + 2.0 * ext, ext + rad),
+            Rect::new(r.x - ext, r.bottom() - rad, r.w + 2.0 * ext, ext + rad),
+            Rect::new(r.x - ext, r.y + rad, ext + rad, r.h - 2.0 * rad),
+            Rect::new(r.right() - rad, r.y + rad, ext + rad, r.h - 2.0 * rad),
+        ];
+        for b in bands {
+            let (bx0, by0, bx1, by1) = (self.d(b.x), self.d(b.y), self.d(b.right()), self.d(b.bottom()));
+            self.clip = (bx0.max(saved.0), by0.max(saved.1), bx1.min(saved.2), by1.min(saved.3));
+            for i in 1..=layers {
+                let d = i as f32 * 2.0;
+                self.fill_round(
+                    Rect::new(r.x - d + 4.0, r.y - d + 6.0, r.w + 2.0 * d, r.h + 2.0 * d),
+                    rad + d,
+                    Rgba(0, 0, 0, 18),
+                );
+            }
         }
+        self.clip = saved;
     }
 
     pub fn fill(&mut self, r: Rect, c: Rgba) {
@@ -249,12 +323,43 @@ impl<'a> Canvas<'a> {
 
     /// Horizontal gradient from `left` to `right`.
     pub fn gradient_h(&mut self, r: Rect, left: Rgba, right: Rgba) {
+        let (cx0, cy0, cx1, cy1) = self.clip;
         let (x0, y0, x1, y1) = (self.d(r.x), self.d(r.y), self.d(r.right()), self.d(r.bottom()));
         let n = (x1 - x0).max(1) as f32;
-        for x in x0..x1 {
-            let c = self.col(left.lerp(right, (x - x0) as f32 / n));
-            self.fill_dev(x, y0, x + 1, y1, c);
+        let (xa, xb) = (x0.max(cx0), x1.min(cx1));
+        if xa >= xb {
+            return;
         }
+        let spans: Vec<Span> = (xa..xb)
+            .map(|x| {
+                let c = self.col(left.lerp(right, (x - x0) as f32 / n));
+                Span::new(c, c.3 as u32)
+            })
+            .collect();
+        let w = self.w as usize;
+        for y in y0.max(cy0)..y1.min(cy1) {
+            let row = &mut self.px[y as usize * w + xa as usize..y as usize * w + xb as usize];
+            for (p, s) in row.iter_mut().zip(&spans) {
+                *p = s.apply(*p);
+            }
+        }
+    }
+
+    /// Fill only the parts of a rounded rectangle within `band` of its edge.
+    pub fn fill_round_edge(&mut self, r: Rect, rad: f32, band: f32, c: Rgba) {
+        let saved = self.clip;
+        let bands = [
+            Rect::new(r.x, r.y, r.w, band),
+            Rect::new(r.x, r.bottom() - band, r.w, band),
+            Rect::new(r.x, r.y + band, band, r.h - 2.0 * band),
+            Rect::new(r.right() - band, r.y + band, band, r.h - 2.0 * band),
+        ];
+        for b in bands {
+            let (bx0, by0, bx1, by1) = (self.d(b.x), self.d(b.y), self.d(b.right()), self.d(b.bottom()));
+            self.clip = (bx0.max(saved.0), by0.max(saved.1), bx1.min(saved.2), by1.min(saved.3));
+            self.fill_round(r, rad, c);
+        }
+        self.clip = saved;
     }
 
     /// Anti-aliased convex/concave polygon (4x4 supersampled; small shapes).
@@ -345,49 +450,41 @@ impl<'a> Canvas<'a> {
         let base = (y * self.scale + ascent).round() as i32;
         let mut pen = x * self.scale;
         let mut prev: Option<char> = None;
+        let (w, clip) = (self.w, self.clip);
+        let taps = (2 * blur + 1) * (2 * blur + 1);
         for ch in text.chars() {
             if let Some(p) = prev {
                 pen += self.fonts.kern(face, p, ch, px);
             }
             prev = Some(ch);
-            // Copy what we need out of the cache borrow.
-            let (m, cov) = {
-                let g = self.fonts.glyph(face, ch, px);
-                (g.m, if g.m.width > 0 { g.cov.clone() } else { Vec::new() })
-            };
+            let g = self.fonts.glyph(face, ch, px);
+            let m = g.m;
             let gx = pen.round() as i32 + m.xmin;
             let gy = base - m.height as i32 - m.ymin;
-            if blur == 0 {
-                for row in 0..m.height {
-                    for col in 0..m.width {
-                        let a = cov[row * m.width + col];
-                        if a != 0 {
-                            self.plot(gx + col as i32, gy + row as i32, c, a as u32);
-                        }
+            pen += m.advance_width;
+            if gx > clip.2 || gx + (m.width as i32) < clip.0 || gy > clip.3 || gy + (m.height as i32) < clip.1 {
+                continue;
+            }
+            for row in 0..m.height {
+                for col in 0..m.width {
+                    let a = g.cov[row * m.width + col] as i32;
+                    if a == 0 {
+                        continue;
                     }
-                }
-            } else {
-                // Cheap glow: the mask stamped at offsets within `blur`.
-                let taps = (2 * blur + 1) * (2 * blur + 1);
-                for oy in -blur..=blur {
-                    for ox in -blur..=blur {
-                        for row in 0..m.height {
-                            for col in 0..m.width {
-                                let a = cov[row * m.width + col] as i32;
-                                if a != 0 {
-                                    self.plot(
-                                        gx + col as i32 + ox,
-                                        gy + row as i32 + oy,
-                                        c,
-                                        (a * 3 / taps).clamp(0, 255) as u32,
-                                    );
-                                }
+                    let (x, y) = (gx + col as i32, gy + row as i32);
+                    if blur == 0 {
+                        plot_into(self.px, w, clip, x, y, c, a as u32);
+                    } else {
+                        // Cheap glow: the mask stamped at offsets within `blur`.
+                        let cov = (a * 3 / taps).clamp(0, 255) as u32;
+                        for oy in -blur..=blur {
+                            for ox in -blur..=blur {
+                                plot_into(self.px, w, clip, x + ox, y + oy, c, cov);
                             }
                         }
                     }
                 }
             }
-            pen += m.advance_width;
         }
         (pen - x * self.scale) / self.scale
     }

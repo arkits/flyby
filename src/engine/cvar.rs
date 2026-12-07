@@ -72,7 +72,7 @@ impl Cvar {
 }
 
 pub const RENDERERS: &[&str] = &["screensaver", "dib", "opengl"];
-pub const RESOLUTION_SCALES: &[&str] = &["100", "75", "50", "33", "25"];
+pub const RESOLUTION_SCALES: &[&str] = &["auto", "100", "75", "50", "33", "25"];
 pub const FILTERS: &[&str] = &["nearest", "bilinear"];
 pub const COLOR_MODES: &[&str] = &["normal", "mono", "sepia", "nightvision", "amber"];
 pub const SMOKE_STYLES: &[&str] = &["ribbon", "solid", "wire", "trail"];
@@ -98,7 +98,7 @@ pub fn registry() -> Vec<Cvar> {
             "mat_resolution_scale",
             Kind::Enum(RESOLUTION_SCALES),
             0.0,
-            "3D render resolution in percent of the window",
+            "3D render resolution: auto (CSS pixels) or percent of the window",
         ),
         c(
             "mat_filter",

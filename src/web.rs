@@ -57,6 +57,12 @@ pub extern "C" fn flyby_init(width: i32, height: i32, seed: u32, menu: i32) {
     });
 }
 
+/// Device pixels per CSS pixel (the canvas is sized in device pixels).
+#[no_mangle]
+pub extern "C" fn flyby_set_dpr(dpr: f64) {
+    with_app((), |app| app.engine.set_device_pixel_ratio(dpr));
+}
+
 /// A buffer of `len` bytes for the page to write a UTF-8 string into.
 #[no_mangle]
 pub extern "C" fn flyby_alloc(len: i32) -> *mut u8 {

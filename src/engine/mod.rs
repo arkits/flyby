@@ -111,6 +111,8 @@ pub struct Engine {
     toast: Option<(String, f64)>,
     in_bind: bool,
     tiff_requests: u32,
+    /// Device pixels per CSS pixel (web high-DPI); 1 natively.
+    dpr: f64,
 }
 
 impl Engine {
@@ -145,6 +147,7 @@ impl Engine {
             toast: None,
             in_bind: false,
             tiff_requests: 0,
+            dpr: 1.0,
         };
         e.print("FLYBY2 engine — Blue Impulse renderer, Rust port", Tone::Value);
         e.print("Type 'help' for commands, 'cvarlist' for settings.", Tone::Dim);
@@ -159,6 +162,12 @@ impl Engine {
 
     pub fn size(&self) -> (usize, usize) {
         self.screen
+    }
+
+    /// Device pixels per CSS pixel; `mat_resolution_scale auto` renders the
+    /// 3D frame at CSS resolution.
+    pub fn set_device_pixel_ratio(&mut self, dpr: f64) {
+        self.dpr = if dpr.is_finite() { dpr.clamp(1.0, 4.0) } else { 1.0 };
     }
 
     pub fn quit_requested(&self) -> bool {
@@ -553,9 +562,17 @@ impl Engine {
 
     /// The 3D render size for the current screen and `mat_resolution_scale`.
     fn render_size(&self) -> (usize, usize) {
-        let pct = cvar::RESOLUTION_SCALES[self.get("mat_resolution_scale") as usize]
-            .parse::<f64>()
-            .unwrap_or(100.0);
+        self.render_size_for(self.get("mat_resolution_scale") as usize)
+    }
+
+    /// The 3D render size for resolution-scale option `idx`.  `auto` renders
+    /// at one pixel per CSS pixel on high-DPI displays (so the 3D frame looks
+    /// and costs what it did before), while the UI uses every device pixel.
+    fn render_size_for(&self, idx: usize) -> (usize, usize) {
+        let pct = match cvar::RESOLUTION_SCALES.get(idx).copied().unwrap_or("auto") {
+            "auto" => 100.0 / self.dpr.max(1.0),
+            p => p.parse::<f64>().unwrap_or(100.0),
+        };
         let (w, h) = self.screen;
         if pct >= 100.0 {
             return (w, h);
@@ -788,5 +805,123 @@ impl Engine {
             Tone::Dim => CONSOLE_DIM,
             Tone::Value => CONSOLE_CVAR,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn engine(w: usize, h: usize) -> (Engine, Rc<Cell<f64>>) {
+        let t = Rc::new(Cell::new(0.0));
+        let tc = t.clone();
+        (Engine::new(w, h, 1, Box::new(move || tc.get())), t)
+    }
+
+    fn step(e: &mut Engine, t: &Cell<f64>, input: &Input) {
+        t.set(t.get() + 16.0);
+        e.frame(input);
+    }
+
+    fn keys(k: &[u32]) -> Input {
+        Input {
+            keys: k.to_vec(),
+            ..Input::default()
+        }
+    }
+
+    #[test]
+    fn default_presentation_is_the_original_frame() {
+        let (mut e, t) = engine(320, 240);
+        for _ in 0..60 {
+            step(&mut e, &t, &Input::default());
+        }
+        let r = &e.fb.gfx.r;
+        let mut orig = Vec::new();
+        crate::present::to_0rgb(&r.fb, r.win_x as usize, 320, 240, &mut orig);
+        assert_eq!(e.pixels(), &orig[..]);
+    }
+
+    #[test]
+    fn binds_and_menu_routing() {
+        let (mut e, t) = engine(320, 240);
+        step(&mut e, &t, &keys(&[b'F' as u32]));
+        assert_eq!(e.get("cl_showfps"), 1.0);
+        // While the menu is open, bindings do not fire.
+        e.set_menu(true);
+        step(&mut e, &t, &keys(&[b'F' as u32]));
+        assert_eq!(e.get("cl_showfps"), 1.0);
+        step(&mut e, &t, &keys(&[cvar::VK_ESCAPE]));
+        assert!(!e.wants_cursor());
+        step(&mut e, &t, &keys(&[b'3' as u32]));
+        assert_eq!(e.get("smoke_style"), 2.0);
+        assert_eq!(e.fb.smoke_type(), ARS_WIRESMOKE);
+    }
+
+    #[test]
+    fn console_typing_runs_commands() {
+        let (mut e, t) = engine(320, 240);
+        step(&mut e, &t, &keys(&[cvar::VK_BACKQUOTE]));
+        assert!(e.wants_cursor());
+        let mut inp = keys(&[b'S' as u32]);
+        inp.text = "host_timescale 2.5".into();
+        step(&mut e, &t, &inp);
+        // Typing "s" in the console must not trigger the S binding or others.
+        step(&mut e, &t, &keys(&[0x0D]));
+        assert_eq!(e.get("host_timescale"), 2.5);
+        assert!(e.log().iter().any(|(l, _)| l == "] host_timescale 2.5"));
+    }
+
+    #[test]
+    fn pause_freezes_simulation_time() {
+        let (mut e, t) = engine(160, 120);
+        for _ in 0..30 {
+            step(&mut e, &t, &Input::default());
+        }
+        e.exec("pause");
+        let before = e.fb.telemetry().show_time;
+        for _ in 0..30 {
+            step(&mut e, &t, &Input::default());
+        }
+        assert_eq!(e.fb.telemetry().show_time, before);
+        e.exec("pause");
+        for _ in 0..30 {
+            step(&mut e, &t, &Input::default());
+        }
+        assert!(e.fb.telemetry().show_time > before);
+    }
+
+    #[test]
+    fn config_round_trip() {
+        let (mut a, _) = engine(64, 48);
+        a.exec("mat_renderer opengl; mat_brightness 1.35; cl_showperf 2; bind Q \"nextshow\"; unbind T");
+        let text = a.config_text();
+        let (mut b, _) = engine(64, 48);
+        b.exec(&text);
+        for (x, y) in a.cvars.iter().zip(&b.cvars) {
+            assert_eq!(x.value, y.value, "{}", x.name);
+        }
+        let mut ma = a.binds.map.clone();
+        let mut mb = b.binds.map.clone();
+        ma.sort();
+        mb.sort();
+        assert_eq!(ma, mb);
+        assert_eq!(b.binds.get(b'Q' as u32), Some("nextshow"));
+        assert_eq!(b.binds.get(b'T' as u32), None);
+    }
+
+    #[test]
+    fn render_scale_resizes_surface() {
+        let (mut e, t) = engine(400, 300);
+        e.exec("mat_resolution_scale 50");
+        step(&mut e, &t, &Input::default());
+        assert_eq!((e.fb.gfx.r.win_x, e.fb.gfx.r.win_y), (201, 151));
+        assert_eq!(e.pixels().len(), 400 * 300);
+        e.set_device_pixel_ratio(2.0);
+        e.exec("mat_resolution_scale auto");
+        step(&mut e, &t, &Input::default());
+        assert_eq!((e.fb.gfx.r.win_x, e.fb.gfx.r.win_y), (201, 151));
     }
 }

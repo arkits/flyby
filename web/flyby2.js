@@ -40,8 +40,16 @@ async function load() {
   }
 }
 
+// The canvas is sized in device pixels so the UI is crisp on high-DPI
+// screens; `mat_resolution_scale auto` still renders the 3D frame at one
+// pixel per CSS pixel.
+function dpr() {
+  return Math.max(1, Math.min(4, window.devicePixelRatio || 1));
+}
+
 function screenSize() {
-  return [Math.max(1, Math.floor(window.innerWidth)), Math.max(1, Math.floor(window.innerHeight))];
+  const r = dpr();
+  return [Math.max(1, Math.floor(window.innerWidth * r)), Math.max(1, Math.floor(window.innerHeight * r))];
 }
 
 function storage(fn) {
@@ -61,6 +69,7 @@ async function main() {
 
   let [w, h] = screenSize();
   wasm.flyby_init(w, h, seed, params.get("menu") === "0" ? 0 : 1);
+  wasm.flyby_set_dpr(dpr());
 
   const encoder = new TextEncoder();
   function exec(text, quiet) {
@@ -161,6 +170,7 @@ async function main() {
     if (pending) {
       pending = false;
       [w, h] = screenSize();
+      wasm.flyby_set_dpr(dpr());
       wasm.flyby_resize(w, h);
     }
     const ptr = wasm.flyby_frame();

@@ -98,7 +98,7 @@ const RENDERER_NAMES: &[&str] = &[
     "Software DIB (FLYBY2.exe)",
     "OpenGL (FLYBY2GL.exe)",
 ];
-const RES_NAMES: &[&str] = &["100% (native)", "75%", "50%", "33%", "25%"];
+const RES_NAMES: &[&str] = &["Automatic", "100% (native)", "75%", "50%", "33%", "25%"];
 const FILTER_NAMES: &[&str] = &["Nearest (sharp pixels)", "Bilinear (smooth)"];
 const COLOR_NAMES: &[&str] = &["Normal", "Monochrome", "Sepia", "Night vision", "Amber CRT"];
 const SMOKE_NAMES: &[&str] = &["Ribbon (as shipped)", "Solid", "Wire", "Trail"];
@@ -796,18 +796,7 @@ fn page_video(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect) {
     combo_row(ui, o, r, y, "Renderer", "mat_renderer", RENDERER_NAMES);
     y += sp;
     combo_row(ui, o, r, y, "Render resolution", "mat_resolution_scale", RES_NAMES);
-    let pct = cvar::RESOLUTION_SCALES[o.get("mat_resolution_scale") as usize]
-        .parse::<f64>()
-        .unwrap_or(100.0);
-    let (w, h) = e.size();
-    let (rw, rh) = if pct >= 100.0 {
-        (w, h)
-    } else {
-        (
-            (w as f64 * pct / 100.0).ceil() as usize,
-            (h as f64 * pct / 100.0).ceil() as usize,
-        )
-    };
+    let (rw, rh) = e.render_size_for(o.get("mat_resolution_scale") as usize);
     let cx = r.x + 190.0 + (r.w - 190.0).min(280.0) + 10.0;
     if cx + 60.0 < r.right() {
         ui.text(cx, y + 5.0, &format!("{rw}×{rh}"), FONT_SMALL, DULL_WHITE);
