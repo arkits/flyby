@@ -59,6 +59,15 @@ and is kept outside the ported code:
   (`--timescale`, `?timescale`) is still applied inside `PassedTime`.
   `nextshow` ends the current maneuver early (`FlyBy::skip_show`), and
   `newflight` restarts with a new `rand()` seed.
+* Screensaver mode (`--screensaver`, Windows `/s`) restores the original's
+  behaviour of running fullscreen and ending on any key, click or mouse
+  movement (the original also ended on mouse movement; the port waits
+  0.8 s and needs 24 px of travel so fullscreen transitions don't end it).
+  It adds one independent show per monitor.  `/p` (preview in the control
+  panel) is not supported and exits.
+* The wasm build enables SIMD (`simd128`); auto-vectorisation does not
+  reassociate floating point, and the software frames were checked
+  byte-identical to the native build.
 * Keys go to the shell's bindings, not to the screensaver (which ignores
   them); T is bound to the original T-key path.  Esc opens the menu rather
   than quitting.  The standalone app's help text, X-key exit, 0.02 s frame

@@ -41,7 +41,8 @@ re-running the parity checks.
   captures the presented frame with menus/overlays for UI checks (add
   `--gpu` for the GPU renderer, rendered offscreen); `--app
   standalone|standalone-gl` runs the ported `FLYBY2.exe`/`FLYBY2GL.exe` for
-  validation only (no web page exposes them).
+  validation only (no web page exposes them); `--screensaver` (or `/s`,
+  `/c`, `/p` as a Windows `.scr`) runs fullscreen on every monitor.
 
 ## Source map
 

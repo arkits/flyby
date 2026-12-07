@@ -106,6 +106,18 @@ Linux, DX12/Vulkan on Windows); Linux needs the usual X11 / Wayland
 development packages (`libx11-dev libxkbcommon-dev libwayland-dev` on
 Debian/Ubuntu).
 
+### Screensaver mode
+
+```sh
+cargo run --release -- --screensaver        # fullscreen on every monitor, any input exits
+```
+
+Each monitor gets its own show (monitor *n* uses seed `seed + 7919·n`).
+Settings come from the saved config and are never written back.  On Windows
+the binary works as a real screensaver when renamed to `flyby2.scr`: it
+understands `/s` (run), `/c` (opens the options dialog) and `/p` (preview,
+not supported: exits).
+
 Headless capture of a deterministic frame (fixed clock step) — the original
 renderer's framebuffer, or with `--shot` the presented engine frame including
 overlays and menus:

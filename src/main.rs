@@ -74,6 +74,7 @@ mod native {
         }
     }
 
+    #[derive(Clone)]
     struct Args {
         width: usize,
         height: usize,
@@ -94,6 +95,9 @@ mod native {
         no_config: bool,
         shot: bool,
         gpu: bool,
+        /// Fullscreen on every monitor, any input exits (`--screensaver`,
+        /// or `/s` when run as a Windows `.scr`).
+        screensaver: bool,
         /// Scripted key presses for captures: (frames drawn before, VK).
         keys: Vec<(u64, u32)>,
     }
@@ -122,9 +126,35 @@ mod native {
             no_config: false,
             shot: false,
             gpu: false,
+            screensaver: false,
             keys: Vec::new(),
         };
-        let argv: Vec<String> = std::env::args().skip(1).collect();
+        let mut argv: Vec<String> = std::env::args().skip(1).collect();
+        // Windows screensaver arguments (the binary renamed to `.scr`):
+        // `/s` run, `/c[:hwnd]` settings, `/p <hwnd>` preview (not supported:
+        // exit so the control panel shows nothing).
+        if let Some(first) = argv.first() {
+            let f = first.to_ascii_lowercase();
+            let kind = f
+                .strip_prefix('/')
+                .or_else(|| f.strip_prefix('-').filter(|r| !r.starts_with('-')));
+            if let Some(k) = kind.and_then(|k| k.chars().next()) {
+                if kind.unwrap().len() == 1 || kind.unwrap()[1..].starts_with(':') {
+                    match k {
+                        's' => {
+                            a.screensaver = true;
+                            argv.remove(0);
+                        }
+                        'c' => {
+                            a.exec.push("options".to_string());
+                            argv.remove(0);
+                        }
+                        'p' => std::process::exit(0),
+                        _ => {}
+                    }
+                }
+            }
+        }
         let mut i = 0;
         while i < argv.len() {
             let v = argv.get(i + 1).cloned().unwrap_or_default();
@@ -176,6 +206,7 @@ mod native {
                 "--no-config" => a.no_config = true,
                 "--shot" => a.shot = true,
                 "--gpu" => a.gpu = true,
+                "--screensaver" => a.screensaver = true,
                 "--data" => {
                     a.data_dir = Some(v);
                     i += 1;
@@ -326,34 +357,138 @@ mod native {
         fn gpu_ready(&mut self, _gpu: &Gpu) {}
     }
 
-    struct Host {
+    /// One window with its GPU device and what it shows.
+    struct View {
+        window: Arc<Window>,
+        gpu: Gpu,
         driver: Box<dyn Driver>,
-        size: (f64, f64),
-        title: String,
-        window: Option<Arc<Window>>,
-        gpu: Option<Gpu>,
         input: Input,
-        pointer: (f32, f32),
         cursor: bool,
         last: Instant,
+        /// Screensaver: where the pointer was first seen, and when the
+        /// window opened (fullscreen transitions move the pointer).
+        saver_origin: Option<(f32, f32)>,
+        opened: Instant,
+    }
+
+    /// What to open: one normal window, or the screensaver on every monitor.
+    enum Layout {
+        Windowed {
+            size: (f64, f64),
+            title: String,
+            driver: Option<Box<dyn Driver>>,
+        },
+        Screensaver {
+            factory: Box<dyn FnMut(usize) -> Box<dyn Driver>>,
+            opened: bool,
+        },
+    }
+
+    struct Host {
+        layout: Layout,
+        views: Vec<View>,
     }
 
     impl Host {
-        fn redraw(&mut self, el: &ActiveEventLoop) {
+        fn screensaver(&self) -> bool {
+            matches!(self.layout, Layout::Screensaver { .. })
+        }
+
+        fn open(
+            &mut self,
+            el: &ActiveEventLoop,
+            attrs: winit::window::WindowAttributes,
+            mut driver: Box<dyn Driver>,
+        ) -> bool {
+            let window = match el.create_window(attrs) {
+                Ok(w) => Arc::new(w),
+                Err(e) => {
+                    eprintln!("FLYBY: cannot open a window: {e}");
+                    return false;
+                }
+            };
+            let size = window.inner_size();
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
+                el.owned_display_handle(),
+            )));
+            let gpu = instance
+                .create_surface(window.clone())
+                .map_err(|e| e.to_string())
+                .and_then(|surface| pollster::block_on(Gpu::new(&instance, surface, size.width, size.height)));
+            let gpu = match gpu {
+                Ok(g) => g,
+                Err(e) => {
+                    eprintln!("FLYBY: cannot initialise the GPU: {e}");
+                    return false;
+                }
+            };
+            if self.views.is_empty() {
+                eprintln!("FLYBY: GPU {} ({})", gpu.adapter_name, gpu.backend);
+            }
+            driver.gpu_ready(&gpu);
+            driver.set_pixel_ratio(window.scale_factor() as f32);
+            driver.resize(size.width as usize, size.height as usize);
+            let saver = self.screensaver();
+            if saver {
+                window.set_cursor_visible(false);
+            }
+            window.request_redraw();
+            self.views.push(View {
+                window,
+                gpu,
+                driver,
+                input: Input::default(),
+                cursor: !saver,
+                last: Instant::now(),
+                saver_origin: None,
+                opened: Instant::now(),
+            });
+            true
+        }
+
+        fn view(&mut self, id: WindowId) -> Option<&mut View> {
+            self.views.iter_mut().find(|v| v.window.id() == id)
+        }
+
+        /// Screensaver: any key, click, wheel or real mouse movement ends it.
+        fn saver_input(&mut self, el: &ActiveEventLoop, id: WindowId, event: &WindowEvent) {
+            let quit = match event {
+                WindowEvent::KeyboardInput { event, .. } => event.state == ElementState::Pressed,
+                WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => true,
+                WindowEvent::CursorMoved { position, .. } => {
+                    let p = (position.x as f32, position.y as f32);
+                    match self.view(id) {
+                        Some(v) if v.opened.elapsed().as_secs_f32() > 0.8 => match v.saver_origin {
+                            None => {
+                                v.saver_origin = Some(p);
+                                false
+                            }
+                            Some(o) => (p.0 - o.0).abs() + (p.1 - o.1).abs() > 24.0,
+                        },
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            if quit {
+                el.exit();
+            }
+        }
+    }
+
+    impl View {
+        fn redraw(&mut self) -> bool {
             let start = Instant::now();
             let input = std::mem::take(&mut self.input);
             self.input.down = input.down;
             self.input.pointer = input.pointer;
-            self.driver.frame(&input, self.gpu.as_mut());
+            self.driver.frame(&input, Some(&mut self.gpu));
             if self.driver.done() {
-                el.exit();
-                return;
+                return false;
             }
             let want = self.driver.wants_cursor();
             if want != self.cursor {
-                if let Some(w) = &self.window {
-                    w.set_cursor_visible(want);
-                }
+                self.window.set_cursor_visible(want);
                 self.cursor = want;
             }
             let cap = self.driver.fps_max();
@@ -365,73 +500,85 @@ mod native {
                 }
             }
             self.last = Instant::now();
+            true
         }
     }
 
     impl ApplicationHandler for Host {
         fn resumed(&mut self, el: &ActiveEventLoop) {
-            if self.window.is_some() {
-                return;
-            }
-            let attrs = Window::default_attributes()
-                .with_title(self.title.clone())
-                .with_inner_size(LogicalSize::new(self.size.0, self.size.1));
-            let window = Arc::new(el.create_window(attrs).expect("open window"));
-            let size = window.inner_size();
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
-                el.owned_display_handle(),
-            )));
-            let gpu = instance
-                .create_surface(window.clone())
-                .map_err(|e| e.to_string())
-                .and_then(|surface| pollster::block_on(Gpu::new(&instance, surface, size.width, size.height)));
-            match gpu {
-                Ok(g) => {
-                    eprintln!("FLYBY: GPU {} ({})", g.adapter_name, g.backend);
-                    self.driver.gpu_ready(&g);
-                    self.gpu = Some(g);
+            match &mut self.layout {
+                Layout::Windowed { size, title, driver } => {
+                    let Some(driver) = driver.take() else { return };
+                    let attrs = Window::default_attributes()
+                        .with_title(title.clone())
+                        .with_inner_size(LogicalSize::new(size.0, size.1));
+                    if !self.open(el, attrs, driver) {
+                        el.exit();
+                    }
                 }
-                Err(e) => {
-                    eprintln!("FLYBY: cannot initialise the GPU: {e}");
-                    el.exit();
-                    return;
+                Layout::Screensaver { opened, .. } => {
+                    if *opened {
+                        return;
+                    }
+                    *opened = true;
+                    // One fullscreen show per monitor.
+                    let monitors: Vec<_> = el.available_monitors().collect();
+                    let monitors = if monitors.is_empty() {
+                        vec![None]
+                    } else {
+                        monitors.into_iter().map(Some).collect()
+                    };
+                    for (i, m) in monitors.into_iter().enumerate() {
+                        let driver = match &mut self.layout {
+                            Layout::Screensaver { factory, .. } => factory(i),
+                            _ => unreachable!(),
+                        };
+                        let attrs = Window::default_attributes()
+                            .with_title("FLYBY2")
+                            .with_decorations(false)
+                            .with_fullscreen(Some(winit::window::Fullscreen::Borderless(m)));
+                        self.open(el, attrs, driver);
+                    }
+                    if self.views.is_empty() {
+                        el.exit();
+                    }
                 }
             }
-            self.driver.set_pixel_ratio(window.scale_factor() as f32);
-            self.driver.resize(size.width as usize, size.height as usize);
-            window.request_redraw();
-            self.window = Some(window);
         }
 
-        fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+            if self.screensaver() {
+                self.saver_input(el, id, &event);
+            }
+            if let WindowEvent::CloseRequested = event {
+                el.exit();
+                return;
+            }
+            let Some(v) = self.view(id) else { return };
             match event {
-                WindowEvent::CloseRequested => el.exit(),
                 WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                    self.driver.set_pixel_ratio(scale_factor as f32);
+                    v.driver.set_pixel_ratio(scale_factor as f32);
                 }
                 WindowEvent::Resized(s) => {
                     if s.width > 0 && s.height > 0 {
-                        if let Some(g) = &mut self.gpu {
-                            g.resize(s.width, s.height);
-                        }
-                        self.driver.resize(s.width as usize, s.height as usize);
+                        v.gpu.resize(s.width, s.height);
+                        v.driver.resize(s.width as usize, s.height as usize);
                     }
                 }
                 WindowEvent::KeyboardInput { event, .. } => {
                     if event.state == ElementState::Pressed {
                         if let PhysicalKey::Code(code) = event.physical_key {
-                            if let Some(v) = vk(code) {
-                                self.input.keys.push(v);
+                            if let Some(k) = vk(code) {
+                                v.input.keys.push(k);
                             }
                         }
                         if let Some(t) = &event.text {
-                            self.input.text.push_str(t);
+                            v.input.text.push_str(t);
                         }
                     }
                 }
                 WindowEvent::CursorMoved { position, .. } => {
-                    self.pointer = (position.x as f32, position.y as f32);
-                    self.input.pointer = self.pointer;
+                    v.input.pointer = (position.x as f32, position.y as f32);
                 }
                 WindowEvent::MouseInput {
                     state,
@@ -439,47 +586,52 @@ mod native {
                     ..
                 } => {
                     let down = state == ElementState::Pressed;
-                    if down && !self.input.down {
-                        self.input.pressed = true;
+                    if down && !v.input.down {
+                        v.input.pressed = true;
                     }
-                    if !down && self.input.down {
-                        self.input.released = true;
+                    if !down && v.input.down {
+                        v.input.released = true;
                     }
-                    self.input.down = down;
+                    v.input.down = down;
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
-                    self.input.wheel += match delta {
+                    v.input.wheel += match delta {
                         MouseScrollDelta::LineDelta(_, y) => -y,
                         MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / 40.0,
                     };
                 }
-                WindowEvent::RedrawRequested => self.redraw(el),
+                WindowEvent::RedrawRequested => {
+                    if !v.redraw() {
+                        el.exit();
+                    }
+                }
                 _ => {}
             }
         }
 
         fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-            if let Some(w) = &self.window {
-                w.request_redraw();
+            for v in &self.views {
+                v.window.request_redraw();
             }
         }
     }
 
-    fn run_window(driver: Box<dyn Driver>, width: usize, height: usize, title: &str) {
+    fn run_host(layout: Layout) {
         let event_loop = EventLoop::new().expect("event loop");
         event_loop.set_control_flow(ControlFlow::Poll);
         let mut host = Host {
-            driver,
-            size: (width as f64, height as f64),
-            title: title.to_string(),
-            window: None,
-            gpu: None,
-            input: Input::default(),
-            pointer: (0.0, 0.0),
-            cursor: true,
-            last: Instant::now(),
+            layout,
+            views: Vec::new(),
         };
         event_loop.run_app(&mut host).expect("run event loop");
+    }
+
+    fn run_window(driver: Box<dyn Driver>, width: usize, height: usize, title: &str) {
+        run_host(Layout::Windowed {
+            size: (width as f64, height as f64),
+            title: title.to_string(),
+            driver: Some(driver),
+        });
     }
 
     struct EngineDriver {
@@ -635,18 +787,9 @@ mod native {
     }
 
     /// The app: the screensaver inside the engine shell.
-    fn run_engine(args: Args) {
-        let headless = args.dump.is_some();
-        // Headless shots use a virtual clock advanced once per frame.
-        let virt = Rc::new(std::cell::Cell::new(0.0f64));
-        let now: Box<dyn FnMut() -> f64> = if headless {
-            let v = virt.clone();
-            Box::new(move || v.get())
-        } else {
-            let start = Instant::now();
-            Box::new(move || start.elapsed().as_secs_f64() * 1000.0)
-        };
-        let mut engine = Engine::new(args.width, args.height, args.seed, now);
+    /// An engine set up from the command line and the saved config.
+    fn make_engine(args: &Args, seed: u32, headless: bool, now: Box<dyn FnMut() -> f64>) -> Engine {
+        let mut engine = Engine::new(args.width, args.height, seed, now);
         if !args.no_config && !headless {
             if let Some(text) = config_path().and_then(|p| std::fs::read_to_string(p).ok()) {
                 engine.exec(&text);
@@ -664,11 +807,57 @@ mod native {
         if let Some(x) = &args.timescale {
             engine.set_legacy_timescale(flyby2::impulse::text::atof(x));
         }
-        engine.set_menu(!args.no_menu && !headless);
+        engine.set_menu(!args.no_menu && !headless && !args.screensaver);
         for e in &args.exec {
             engine.exec(e);
         }
         engine.take_config();
+        engine
+    }
+
+    fn wall_clock() -> Box<dyn FnMut() -> f64> {
+        let start = Instant::now();
+        Box::new(move || start.elapsed().as_secs_f64() * 1000.0)
+    }
+
+    /// The screensaver: every monitor fullscreen with its own show (the
+    /// first one on `--seed`, the others on seeds derived from it); any key,
+    /// click or mouse movement ends it.  Settings are read, never saved.
+    fn run_screensaver(args: Args) {
+        let base = args.seed;
+        run_host(Layout::Screensaver {
+            factory: Box::new(move |i| {
+                let seed = base.wrapping_add(i as u32 * 7919);
+                let mut engine = make_engine(&args, seed, false, wall_clock());
+                engine.exec("hud_hints 0");
+                engine.take_config();
+                engine.fb.save_dialog_answer = None;
+                Box::new(EngineDriver {
+                    engine,
+                    tiff: None,
+                    tiff_counter: 0,
+                    save_config: false,
+                })
+            }),
+            opened: false,
+        });
+    }
+
+    fn run_engine(args: Args) {
+        let headless = args.dump.is_some();
+        if args.screensaver && !headless {
+            run_screensaver(args);
+            return;
+        }
+        // Headless shots use a virtual clock advanced once per frame.
+        let virt = Rc::new(std::cell::Cell::new(0.0f64));
+        let now: Box<dyn FnMut() -> f64> = if headless {
+            let v = virt.clone();
+            Box::new(move || v.get())
+        } else {
+            wall_clock()
+        };
+        let mut engine = make_engine(&args, args.seed, headless, now);
 
         let mut tiff_counter = 0u32;
         engine.fb.save_dialog_answer = args.tiff.clone().or_else(|| Some("flyby000.tif".to_string()));
