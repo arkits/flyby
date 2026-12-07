@@ -1,4 +1,4 @@
-# Frames rendered by the original FLYBY2 C code (tools/ref), LP64 scratch layout.
+# Frames rendered by the original FLYBY2 C code (tools/ref), x64 MSVC scratch layout (the shipped build).
 # seed frames size step_ms fnv1a64
 1 1 640x480 16 e28eb87cb26ed955
 1 60 640x480 16 b4d7d47dc2599575

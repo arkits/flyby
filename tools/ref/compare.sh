@@ -9,7 +9,7 @@ TMP=${TMPDIR:-/tmp}/flyby2-compare.$$
 mkdir -p "$TMP"
 REF_SEED=$SEED REF_FRAMES=$FRAMES REF_W=$W REF_H=$H REF_STEP_MS=$STEP REF_OUT=$TMP/ref.ppm \
   tools/ref/build/flyby2_ref >/dev/null
-target/release/flyby2 --layout lp64 --seed "$SEED" --frames "$FRAMES" --size "$SIZE" --step-ms "$STEP" \
+target/release/flyby2 --seed "$SEED" --frames "$FRAMES" --size "$SIZE" --step-ms "$STEP" \
   --dump "$TMP/rust.ppm" >/dev/null
 printf 'seed=%s frames=%s size=%s step=%sms: ' "$SEED" "$FRAMES" "$SIZE" "$STEP"
 python3 -I tools/ref/ppmdiff.py "$TMP/ref.ppm" "$TMP/rust.ppm" | head -4

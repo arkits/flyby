@@ -1,10 +1,7 @@
 //! Frames rendered by the original C code (see `tools/ref`) must be
-//! reproduced bit-for-bit.  The reference build has 64-bit pointers, so these
-//! runs use the LP64 scratch-memory layout; everything else is identical to
-//! what the shipped port runs.
+//! reproduced bit-for-bit by the port with its default settings.
 
 use flyby2::flyby::{window_size_for_screen, Clock, FlyBy};
-use flyby2::impulse::raster::Layout;
 use flyby2::present::to_0rgb;
 
 struct StepClock {
@@ -31,7 +28,6 @@ fn fnv1a64(bytes: impl Iterator<Item = u8>) -> u64 {
 fn render(seed: u32, frames: u64, w: usize, h: usize, step: i64) -> u64 {
     let (wx, wy) = window_size_for_screen(w as i32, h as i32);
     let mut fb = FlyBy::new(wx, wy, seed);
-    fb.set_layout(Layout::LP64);
     let mut clock = StepClock { now: 0, step };
     for _ in 0..frames {
         fb.frame(&mut clock);

@@ -13,10 +13,13 @@ use super::types::*;
 const RGN_X_PER_LINE: usize = 16;
 
 /// Sizes (in bytes) of the structures the original allocates from its
-/// scratch buffers.  [`Layout::WIN32`] is the 32-bit MSVC layout of the
-/// shipped screensaver and is what the port uses.  [`Layout::LP64`] matches a
-/// 64-bit build of the original with 32-bit `long` (the `tools/ref` harness)
-/// and exists only so the two can be compared under memory pressure.
+/// scratch buffers.
+///
+/// The shipped `flyby2_s.scr` is an x64 MSVC build (PE32+, UCRT), so
+/// [`Layout::MSVC_X64`] (64-bit pointers, 32-bit `long`) is the default.  The
+/// `tools/ref` harness compiles the original with exactly this layout, which is
+/// how it is verified.  [`Layout::MSVC_X86`] is the hand-derived 32-bit
+/// layout, kept for a historical Win32 build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub bipoint: usize,
@@ -29,9 +32,9 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// BIOBJECT core 48 bytes; union members BITWOPOINT 56, BINPOINT 64,
-    /// BISRFMODELPOS/BIPICT2POS 104.
-    pub const WIN32: Layout = Layout {
+    /// 32-bit MSVC: BIOBJECT core 48 bytes; union members BITWOPOINT 56,
+    /// BINPOINT 64, BISRFMODELPOS/BIPICT2POS 104.
+    pub const MSVC_X86: Layout = Layout {
         bipoint: 24,
         bipoints: 8,
         bisrfpolyglist: 80,
@@ -40,8 +43,9 @@ impl Layout {
         obj_srfmodel: 48 + 104,
         obj_pict2: 48 + 104,
     };
-    /// BIOBJECT core 64 bytes; BINPOINT 72; BITWOPOINT 56; BISRFMODELPOS 104.
-    pub const LP64: Layout = Layout {
+    /// x64 MSVC (LLP64): BIOBJECT core 64 bytes; BINPOINT 72; BITWOPOINT 56;
+    /// BISRFMODELPOS 104.
+    pub const MSVC_X64: Layout = Layout {
         bipoint: 24,
         bipoints: 8,
         bisrfpolyglist: 96,
@@ -69,7 +73,7 @@ pub struct TmpStack {
 impl TmpStack {
     pub fn new(work_size: usize) -> Self {
         TmpStack {
-            lay: Layout::WIN32,
+            lay: Layout::MSVC_X64,
             failures: 0,
             size: [work_size; 3],
             using: [0; 3],

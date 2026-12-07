@@ -4,7 +4,10 @@
 // this file only supplies the clock, sizes the canvas to the window in CSS
 // pixels and copies each finished frame into it.
 //
-// URL parameters:  ?seed=N   fixed srand() seed (default: time(NULL))
+// URL parameters:  ?seed=N     rand() seed (default 1: the shipped x64 UCRT
+//                               build keeps rand() state per thread, so the
+//                               worker thread always starts from 1)
+//                   ?seed=time  srand((long)time(NULL)) as the source reads
 
 const canvas = document.getElementById("screen");
 const ctx = canvas.getContext("2d", { alpha: false });
@@ -35,7 +38,8 @@ function screenSize() {
 async function main() {
   const wasm = (await load()).exports;
   const seedParam = params.get("seed");
-  const seed = seedParam !== null ? Number(seedParam) >>> 0 : Math.floor(Date.now() / 1000) >>> 0;
+  const seed =
+    seedParam === null ? 1 : seedParam === "time" ? Math.floor(Date.now() / 1000) >>> 0 : Number(seedParam) >>> 0;
 
   let [w, h] = screenSize();
   wasm.flyby_init(w, h, seed);

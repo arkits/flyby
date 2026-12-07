@@ -19,7 +19,7 @@ sequence and even its fixed scratch-memory budget.  Frames are checked
 ```sh
 ./scripts/build-web.sh          # cargo build --target wasm32-unknown-unknown, copies web/flyby2.wasm
 cd web && python3 -m http.server 8000
-# open http://localhost:8000/           (?seed=N fixes the srand() seed)
+# open http://localhost:8000/           (?seed=N or ?seed=time; default 1, as shipped)
 ```
 
 `web/` is a static site (`index.html`, `flyby2.js`, `flyby2.wasm`); no JS
@@ -28,7 +28,7 @@ build step or binding generator is involved.  Double-click toggles fullscreen.
 ### Native (macOS / Linux / Windows)
 
 ```sh
-cargo run --release -- [--size 1280x720] [--seed N]
+cargo run --release -- [--size 1280x720] [--seed N|time]
 ```
 
 Any key closes the window, as a screensaver would.  Linux needs the usual X11 /
@@ -44,7 +44,9 @@ cargo run --release -- --seed 1 --frames 400 --dump frame.ppm [--step-ms 16]
 ## What is ported
 
 The port follows the screensaver build, `FLYBY2/flyby2_s/flyby2_s.c`, linked
-against `impulse_win32scsv` (the software renderer), Aurora and Skyhawk:
+against `impulse_win32scsv` (the software renderer), Aurora and Skyhawk — the
+same configuration as the shipped `FLYBY2/binary/flyby2_s.scr` (an x64 MSVC
+build; see `docs/PARITY.md`):
 
 | Original | Port |
 | --- | --- |

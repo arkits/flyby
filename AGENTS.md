@@ -15,7 +15,7 @@ re-running the parity checks.
 
 ## Key commands
 
-- `cargo build --release` / `cargo run --release -- [--size WxH] [--seed N]`
+- `cargo build --release` / `cargo run --release -- [--size WxH] [--seed N|time]`
 - `cargo test --release` – unit tests, asset loading, golden frames from the
   original C code (`tests/golden_frames.txt`).
 - `cargo fmt` and `cargo clippy --release --all-targets` – keep both clean.

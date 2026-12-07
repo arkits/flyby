@@ -157,7 +157,7 @@ impl FlyBy {
             step_idx: 0,
             active: None,
             in_show: false,
-            layout: crate::impulse::raster::Layout::WIN32,
+            layout: crate::impulse::raster::Layout::MSVC_X64,
             frames: 0,
         }
     }
@@ -174,8 +174,8 @@ impl FlyBy {
         self.maneuver
     }
 
-    /// Select the scratch-memory struct layout (validation against the
-    /// 64-bit reference build only; the default is the Win32 layout).
+    /// Select the scratch-memory struct layout (default: x64 MSVC, the
+    /// layout of the shipped screensaver).
     pub fn set_layout(&mut self, lay: crate::impulse::raster::Layout) {
         self.layout = lay;
         self.gfx.r.tmp.lay = lay;

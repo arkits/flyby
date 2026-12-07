@@ -25,6 +25,35 @@ Differences that follow from that choice, all taken from `flyby2_s`:
   `BiUpdateDevice` runs on the worker thread, which owns no window, so the
   "PRESS X-KEY TO EXIT" help text and the TIFF capture key are unreachable.
 
+## What the shipped binary tells us
+
+`FLYBY2/binary/flyby2_s.scr` is the screensaver as distributed.  Its headers
+and strings establish:
+
+* it is `flyby2_s.c` with the embedded data (`PCK signal.pc2 48`, ...),
+  linked against the **software DIB back end** (imports `CreateDIBSection`,
+  no `OPENGL32.dll`);
+* it is a **PE32+ x86-64** build linked against the **Universal CRT**
+  (`VCRUNTIME140.dll`, `api-ms-win-crt-*.dll`).
+
+Consequences the port follows:
+
+* **Struct layout.**  x64 MSVC has 64-bit pointers and 32-bit `long`, which is
+  exactly the layout of the `tools/ref` harness (clang, 64-bit, `long`
+  forced to 32 bits).  The port's default scratch-memory layout,
+  `Layout::MSVC_X64`, is therefore verified end to end.  The hand-derived
+  32-bit layout is still available (`--layout x86`).
+* **Floating point.**  x64 code uses SSE2 doubles (no x87 extended
+  precision), like the port.  Only the transcendental functions differ:
+  UCRT `sin`/`cos`/`tan`/`atan` versus the `libm` crate.
+* **Random sequence.**  `srand((long)time(NULL))` runs in `ScSvInitialize`
+  on the GUI thread, but every `rand()` runs in `FlyByMain` on the worker
+  thread started with `CreateThread`.  The UCRT keeps the `rand()` state per
+  thread, starting at 1, so the shipped screensaver plays **the same sequence
+  on every launch** — the clock seed never reaches it.  The port defaults to
+  seed 1 accordingly; `?seed=time` / `--seed time` gives what the source text
+  appears to intend, and `?seed=N` / `--seed N` picks any sequence.
+
 ## Verified against the original
 
 `tools/ref` compiles the original sources unmodified and captures the DIB at
@@ -45,32 +74,42 @@ README for the sweep).  This covers, among others:
   `rand()%0x10000` only yields headings 0..32767 (half the compass);
 * the scratch-memory budget: the three 128 KiB `BiWork` buffers are emulated
   by counters, so when a frame has too much smoke the original drops
-  primitives and so does the port.  Verified with the LP64 struct layout of the
-  reference build (`--layout lp64`).
+  primitives and so does the port (with the x64 layout above).
 
 ## Adaptations and choices
 
 | Topic | Original | Port | Why |
 | --- | --- | --- | --- |
-| Math library | MSVC CRT `sin`/`cos`/`tan`/`atan` (x87 on Win32) | `libm` crate (musl algorithms) on every target | MSVC/x87 results cannot be reproduced exactly; one pure library makes web and all native builds bit-identical, and the reference harness links the same functions. Results can differ from a real Win32 run in the last ulp, which can move an edge by one pixel. |
-| Scratch layout | 32-bit MSVC struct sizes | `Layout::WIN32` (hand-derived: object core 48 B, polygon 64, line 56, model 104) | Only matters when a frame exhausts the budget. The LP64 layout exists to compare with the 64-bit reference build. |
+| Math library | UCRT `sin`/`cos`/`tan`/`atan` (x64, SSE2) | `libm` crate (musl algorithms) on every target | The UCRT implementations are not available outside Windows; one pure library makes web and all native builds bit-identical, and the reference harness links the same functions. Results can differ from the shipped binary in the last ulp, which can move an edge by one pixel. |
+| Scratch layout | x64 MSVC struct sizes | `Layout::MSVC_X64` (object core 64 B, polygon 72, line 56, model 104) | Matches the shipped build and the reference harness. |
 | Display depth | `GetDeviceCaps(BITSPIXEL)`; ≥16 bpp gives a 16-bit DIB, 8 bpp a palette | always the 16-bit path | Every modern display is ≥16 bpp. |
 | 5→8 bit expansion | done by GDI when blitting | `v << 3` | GDI's 555→888 conversion, assumed. |
 | Window | full screen, buffer capped at 4096 | browser: canvas sized to the window in CSS pixels; native: resizable window (default 640×480) | The buffer keeps the original `(W+1)×(H+1)` sizing and is rebuilt on resize (the original never resizes). |
-| Frame pacing | unthrottled loop on a worker thread | `requestAnimationFrame` on the web; unthrottled natively | `clock()` is read at the same points, so motion depends only on elapsed time. |
+| Frame pacing | unthrottled loop on a worker thread | `requestAnimationFrame` on the web; unthrottled natively | See "Frame-rate dependence" below. |
 | `clock()` | milliseconds since start (`CLOCKS_PER_SEC` 1000) | `performance.now()` / `Instant`, floored to ms | |
-| Random seed | `srand((long)time(NULL))` | Unix time in seconds; `?seed=N` / `--seed N` overrides | See note below. |
+| Random seed | effectively 1 (see above) | 1; `seed=time` or `seed=N` overrides | |
 | Exit | any key / mouse activity ends the screensaver | native: any key closes; web: input ignored, double-click toggles fullscreen | |
 
-### Note on the random seed
+### Frame-rate dependence
 
-`srand()` is called in `ScSvInitialize` on the GUI thread, but every `rand()`
-call happens in `FlyByMain` on the worker thread created by `CreateThread`.
-With a multithreaded Microsoft CRT the `rand()` state is per thread and starts
-at 1, so such a build would show the same sequence on every launch.  Whether
-the shipped `.scr` behaved that way depends on the CRT it was linked with,
-which the sources do not say.  The port follows the source text (seed from
-the clock); `?seed=1` / `--seed 1` gives the per-thread-CRT behaviour.
+The original draws one frame per simulation step and never sleeps, so how a
+show looks depends on how fast the machine renders:
+
+* a smoke node is appended every frame and the ribbon instance holds at most
+  1000 nodes (dropping 100 at a time when full), so the visible trail covers
+  about 1000 frames — all 30 s of smoke life at 30 fps, roughly 16 s at
+  60 fps, only a few seconds at several hundred fps;
+* turn rates use `(long)(t*8192.0F)` per frame, so truncation slows pitching
+  and turning by up to a few percent at very high frame rates, and with
+  `clock()`'s 1 ms resolution frames faster than 1 ms advance nothing;
+* very long trails can exhaust the scratch memory, dropping the newest smoke
+  polygons.
+
+The port reproduces all of these exactly *for a given sequence of frame
+times* (that is what the comparisons check).  In a browser the frame rate is
+the display's refresh rate, so trails look like the original at 60 Hz (or
+120 Hz) rather than like the unthrottled screensaver on a modern PC, which
+renders far faster than any display.
 
 ## Not ported (unreachable from the screensaver)
 
