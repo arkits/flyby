@@ -74,6 +74,7 @@ pub fn cvar_label(name: &str) -> &'static str {
         "mat_resolution_scale" => "Render resolution",
         "mat_filter" => "Upscale filter",
         "mat_supersample" => "Anti-aliasing",
+        "r_renderer" => "Renderer",
         "mat_truecolor" => "32-bit colour",
         "host_hires_clock" => "High-resolution clock",
         "mat_brightness" => "Brightness",
@@ -101,6 +102,7 @@ pub fn cvar_label(name: &str) -> &'static str {
 }
 
 const RES_NAMES: &[&str] = &["100% (native)", "75%", "50%", "33%", "25%"];
+const RENDERER_NAMES: &[&str] = &["GPU (depth buffer, MSAA, fog)", "Software (original)"];
 const SS_NAMES: &[&str] = &["Off", "2x supersampling", "3x supersampling", "4x supersampling"];
 const FILTER_NAMES: &[&str] = &["Nearest (sharp pixels)", "Bilinear (smooth)"];
 const COLOR_NAMES: &[&str] = &["Normal", "Monochrome", "Sepia", "Night vision", "Amber CRT"];
@@ -127,6 +129,7 @@ pub fn cvar_pretty(c: &Cvar) -> String {
         "mat_resolution_scale" => pick(RES_NAMES),
         "mat_filter" => pick(FILTER_NAMES),
         "mat_supersample" => pick(SS_NAMES),
+        "r_renderer" => pick(RENDERER_NAMES),
         "mat_colormode" => pick(COLOR_NAMES),
         "smoke_style" => pick(SMOKE_NAMES),
         "cl_showfps" => pick(FPS_NAMES),
@@ -822,7 +825,11 @@ fn hint(ui: &mut Ui, r: Rect, text: &str) {
 
 fn page_video(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect) {
     let mut y = r.y;
-    let sp = 36.0;
+    let sp = 34.0;
+    if e.gpu_available {
+        combo_row(ui, o, r, y, "Renderer", "r_renderer", RENDERER_NAMES);
+        y += sp;
+    }
     combo_row(ui, o, r, y, "Render resolution", "mat_resolution_scale", RES_NAMES);
     let (rw, rh) = e.render_size_for(o.get("mat_resolution_scale") as usize);
     let cx = r.x + 190.0 + (r.w - 190.0).min(280.0) + 10.0;
@@ -857,10 +864,15 @@ fn page_video(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect) {
     slider_row(ui, o, r, y, "Contrast", "mat_contrast", 0.5, 1.5, 0.05, &|v| {
         format!("{v:.2}")
     });
+    let gpu = e.gpu_available && o.get("r_renderer") == 0.0;
     hint(
         ui,
         r,
-        "Supersampling renders the 3D view at a higher resolution and averages it down.",
+        if gpu {
+            "GPU: 4x MSAA. Resolution, supersampling and 32-bit colour apply to the software renderer."
+        } else {
+            "Supersampling renders the 3D view at a higher resolution and averages it down."
+        },
     );
 }
 
@@ -1265,7 +1277,16 @@ fn draw_perf(ui: &mut Ui, e: &Engine) {
         y += 16.0;
         let (rw, rh) = e.render_dims();
         let (sw, sh) = e.size();
-        line(ui, &mut y, &format!("render {rw}×{rh}  display {sw}×{sh}"), OFF_WHITE);
+        line(
+            ui,
+            &mut y,
+            &if e.gpu_mode() {
+                format!("GPU {}  {sw}×{sh}", e.gpu_info)
+            } else {
+                format!("software  render {rw}×{rh}  display {sw}×{sh}")
+            },
+            OFF_WHITE,
+        );
         let t = e.fb.telemetry();
         line(
             ui,

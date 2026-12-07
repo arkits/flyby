@@ -21,7 +21,9 @@ re-running the parity checks.
 - `cargo test --release` – unit tests, asset loading, golden frames from the
   original C code (`tests/golden_frames.txt`).
 - `cargo fmt` and `cargo clippy --release --all-targets` – keep both clean.
-- `./scripts/build-web.sh` – build `web/flyby2.wasm`; serve `web/` statically.
+- `./scripts/build-web.sh` – build `web/pkg` (needs `wasm-bindgen-cli`
+  0.2.130); serve `web/` statically.  `?gpu=webgl` / `?gpu=0` force the
+  WebGL2 / 2D-canvas paths.
 - `tools/ref/build.sh` – build the original C sources into a reference binary.
 - `tools/ref/compare.sh SEED FRAMES [WxH] [STEP_MS]` – pixel-compare the
   screensaver port vs the original.
@@ -36,7 +38,8 @@ re-running the parity checks.
   `src/impulse/tables.rs` from the original sources.
 - `cargo run --release -- [--smoke S] [--timescale X] [--exec CMDS]` – the
   app (the screensaver in the engine shell); `--frames N --shot --dump F`
-  captures the presented frame with menus/overlays for UI checks; `--app
+  captures the presented frame with menus/overlays for UI checks (add
+  `--gpu` for the GPU renderer, rendered offscreen); `--app
   standalone|standalone-gl` runs the ported `FLYBY2.exe`/`FLYBY2GL.exe` for
   validation only (no web page exposes them).
 
@@ -54,6 +57,12 @@ must only draw on the presented copy of the frame and must leave the ported
 code's default behaviour unchanged; new options go in as cvars
 (`src/engine/cvar.rs`) so the console, config file, options dialog and
 bindings all see them.
+
+The GPU renderer (`src/gpu/`) is also an engine addition: `scene.rs` turns
+`FlyBy::scene_parts()` into world-space vertex lists (CPU, unit-tested),
+`scene_renderer.rs` draws them with wgpu, `mod.rs` owns the device/surface,
+uploads and the UI-overlay composite.  It never changes simulation state;
+the software renderer remains the reference.
 
 ## Working rules
 

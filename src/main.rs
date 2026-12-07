@@ -1,4 +1,5 @@
-//! Native desktop entry point (macOS, Linux, Windows) using `minifb`.
+//! Native desktop entry point (macOS, Linux, Windows): a `winit` window
+//! presenting through the `wgpu` back end (`src/gpu`).
 //!
 //! Usage:
 //!
@@ -36,14 +37,20 @@ fn main() {}
 mod native {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-    use std::cell::RefCell;
     use std::rc::Rc;
+    use std::sync::Arc;
 
     use flyby2::engine::{Engine, Input};
     use flyby2::flyby::{window_size_for_screen, Clock, FlyBy, Program};
+    use flyby2::gpu::Gpu;
     use flyby2::present::to_0rgb;
     use flyby2::vfs::Vfs;
-    use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+    use winit::application::ApplicationHandler;
+    use winit::dpi::LogicalSize;
+    use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+    use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    use winit::window::{Window, WindowId};
 
     struct SysClock(Instant);
 
@@ -86,6 +93,7 @@ mod native {
         no_menu: bool,
         no_config: bool,
         shot: bool,
+        gpu: bool,
         /// Scripted key presses for captures: (frames drawn before, VK).
         keys: Vec<(u64, u32)>,
     }
@@ -113,6 +121,7 @@ mod native {
             no_menu: false,
             no_config: false,
             shot: false,
+            gpu: false,
             keys: Vec::new(),
         };
         let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -166,6 +175,7 @@ mod native {
                 "--enhanced" => a.exec.insert(0, "enhanced 1".to_string()),
                 "--no-config" => a.no_config = true,
                 "--shot" => a.shot = true,
+                "--gpu" => a.gpu = true,
                 "--data" => {
                     a.data_dir = Some(v);
                     i += 1;
@@ -239,66 +249,357 @@ mod native {
     }
 
     /// Windows virtual-key code for a key, as delivered in `WM_KEYDOWN`.
-    fn vk(k: Key) -> Option<u32> {
-        use Key::*;
+    fn vk(k: KeyCode) -> Option<u32> {
+        use KeyCode::*;
+        const LETTERS: [KeyCode; 26] = [
+            KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR,
+            KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
+        ];
+        const DIGITS: [KeyCode; 10] = [
+            Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+        ];
+        const NUMPAD: [KeyCode; 10] = [
+            Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9,
+        ];
+        const FKEYS: [KeyCode; 12] = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
+        if let Some(i) = LETTERS.iter().position(|c| *c == k) {
+            return Some(b'A' as u32 + i as u32);
+        }
+        if let Some(i) = DIGITS.iter().position(|c| *c == k) {
+            return Some(b'0' as u32 + i as u32);
+        }
+        if let Some(i) = NUMPAD.iter().position(|c| *c == k) {
+            return Some(0x60 + i as u32);
+        }
+        if let Some(i) = FKEYS.iter().position(|c| *c == k) {
+            return Some(0x70 + i as u32);
+        }
         let v = match k {
-            A | B | C | D | E | F | G | H | I | J | K | L | M | N | O | P | Q | R | S | T | U | V | W | X | Y | Z => {
-                b'A' as u32 + (k as u32 - A as u32)
-            }
-            Key0 | Key1 | Key2 | Key3 | Key4 | Key5 | Key6 | Key7 | Key8 | Key9 => {
-                b'0' as u32 + (k as u32 - Key0 as u32)
-            }
-            F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12 => 0x70 + (k as u32 - F1 as u32),
-            NumPad0 | NumPad1 | NumPad2 | NumPad3 | NumPad4 | NumPad5 | NumPad6 | NumPad7 | NumPad8 | NumPad9 => {
-                0x60 + (k as u32 - NumPad0 as u32)
-            }
             Space => 0x20,
             Backquote => 0xC0,
             Minus => 0xBD,
             Equal => 0xBB,
-            LeftBracket => 0xDB,
-            RightBracket => 0xDD,
+            BracketLeft => 0xDB,
+            BracketRight => 0xDD,
             Backslash => 0xDC,
             Semicolon => 0xBA,
-            Apostrophe => 0xDE,
+            Quote => 0xDE,
             Comma => 0xBC,
             Period => 0xBE,
             Slash => 0xBF,
             Pause => 0x13,
             Escape => 0x1B,
             Tab => 0x09,
-            LeftCtrl | RightCtrl => 0x11,
-            LeftShift | RightShift => 0x10,
-            LeftAlt | RightAlt => 0x12,
+            ControlLeft | ControlRight => 0x11,
+            ShiftLeft | ShiftRight => 0x10,
+            AltLeft | AltRight => 0x12,
             Backspace => 0x08,
-            Enter | NumPadEnter => 0x0D,
+            Enter | NumpadEnter => 0x0D,
             Home => 0x24,
             End => 0x23,
             Delete => 0x2E,
             Insert => 0x2D,
             PageUp => 0x21,
             PageDown => 0x22,
-            Up => 0x26,
-            Down => 0x28,
-            Left => 0x25,
-            Right => 0x27,
-            NumPadAsterisk => 0x6A,
-            NumPadSlash => 0x6F,
-            NumPadPlus => 0x6B,
-            NumPadMinus => 0x6D,
-            NumPadDot => 0x6E,
+            ArrowUp => 0x26,
+            ArrowDown => 0x28,
+            ArrowLeft => 0x25,
+            ArrowRight => 0x27,
+            NumpadMultiply => 0x6A,
+            NumpadDivide => 0x6F,
+            NumpadAdd => 0x6B,
+            NumpadSubtract => 0x6D,
+            NumpadDecimal => 0x6E,
             _ => return None,
         };
         Some(v)
     }
 
-    struct TextIn(Rc<RefCell<String>>);
+    /// What the window drives: the engine, or a raw ported program.
+    trait Driver {
+        fn resize(&mut self, w: usize, h: usize);
+        fn frame(&mut self, input: &Input, gpu: Option<&mut Gpu>);
+        fn wants_cursor(&self) -> bool;
+        fn done(&self) -> bool;
+        fn fps_max(&self) -> u32;
+        fn gpu_ready(&mut self, _gpu: &Gpu) {}
+    }
 
-    impl InputCallback for TextIn {
-        fn add_char(&mut self, c: u32) {
-            if let Some(ch) = char::from_u32(c) {
-                self.0.borrow_mut().push(ch);
+    struct Host {
+        driver: Box<dyn Driver>,
+        size: (f64, f64),
+        title: String,
+        window: Option<Arc<Window>>,
+        gpu: Option<Gpu>,
+        input: Input,
+        pointer: (f32, f32),
+        cursor: bool,
+        last: Instant,
+    }
+
+    impl Host {
+        fn redraw(&mut self, el: &ActiveEventLoop) {
+            let start = Instant::now();
+            let input = std::mem::take(&mut self.input);
+            self.input.down = input.down;
+            self.input.pointer = input.pointer;
+            self.driver.frame(&input, self.gpu.as_mut());
+            if self.driver.done() {
+                el.exit();
+                return;
             }
+            let want = self.driver.wants_cursor();
+            if want != self.cursor {
+                if let Some(w) = &self.window {
+                    w.set_cursor_visible(want);
+                }
+                self.cursor = want;
+            }
+            let cap = self.driver.fps_max();
+            if cap > 0 {
+                let target = std::time::Duration::from_secs_f64(1.0 / cap as f64);
+                let spent = start.elapsed().max(self.last.elapsed().saturating_sub(target));
+                if spent < target {
+                    std::thread::sleep(target - spent);
+                }
+            }
+            self.last = Instant::now();
+        }
+    }
+
+    impl ApplicationHandler for Host {
+        fn resumed(&mut self, el: &ActiveEventLoop) {
+            if self.window.is_some() {
+                return;
+            }
+            let attrs = Window::default_attributes()
+                .with_title(self.title.clone())
+                .with_inner_size(LogicalSize::new(self.size.0, self.size.1));
+            let window = Arc::new(el.create_window(attrs).expect("open window"));
+            let size = window.inner_size();
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
+                el.owned_display_handle(),
+            )));
+            let gpu = instance
+                .create_surface(window.clone())
+                .map_err(|e| e.to_string())
+                .and_then(|surface| pollster::block_on(Gpu::new(&instance, surface, size.width, size.height)));
+            match gpu {
+                Ok(g) => {
+                    eprintln!("FLYBY: GPU {} ({})", g.adapter_name, g.backend);
+                    self.driver.gpu_ready(&g);
+                    self.gpu = Some(g);
+                }
+                Err(e) => {
+                    eprintln!("FLYBY: cannot initialise the GPU: {e}");
+                    el.exit();
+                    return;
+                }
+            }
+            self.driver.resize(size.width as usize, size.height as usize);
+            window.request_redraw();
+            self.window = Some(window);
+        }
+
+        fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+            match event {
+                WindowEvent::CloseRequested => el.exit(),
+                WindowEvent::Resized(s) => {
+                    if s.width > 0 && s.height > 0 {
+                        if let Some(g) = &mut self.gpu {
+                            g.resize(s.width, s.height);
+                        }
+                        self.driver.resize(s.width as usize, s.height as usize);
+                    }
+                }
+                WindowEvent::KeyboardInput { event, .. } => {
+                    if event.state == ElementState::Pressed {
+                        if let PhysicalKey::Code(code) = event.physical_key {
+                            if let Some(v) = vk(code) {
+                                self.input.keys.push(v);
+                            }
+                        }
+                        if let Some(t) = &event.text {
+                            self.input.text.push_str(t);
+                        }
+                    }
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.pointer = (position.x as f32, position.y as f32);
+                    self.input.pointer = self.pointer;
+                }
+                WindowEvent::MouseInput {
+                    state,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    let down = state == ElementState::Pressed;
+                    if down && !self.input.down {
+                        self.input.pressed = true;
+                    }
+                    if !down && self.input.down {
+                        self.input.released = true;
+                    }
+                    self.input.down = down;
+                }
+                WindowEvent::MouseWheel { delta, .. } => {
+                    self.input.wheel += match delta {
+                        MouseScrollDelta::LineDelta(_, y) => -y,
+                        MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / 40.0,
+                    };
+                }
+                WindowEvent::RedrawRequested => self.redraw(el),
+                _ => {}
+            }
+        }
+
+        fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+    }
+
+    fn run_window(driver: Box<dyn Driver>, width: usize, height: usize, title: &str) {
+        let event_loop = EventLoop::new().expect("event loop");
+        event_loop.set_control_flow(ControlFlow::Poll);
+        let mut host = Host {
+            driver,
+            size: (width as f64, height as f64),
+            title: title.to_string(),
+            window: None,
+            gpu: None,
+            input: Input::default(),
+            pointer: (0.0, 0.0),
+            cursor: true,
+            last: Instant::now(),
+        };
+        event_loop.run_app(&mut host).expect("run event loop");
+    }
+
+    struct EngineDriver {
+        engine: Engine,
+        tiff: Option<String>,
+        tiff_counter: u32,
+        save_config: bool,
+    }
+
+    impl EngineDriver {
+        fn save_rendered(&mut self) {
+            for (name, data) in self.engine.take_rendered() {
+                match std::fs::write(&name, &data) {
+                    Ok(()) => eprintln!("FLYBY: rendered {name}"),
+                    Err(e) => eprintln!("FLYBY: cannot write {name}: {e}"),
+                }
+                if self.tiff.is_none() {
+                    self.tiff_counter += 1;
+                    self.engine.fb.save_dialog_answer = Some(format!("flyby{:03}.tif", self.tiff_counter));
+                }
+            }
+        }
+    }
+
+    impl Driver for EngineDriver {
+        fn resize(&mut self, w: usize, h: usize) {
+            self.engine.resize(w, h);
+        }
+
+        fn gpu_ready(&mut self, gpu: &Gpu) {
+            self.engine.gpu_available = true;
+            self.engine.gpu_info = format!("{} ({})", gpu.adapter_name, gpu.backend);
+        }
+
+        fn frame(&mut self, input: &Input, gpu: Option<&mut Gpu>) {
+            self.engine.frame(input);
+            self.save_rendered();
+            if let Some(cfg) = self.engine.take_config() {
+                if self.save_config {
+                    save_config(&cfg);
+                }
+            }
+            let Some(gpu) = gpu else { return };
+            let (w, h) = self.engine.size();
+            match self.engine.gpu_scene() {
+                Some(scene) => {
+                    let post = self.engine.gpu_post();
+                    gpu.present_scene(scene, self.engine.pixels(), w as u32, h as u32, &post);
+                }
+                None => gpu.present_software(self.engine.pixels(), w as u32, h as u32),
+            }
+        }
+
+        fn wants_cursor(&self) -> bool {
+            self.engine.wants_cursor()
+        }
+
+        fn done(&self) -> bool {
+            self.engine.quit_requested()
+        }
+
+        fn fps_max(&self) -> u32 {
+            self.engine.fps_max()
+        }
+    }
+
+    /// A ported program without the engine shell (`--app standalone`).
+    struct RawDriver {
+        fb: FlyBy,
+        clock: SysClock,
+        buf: Vec<u32>,
+        size: (usize, usize),
+        standalone: bool,
+        tiff: Option<String>,
+        tiff_counter: u32,
+    }
+
+    impl Driver for RawDriver {
+        fn resize(&mut self, w: usize, h: usize) {
+            self.size = (w, h);
+            let (wx, wy) = if self.standalone {
+                (w as i32, h as i32)
+            } else {
+                window_size_for_screen(w as i32, h as i32)
+            };
+            self.fb.resize(wx, wy);
+        }
+
+        fn frame(&mut self, input: &Input, gpu: Option<&mut Gpu>) {
+            for &k in &input.keys {
+                self.fb.key_down(k);
+            }
+            self.fb.frame(&mut self.clock);
+            for (name, data) in self.fb.take_rendered() {
+                match std::fs::write(&name, &data) {
+                    Ok(()) => eprintln!("FLYBY: rendered {name}"),
+                    Err(e) => eprintln!("FLYBY: cannot write {name}: {e}"),
+                }
+                if self.tiff.is_none() {
+                    self.tiff_counter += 1;
+                    self.fb.save_dialog_answer = Some(format!("flyby{:03}.tif", self.tiff_counter));
+                }
+            }
+            for m in self.fb.take_messages() {
+                eprintln!("FLYBY: {m}");
+            }
+            let r = &self.fb.gfx.r;
+            let vw = self.size.0.min(r.win_x as usize);
+            let vh = self.size.1.min(r.win_y as usize);
+            to_0rgb(&r.fb, r.win_x as usize, vw, vh, &mut self.buf);
+            if let Some(g) = gpu {
+                g.present_software(&self.buf, vw as u32, vh as u32);
+            }
+        }
+
+        fn wants_cursor(&self) -> bool {
+            true
+        }
+
+        fn done(&self) -> bool {
+            self.fb.exited()
+        }
+
+        fn fps_max(&self) -> u32 {
+            0
         }
     }
 
@@ -376,6 +677,22 @@ mod native {
         };
 
         if let (Some(n), Some(path)) = (args.frames, args.dump.as_ref()) {
+            // --gpu: render the GPU back end offscreen and read it back.
+            let mut gpu = if args.gpu {
+                match pollster::block_on(Gpu::new_headless(args.width as u32, args.height as u32)) {
+                    Ok(g) => {
+                        engine.gpu_available = true;
+                        engine.gpu_info = format!("{} ({})", g.adapter_name, g.backend);
+                        Some(g)
+                    }
+                    Err(e) => {
+                        eprintln!("FLYBY: no GPU: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                None
+            };
             for i in 0..n {
                 virt.set(virt.get() + args.step_ms as f64);
                 let mut inp = Input::default();
@@ -388,80 +705,25 @@ mod native {
                 save_rendered(&mut engine);
             }
             let (w, h) = engine.size();
-            write_ppm(path, w, h, engine.pixels()).expect("write ppm");
+            let gpu_px = match (&mut gpu, engine.gpu_scene()) {
+                (Some(g), Some(scene)) => Some(
+                    g.capture_scene(scene, engine.pixels(), w as u32, h as u32, &engine.gpu_post())
+                        .expect("GPU capture"),
+                ),
+                _ => None,
+            };
+            write_ppm(path, w, h, gpu_px.as_deref().unwrap_or(engine.pixels())).expect("write ppm");
             println!("wrote {path}: {} frames (engine shot)", engine.fb.frames);
             return;
         }
 
-        let mut window = Window::new(
-            "FLYBY2",
-            args.width,
-            args.height,
-            WindowOptions {
-                resize: true,
-                ..WindowOptions::default()
-            },
-        )
-        .expect("open window");
-        window.set_target_fps(0);
-        let text = Rc::new(RefCell::new(String::new()));
-        window.set_input_callback(Box::new(TextIn(text.clone())));
-
-        let mut prev_down = false;
-        let mut pointer = (0.0, 0.0);
-        let mut cursor_shown = true;
-        while window.is_open() && !engine.quit_requested() {
-            let frame_start = Instant::now();
-            let (w, h) = window.get_size();
-            if (w, h) != engine.size() && w > 0 && h > 0 {
-                engine.resize(w, h);
-            }
-            let mut inp = Input::default();
-            for k in window.get_keys_pressed(KeyRepeat::Yes) {
-                if let Some(v) = vk(k) {
-                    inp.keys.push(v);
-                }
-            }
-            if let Some(p) = window.get_mouse_pos(MouseMode::Clamp) {
-                pointer = p;
-            }
-            inp.pointer = pointer;
-            inp.down = window.get_mouse_down(MouseButton::Left);
-            inp.pressed = inp.down && !prev_down;
-            inp.released = !inp.down && prev_down;
-            prev_down = inp.down;
-            if let Some((_, dy)) = window.get_scroll_wheel() {
-                if dy != 0.0 {
-                    inp.wheel = -dy.signum() * (dy.abs() / 3.0).clamp(1.0, 4.0);
-                }
-            }
-            inp.text = std::mem::take(&mut *text.borrow_mut());
-
-            engine.frame(&inp);
-            save_rendered(&mut engine);
-            if let Some(cfg) = engine.take_config() {
-                if !args.no_config {
-                    save_config(&cfg);
-                }
-            }
-            let (fw, fh) = engine.size();
-            if window.update_with_buffer(engine.pixels(), fw, fh).is_err() {
-                break;
-            }
-            let want = engine.wants_cursor();
-            if want != cursor_shown {
-                window.set_cursor_visibility(want);
-                cursor_shown = want;
-            }
-            let cap = engine.fps_max();
-            if cap > 0 {
-                let target = std::time::Duration::from_secs_f64(1.0 / cap as f64);
-                let spent = frame_start.elapsed();
-                if spent < target {
-                    std::thread::sleep(target - spent);
-                }
-            }
-        }
+        let driver = EngineDriver {
+            engine,
+            tiff: args.tiff.clone(),
+            tiff_counter,
+            save_config: !args.no_config,
+        };
+        run_window(Box::new(driver), args.width, args.height, "FLYBY2");
     }
 
     pub fn run() {
@@ -576,50 +838,16 @@ mod native {
             return;
         }
 
-        let mut window = Window::new(
-            "FLYBY",
-            args.width,
-            args.height,
-            WindowOptions {
-                resize: true,
-                ..WindowOptions::default()
-            },
-        )
-        .expect("open window");
-        window.set_target_fps(0);
-
-        let mut clock = SysClock(Instant::now());
-        let (mut cur_w, mut cur_h) = (args.width, args.height);
-        while window.is_open() && !fb.exited() {
-            if !standalone && (window.is_key_down(Key::Escape) || window.is_key_down(Key::X)) {
-                break;
-            }
-            let (w, h) = window.get_size();
-            if (w, h) != (cur_w, cur_h) && w > 0 && h > 0 {
-                cur_w = w;
-                cur_h = h;
-                let (wx, wy) = surface(w, h);
-                fb.resize(wx, wy);
-            }
-            {
-                for k in window.get_keys_pressed(KeyRepeat::Yes) {
-                    if let Some(v) = vk(k) {
-                        fb.key_down(v);
-                    }
-                }
-            }
-            fb.frame(&mut clock);
-            save_rendered(&mut fb);
-            for m in fb.take_messages() {
-                eprintln!("FLYBY: {m}");
-            }
-            let r = &fb.gfx.r;
-            let vw = cur_w.min(r.win_x as usize);
-            let vh = cur_h.min(r.win_y as usize);
-            to_0rgb(&r.fb, r.win_x as usize, vw, vh, &mut buf);
-            if window.update_with_buffer(&buf, vw, vh).is_err() {
-                break;
-            }
-        }
+        let tiff = args.tiff.clone();
+        let driver = RawDriver {
+            fb,
+            clock: SysClock(Instant::now()),
+            buf,
+            size: (args.width, args.height),
+            standalone,
+            tiff,
+            tiff_counter,
+        };
+        run_window(Box::new(driver), args.width, args.height, "FLYBY");
     }
 }

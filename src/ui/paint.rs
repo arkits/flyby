@@ -78,7 +78,7 @@ pub fn blend(dst: u32, c: Rgba, cov: u32) -> u32 {
         return dst;
     }
     if a >= 255 {
-        return ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | c.2 as u32;
+        return 0xff00_0000 | ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | c.2 as u32;
     }
     Span::new(c, a).apply(dst)
 }
@@ -89,6 +89,7 @@ struct Span {
     r: u32,
     g: u32,
     b: u32,
+    a: u32,
     ia: u32,
 }
 
@@ -99,6 +100,7 @@ impl Span {
             r: c.0 as u32 * a,
             g: c.1 as u32 * a,
             b: c.2 as u32 * a,
+            a: a * 255,
             ia: 255 - a,
         }
     }
@@ -108,7 +110,11 @@ impl Span {
         let r = div255(((d >> 16) & 255) * self.ia + self.r);
         let g = div255(((d >> 8) & 255) * self.ia + self.g);
         let b = div255((d & 255) * self.ia + self.b);
-        (r << 16) | (g << 8) | b
+        // Pixels are premultiplied: colour and alpha both use "over", so
+        // drawing on a transparent overlay (alpha 0) yields premultiplied
+        // RGBA for the GPU compositor, and opaque frames stay opaque.
+        let a = div255((d >> 24) * self.ia + self.a);
+        (a << 24) | (r << 16) | (g << 8) | b
     }
 }
 
@@ -190,7 +196,7 @@ impl<'a> Canvas<'a> {
         let w = self.w as usize;
         let (x0, x1) = (x0 as usize, x1 as usize);
         if c.3 == 255 {
-            let v = ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | c.2 as u32;
+            let v = 0xff00_0000 | ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | c.2 as u32;
             for y in y0..y1 {
                 self.px[y as usize * w + x0..y as usize * w + x1].fill(v);
             }

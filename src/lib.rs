@@ -17,6 +17,7 @@ pub mod assets;
 pub mod aurora;
 pub mod engine;
 pub mod flyby;
+pub mod gpu;
 pub mod impulse;
 pub mod present;
 pub mod rng;

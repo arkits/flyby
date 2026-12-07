@@ -71,6 +71,7 @@ impl Cvar {
     }
 }
 
+pub const RENDERERS: &[&str] = &["gpu", "software"];
 pub const RESOLUTION_SCALES: &[&str] = &["100", "75", "50", "33", "25"];
 pub const SUPERSAMPLE: &[&str] = &["off", "2x", "3x", "4x"];
 pub const FILTERS: &[&str] = &["nearest", "bilinear"];
@@ -88,6 +89,12 @@ pub fn registry() -> Vec<Cvar> {
     };
     vec![
         // Video
+        c(
+            "r_renderer",
+            Kind::Enum(RENDERERS),
+            0.0,
+            "gpu: depth-buffered GPU renderer (MSAA, smooth shading, fog); software: the original renderer",
+        ),
         c(
             "mat_resolution_scale",
             Kind::Enum(RESOLUTION_SCALES),
@@ -343,6 +350,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("Cycle colour mode", "incrementvar mat_colormode 0 4 1", "M"),
     ("Toggle scanlines", "toggle mat_scanlines", "L"),
     ("Toggle enhanced mode", "enhanced", "E"),
+    ("Toggle GPU / software renderer", "incrementvar r_renderer 0 1 1", "R"),
 ];
 
 #[derive(Clone, Debug, Default)]

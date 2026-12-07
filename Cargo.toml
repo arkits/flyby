@@ -22,8 +22,21 @@ libm = "0.2.16"
 # every target).
 fontdue = { version = "0.9.3", default-features = false, features = ["hashbrown"] }
 
+# GPU back end (WebGPU/WebGL2 in the browser, Metal/Vulkan/DX12 natively).
+wgpu = "31"
+bytemuck = { version = "1", features = ["derive"] }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-minifb = "0.29"
+winit = "0.30"
+pollster = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# WebGPU where available, WebGL2 otherwise.
+wgpu = { version = "31", features = ["webgl"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "Performance"] }
 
 [profile.release]
 opt-level = 3

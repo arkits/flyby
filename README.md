@@ -8,6 +8,15 @@ native desktop app on macOS, Linux and Windows.
 The app is the **screensaver** (`flyby2_s.scr`) running inside a small game
 engine shell styled after Source's VGUI (Half-Life 2 era):
 
+* two renderers: a **GPU renderer** (`wgpu`: WebGPU or WebGL2 in the
+  browser, Metal / Vulkan / DX12 natively) with a depth buffer, 4× MSAA,
+  smooth shading on the models' rounded vertices, specular highlights, a
+  sky gradient with sun glow, distance fog, a noise-textured ground,
+  translucent fading smoke and aircraft shadows; and the **original
+  software renderer**, ported bit-for-bit, which stays the parity
+  reference and the fallback (`r_renderer software`, `?renderer=software`,
+  R key);
+
 * a **main menu** over the live flight (Esc), an **options dialog** with
   Video / Effects / Simulation / HUD / Keyboard tabs, and a **developer
   console** (`` ` ``) with completion and history;
@@ -63,7 +72,8 @@ sources compiled on the same machine (see [Parity](#parity)).
 ### Web
 
 ```sh
-./scripts/build-web.sh          # cargo build --target wasm32-unknown-unknown, copies web/flyby2.wasm
+cargo install wasm-bindgen-cli --version 0.2.130 --locked   # once
+./scripts/build-web.sh          # wasm32 build + wasm-bindgen into web/pkg
 cd web && python3 -m http.server 8000
 ```
 
@@ -75,7 +85,10 @@ fullscreen.  Settings are kept in `localStorage`.  URL options: `?seed=N` or
 canvas is sized in device pixels, so on high-DPI screens the 3D view renders
 at the display's native resolution.
 
-`web/` is a static site; no JS build step or binding generator is involved.
+The page uses WebGPU where available, otherwise WebGL2, otherwise the
+software renderer in a 2D canvas (`?gpu=webgl` forces WebGL2, `?gpu=0` the
+2D canvas).  `web/` is a static site; the only build step is
+`wasm-bindgen`.
 
 ### Native (macOS / Linux / Windows)
 
@@ -86,9 +99,11 @@ cargo run --release -- [--size 1280x720] [--seed N|time] [--smoke solid] [--time
 
 T writes `flyby000.tif`, `flyby001.tif`, … (or `--tiff NAME`); Quit is on the
 main menu (or `quit` in the console).  Settings are saved to
-`~/.config/flyby2/config.cfg` (`%APPDATA%\flyby2\config.cfg` on Windows).  Linux needs the usual
-X11 / Wayland development packages for `minifb` (`libx11-dev libxkbcommon-dev
-libwayland-dev` on Debian/Ubuntu).
+`~/.config/flyby2/config.cfg` (`%APPDATA%\flyby2\config.cfg` on Windows).  The
+window is `winit` presenting through `wgpu` (Metal on macOS, Vulkan or GL on
+Linux, DX12/Vulkan on Windows); Linux needs the usual X11 / Wayland
+development packages (`libx11-dev libxkbcommon-dev libwayland-dev` on
+Debian/Ubuntu).
 
 Headless capture of a deterministic frame (fixed clock step) — the original
 renderer's framebuffer, or with `--shot` the presented engine frame including
@@ -97,6 +112,7 @@ overlays and menus:
 ```sh
 cargo run --release -- --seed 1 --frames 400 --dump frame.ppm [--step-ms 16] [--keys F:VK,...]
 cargo run --release -- --frames 200 --shot --dump ui.ppm --exec "options 1; cl_showperf 2"
+cargo run --release -- --frames 200 --shot --gpu --dump gpu.ppm     # GPU renderer, offscreen
 ```
 
 ## What is ported
@@ -118,6 +134,7 @@ cargo run --release -- --frames 200 --shot --dump ui.ppm --exec "options 1; cl_s
 | `impulse/src/iutil.c`, `skyhawk/SRC/args.c` – text parsing | `src/impulse/text.rs` |
 | MSVC CRT `rand()`/`srand()` | `src/rng.rs` |
 | *(engine addition)* cvars, binds, console, menus, HUD, post-processing | `src/engine/`, `src/ui/` |
+| *(engine addition)* GPU renderer: scene builder, wgpu pipelines | `src/gpu/` |
 
 Not ported: code none of the programs reaches (orthographic projection, net
 smoke, EPS/VRML output, `BIACCEL3D` hardware 3D paths) and the standalone

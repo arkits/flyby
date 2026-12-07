@@ -114,6 +114,13 @@ pub struct Engine {
     toast: Option<(String, f64)>,
     in_bind: bool,
     tiff_requests: u32,
+    /// Set by the host when a GPU back end is available.
+    pub gpu_available: bool,
+    /// Description of the GPU back end (for the performance overlay).
+    pub gpu_info: String,
+    scene: Option<crate::gpu::scene::Scene>,
+    field_mesh: Option<std::rc::Rc<crate::gpu::scene::FieldMesh>>,
+    field_gen: u64,
     /// Downsampled frame when supersampling.
     ss_buf: Vec<u32>,
 }
@@ -150,6 +157,11 @@ impl Engine {
             toast: None,
             in_bind: false,
             tiff_requests: 0,
+            gpu_available: false,
+            gpu_info: String::new(),
+            scene: None,
+            field_mesh: None,
+            field_gen: 0,
             ss_buf: Vec::new(),
         };
         e.print("FLYBY2 engine — Blue Impulse renderer, Rust port", Tone::Value);
@@ -572,6 +584,7 @@ impl Engine {
         fb.set_time_scale(1.0);
         self.fb = fb;
         self.seed = seed;
+        self.field_mesh = None;
         // The new FlyBy measures time from clock 0 on its first frame;
         // restart the simulation clock so the first show starts cleanly.
         let wall = (self.now)();
@@ -722,6 +735,8 @@ impl Engine {
 
         self.handle_keys(input);
         self.apply();
+        let gpu = self.gpu_mode();
+        self.fb.draw_raster = !gpu;
 
         // simulation + 3D render
         {
@@ -738,7 +753,28 @@ impl Engine {
         let (sw, sh) = self.screen;
         let (rw, rh) = self.render_size();
         let (_, _, k) = self.surface_size();
-        {
+        if gpu {
+            // The GPU draws the 3D scene; `out` becomes the transparent UI
+            // overlay composited on top of it.
+            self.out.clear();
+            self.out.resize(sw * sh, 0);
+            self.scene = self.fb.scene_parts().map(|parts| {
+                let field = match (&self.field_mesh, parts.field) {
+                    (Some(m), Some(_)) => Some(m.clone()),
+                    (None, Some(f)) => {
+                        self.field_gen += 1;
+                        let m = std::rc::Rc::new(crate::gpu::scene::build_field(f, self.field_gen));
+                        self.field_mesh = Some(m.clone());
+                        Some(m)
+                    }
+                    _ => None,
+                };
+                crate::gpu::scene::build(&parts, field, sw as f64, sh as f64, 0.9)
+            });
+        } else {
+            self.scene = None;
+        }
+        if !gpu {
             let r = &self.fb.gfx.r;
             let bilinear = self.get("mat_filter") as usize == 1;
             if k > 1 {
@@ -755,14 +791,10 @@ impl Engine {
                     .scale(&r.fb, r.win_x as usize, vw, vh, &mut self.out, sw, sh, bilinear);
             }
         }
-        let params = PostParams {
-            brightness: self.get("mat_brightness"),
-            contrast: self.get("mat_contrast"),
-            color_mode: self.get("mat_colormode") as usize,
-            vignette: self.on("mat_vignette"),
-            scanlines: self.on("mat_scanlines"),
-        };
-        self.post.apply(&mut self.out, sw, sh, &params);
+        let params = self.post_params();
+        if !gpu {
+            self.post.apply(&mut self.out, sw, sh, &params);
+        }
         let t2 = (self.now)();
 
         self.metrics.push(
@@ -820,9 +852,42 @@ impl Engine {
         &self.out
     }
 
-    /// Pixels of the last frame.
+    /// Pixels of the last frame: the finished frame (software renderer),
+    /// or the premultiplied UI overlay when [`Engine::gpu_scene`] is set.
     pub fn pixels(&self) -> &[u32] {
         &self.out
+    }
+
+    /// True when the GPU back end draws the 3D scene this frame.
+    pub fn gpu_mode(&self) -> bool {
+        self.gpu_available && self.get("r_renderer") as usize == 0
+    }
+
+    /// The scene for the GPU back end (GPU mode, once a show is running).
+    pub fn gpu_scene(&self) -> Option<&crate::gpu::scene::Scene> {
+        self.scene.as_ref()
+    }
+
+    fn post_params(&self) -> PostParams {
+        PostParams {
+            brightness: self.get("mat_brightness"),
+            contrast: self.get("mat_contrast"),
+            color_mode: self.get("mat_colormode") as usize,
+            vignette: self.on("mat_vignette"),
+            scanlines: self.on("mat_scanlines"),
+        }
+    }
+
+    /// Post-processing for the GPU compositor.
+    pub fn gpu_post(&self) -> crate::gpu::PostUniform {
+        let p = self.post_params();
+        crate::gpu::PostUniform {
+            brightness: p.brightness as f32,
+            contrast: p.contrast as f32,
+            color_mode: p.color_mode as u32,
+            vignette: p.vignette,
+            scanlines: p.scanlines,
+        }
     }
 
     pub fn log(&self) -> &[(String, Tone)] {

@@ -1,0 +1,670 @@
+//! Building the GPU scene from the simulation: world-space vertex lists for
+//! the field, aircraft, ground pictures, grid, smoke and shadow, plus the
+//! camera.  Pure CPU code (no wgpu), so it is shared by every target and
+//! unit-testable.
+//!
+//! Coordinates are Blue Impulse's (left-handed: x right, y up, z forward);
+//! all transforms go through the port's own `conv_l2g` / `rot_g2l` so the
+//! GPU sees exactly the poses the software renderer uses.
+
+use std::rc::Rc;
+
+use crate::aurora::smoke::{
+    SmokeAttr, SmokeClass, SmokeInst, ARS_RIBBONSMOKE, ARS_SOLIDSMOKE, ARS_TRAILSMOKE, ARS_WIRESMOKE,
+};
+use crate::flyby::SceneParts;
+use crate::impulse::calc::{conv_pos_l2g, pitch_up};
+use crate::impulse::field::Field;
+use crate::impulse::pc2::{Pc2, BIP2_LINESEQ, BIP2_POLYG, BIP2_POLYLINE, BIP2_PSET};
+use crate::impulse::srf::Srf;
+use crate::impulse::types::*;
+
+/// Material in `Vertex::color[3]`.
+pub const MAT_UNLIT: f32 = 0.0;
+pub const MAT_MATTE: f32 = 1.0;
+pub const MAT_METAL: f32 = 2.0;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Vertex {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+    /// sRGB colour 0..1 and the material (`MAT_*`).
+    pub color: [f32; 4],
+}
+
+/// Translucent smoke vertex.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SmokeVertex {
+    pub pos: [f32; 3],
+    /// Premultiplied-later colour and alpha.
+    pub color: [f32; 4],
+    /// x: -1..1 across the band (soft edges), y: unused.
+    pub uv: [f32; 2],
+}
+
+/// Field geometry, built once per field.
+#[derive(Default)]
+pub struct FieldMesh {
+    pub id: u64,
+    /// Buildings, terrain, upright pictures (depth tested).
+    pub opaque: Vec<Vertex>,
+    /// Pictures laid on the ground (runway markings), drawn in order over
+    /// the ground plane.
+    pub decals: Vec<Vertex>,
+    pub decal_lines: Vec<Vertex>,
+}
+
+pub struct Scene {
+    pub field: Option<Rc<FieldMesh>>,
+    pub aircraft: Vec<Vertex>,
+    pub shadow: Vec<Vertex>,
+    pub grid: Vec<Vertex>,
+    pub smoke: Vec<SmokeVertex>,
+    /// Clip-from-world (column-major) and its inverse.
+    pub view_proj: [[f32; 4]; 4],
+    pub inv_view_proj: [[f32; 4]; 4],
+    pub eye: [f32; 3],
+    pub sky: [f32; 3],
+    pub ground: [f32; 3],
+    pub draw_sky: bool,
+    /// Distance at which fog is ~63% (0 = no fog).
+    pub fog_dist: f32,
+    pub time: f32,
+}
+
+pub const NEAR: f64 = 2.5;
+pub const FAR: f64 = 60000.0;
+
+fn col(c: &Color) -> [f32; 3] {
+    let f = |v: u32| (v.min(255) as f32) / 255.0;
+    [f(c.r), f(c.g), f(c.b)]
+}
+
+fn p3(p: &Point) -> [f32; 3] {
+    [p.x as f32, p.y as f32, p.z as f32]
+}
+
+fn normalize(p: &Point) -> Point {
+    let l = libm::sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+    if l > 1e-12 {
+        Point::new(p.x / l, p.y / l, p.z / l)
+    } else {
+        Point::new(0.0, 1.0, 0.0)
+    }
+}
+
+fn cross(a: &Point, b: &Point) -> Point {
+    Point::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+/// Append an SRF model at `pos` as world-space triangles.
+pub fn push_srf(out: &mut Vec<Vertex>, srf: &Srf, pos: &PosAtt, material: f32) {
+    let axs = make_axis(pos);
+    let wp: Vec<Point> = srf.v.iter().map(|v| conv_l2g(&v.p, &axs)).collect();
+    let wn: Vec<Point> = srf.v.iter().map(|v| rot_l2g(&v.n, &pos.a)).collect();
+    for plg in &srf.p {
+        if plg.vt.len() < 3 {
+            continue;
+        }
+        let face_n = rot_l2g(&plg.normal, &pos.a);
+        let c = col(&plg.col);
+        let mat = if plg.bright { MAT_UNLIT } else { material };
+        let vert = |k: usize| {
+            let i = plg.vt[k];
+            // Vertices flagged round (`R`) are smooth-shaded with the
+            // vertex normal; the rest keep the flat face normal.
+            let n = if srf.v[i].r { wn[i] } else { face_n };
+            Vertex {
+                pos: p3(&wp[i]),
+                normal: p3(&n),
+                color: [c[0], c[1], c[2], mat],
+            }
+        };
+        for k in 1..plg.vt.len() - 1 {
+            out.push(vert(0));
+            out.push(vert(k));
+            out.push(vert(k + 1));
+        }
+    }
+}
+
+/// Ear-clipping triangulation of a simple polygon (returns index triples).
+fn triangulate(pts: &[(f64, f64)]) -> Vec<[usize; 3]> {
+    let n = pts.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let area: f64 = (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum();
+    let ccw = area > 0.0;
+    let mut idx: Vec<usize> = (0..n).collect();
+    let mut out = Vec::new();
+    let cross2 = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+    let mut guard = 0;
+    while idx.len() > 3 && guard < n * n {
+        guard += 1;
+        let m = idx.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let (ia, ib, ic) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
+            let (a, b, c) = (pts[ia], pts[ib], pts[ic]);
+            let cr = cross2(a, b, c);
+            if (cr > 0.0) != ccw || cr.abs() < 1e-12 {
+                continue;
+            }
+            let inside = idx.iter().any(|&j| {
+                if j == ia || j == ib || j == ic {
+                    return false;
+                }
+                let p = pts[j];
+                let (d1, d2, d3) = (cross2(a, b, p), cross2(b, c, p), cross2(c, a, p));
+                if ccw {
+                    d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0
+                } else {
+                    d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0
+                }
+            });
+            if !inside {
+                out.push([ia, ib, ic]);
+                idx.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            break;
+        }
+    }
+    if idx.len() >= 3 {
+        // what is left (degenerate or convex remainder): fan
+        for k in 1..idx.len() - 1 {
+            out.push([idx[0], idx[k], idx[k + 1]]);
+        }
+    }
+    out
+}
+
+/// Append a PC2 picture placed by `pos` (picture x/y in the local x/y plane).
+fn push_pc2(tris: &mut Vec<Vertex>, lines: &mut Vec<Vertex>, pic: &Pc2, pos: &PosAtt, lit: bool) {
+    let axs = make_axis(pos);
+    let normal = p3(&rot_l2g(&Point::new(0.0, 0.0, 1.0), &pos.a));
+    let mat = if lit { MAT_MATTE } else { MAT_UNLIT };
+    for ob in &pic.obj {
+        let c = col(&ob.col);
+        let v = |q: &Point2| Vertex {
+            pos: p3(&conv_l2g(&Point::new(q.x, q.y, 0.0), &axs)),
+            normal,
+            color: [c[0], c[1], c[2], mat],
+        };
+        match ob.obj_type {
+            BIP2_POLYG => {
+                let pts: Vec<(f64, f64)> = ob.p.iter().map(|q| (q.x, q.y)).collect();
+                for t in triangulate(&pts) {
+                    for k in t {
+                        tris.push(v(&ob.p[k]));
+                    }
+                }
+            }
+            BIP2_POLYLINE | BIP2_LINESEQ => {
+                let step = if ob.obj_type == BIP2_POLYLINE { 1 } else { 2 };
+                let mut i = 0;
+                while i + 1 < ob.p.len() {
+                    lines.push(v(&ob.p[i]));
+                    lines.push(v(&ob.p[i + 1]));
+                    i += step;
+                }
+            }
+            BIP2_PSET => {
+                for q in &ob.p {
+                    // a short line stands in for a point
+                    let a = v(q);
+                    let mut b = a;
+                    b.pos[0] += 0.5;
+                    lines.push(a);
+                    lines.push(b);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn push_field(m: &mut FieldMesh, fld: &Field, pos: &PosAtt) {
+    let axs = make_axis(pos);
+    // BiOvwFld: pictures laid flat
+    for e in &fld.pc2 {
+        let mut obj = e.pos;
+        obj.a = pitch_up(&obj.a, -16384, 0);
+        let obj = conv_pos_l2g(&obj, &axs);
+        push_pc2(&mut m.decals, &mut m.decal_lines, &e.pc2, &obj, false);
+    }
+    // BiInsFld: models, terrain, upright pictures
+    for e in &fld.srf {
+        let obj = conv_pos_l2g(&e.pos, &axs);
+        push_srf(&mut m.opaque, &e.srf, &obj, MAT_MATTE);
+    }
+    for e in &fld.ter {
+        let obj = conv_pos_l2g(&e.pos, &axs);
+        let tax = make_axis(&obj);
+        for b in &e.ter.blk {
+            for (k, tr) in [&b.tr0, &b.tr1].into_iter().enumerate() {
+                if !b.vis[k] {
+                    continue;
+                }
+                let c = col(&b.col[k]);
+                let n = p3(&rot_l2g(&b.n[k], &obj.a));
+                for p in tr {
+                    m.opaque.push(Vertex {
+                        pos: p3(&conv_l2g(p, &tax)),
+                        normal: n,
+                        color: [c[0], c[1], c[2], MAT_MATTE],
+                    });
+                }
+            }
+        }
+        for s in 0..4 {
+            if !e.ter.side[s] || e.ter.sd_plg[s].len() < 3 {
+                continue;
+            }
+            let c = col(&e.ter.sd_col[s]);
+            let w: Vec<Point> = e.ter.sd_plg[s].iter().map(|p| conv_l2g(p, &tax)).collect();
+            let n = normalize(&cross(&sub(&w[1], &w[0]), &sub(&w[2], &w[0])));
+            for k in 1..w.len() - 1 {
+                for p in [&w[0], &w[k], &w[k + 1]] {
+                    m.opaque.push(Vertex {
+                        pos: p3(p),
+                        normal: p3(&n),
+                        color: [c[0], c[1], c[2], MAT_MATTE],
+                    });
+                }
+            }
+        }
+    }
+    for e in &fld.plt {
+        let obj = conv_pos_l2g(&e.pos, &axs);
+        let mut lines = Vec::new();
+        push_pc2(&mut m.opaque, &mut lines, &e.pc2, &obj, true);
+        m.decal_lines.extend(lines);
+    }
+    for e in &fld.fld {
+        let obj = conv_pos_l2g(&e.pos, &axs);
+        push_field(m, &e.fld, &obj);
+    }
+}
+
+/// Build the field mesh (once per field).
+pub fn build_field(fld: &Field, id: u64) -> FieldMesh {
+    let mut m = FieldMesh {
+        id,
+        ..Default::default()
+    };
+    push_field(&mut m, fld, &BI_ORG_PA);
+    m
+}
+
+/// `current_smoke_color` without the original's wrap-around quirks.
+fn smoke_color(att: &SmokeAttr, rt: f64) -> [f32; 3] {
+    let (a, b) = (col(&att.inic), col(&att.endc));
+    let t = if att.tc > 0.0 {
+        (rt / att.tc).clamp(0.0, 1.0) as f32
+    } else {
+        1.0
+    };
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+/// The smoke style's attributes (`ArInsSmoke` picks the same ones).
+fn style_attr(cla: &SmokeClass) -> Option<(i32, &SmokeAttr)> {
+    let sw = cla.sw;
+    if sw & ARS_SOLIDSMOKE != 0 {
+        Some((ARS_SOLIDSMOKE, &cla.sld))
+    } else if sw & ARS_RIBBONSMOKE != 0 {
+        Some((ARS_RIBBONSMOKE, &cla.rbn))
+    } else if sw & ARS_TRAILSMOKE != 0 {
+        Some((ARS_TRAILSMOKE, &cla.trl))
+    } else if sw & ARS_WIRESMOKE != 0 {
+        Some((ARS_WIRESMOKE, &cla.wir))
+    } else {
+        None
+    }
+}
+
+/// Soft translucent smoke: ribbons follow the wing (`left`), solid smoke is
+/// a camera-facing puff band, wire and trail smoke are thin streaks.
+fn push_smoke(out: &mut Vec<SmokeVertex>, cla: &SmokeClass, inst: &SmokeInst, time: f64, eye: &Point, opacity: f32) {
+    let Some((kind, att)) = style_attr(cla) else { return };
+    let life = (att.t1 - att.t0).max(1e-6);
+    let node = &inst.pth;
+    for tip in 0..inst.n_tip.max(0) as usize {
+        let (a, b) = (inst.tip[tip * 2], inst.tip[tip * 2 + 1]);
+        if a < 0 || b <= a || b as usize >= node.len() || b >= inst.n_pth {
+            continue;
+        }
+        for n in a as usize..b as usize {
+            let (n0, n1) = (&node[n], &node[n + 1]);
+            let (rt0, rt1) = (time - n0.t, time - n1.t);
+            if !(att.t0 <= rt0 && rt1 <= att.t1 || att.t0 <= rt1 && rt0 <= att.t1) {
+                continue;
+            }
+            let width = |rt: f64| (att.iniw + att.dw * rt).min(att.maxw).max(0.0);
+            let fade = |rt: f64| {
+                let x = ((rt - att.t0) / life).clamp(0.0, 1.0) as f32;
+                let birth = ((rt - att.t0) / 0.15).clamp(0.0, 1.0) as f32;
+                (1.0 - x).powf(1.4) * birth * opacity
+            };
+            let c0 = smoke_color(att, rt0);
+            let c1 = smoke_color(att, rt1);
+            let dir = normalize(&sub(&n1.axs.p, &n0.axs.p));
+            let facing = |p: &Point| normalize(&cross(&dir, &sub(eye, p)));
+            let bands: Vec<(Point, Point, f64, f64, f32)> = match kind {
+                ARS_RIBBONSMOKE => vec![(n0.left, n1.left, width(rt0), width(rt1), 0.85)],
+                ARS_SOLIDSMOKE => {
+                    let s0 = facing(&n0.axs.p);
+                    let s1 = facing(&n1.axs.p);
+                    vec![(s0, s1, width(rt0) * 1.3, width(rt1) * 1.3, 0.75)]
+                }
+                ARS_TRAILSMOKE => {
+                    // two thin streaks at the band edges
+                    let s0 = facing(&n0.axs.p);
+                    let s1 = facing(&n1.axs.p);
+                    let (w0, w1) = (width(rt0) / 2.0, width(rt1) / 2.0);
+                    let mut v = Vec::new();
+                    for sgn in [1.0, -1.0] {
+                        let o0 = mul(&n0.left, sgn * w0);
+                        let o1 = mul(&n1.left, sgn * w1);
+                        let q0 = add(&n0.axs.p, &o0);
+                        let q1 = add(&n1.axs.p, &o1);
+                        push_band(
+                            out,
+                            &q0,
+                            &q1,
+                            &s0,
+                            &s1,
+                            0.35,
+                            0.35,
+                            c0,
+                            c1,
+                            fade(rt0) * 0.8,
+                            fade(rt1) * 0.8,
+                        );
+                    }
+                    let _ = &mut v;
+                    v
+                }
+                _ => {
+                    let s0 = facing(&n0.axs.p);
+                    let s1 = facing(&n1.axs.p);
+                    vec![(s0, s1, 0.5, 0.5, 0.9)]
+                }
+            };
+            for (s0, s1, w0, w1, alpha) in bands {
+                push_band(
+                    out,
+                    &n0.axs.p,
+                    &n1.axs.p,
+                    &s0,
+                    &s1,
+                    w0 / 2.0,
+                    w1 / 2.0,
+                    c0,
+                    c1,
+                    fade(rt0) * alpha,
+                    fade(rt1) * alpha,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_band(
+    out: &mut Vec<SmokeVertex>,
+    p0: &Point,
+    p1: &Point,
+    s0: &Point,
+    s1: &Point,
+    h0: f64,
+    h1: f64,
+    c0: [f32; 3],
+    c1: [f32; 3],
+    a0: f32,
+    a1: f32,
+) {
+    if a0 <= 0.0 && a1 <= 0.0 {
+        return;
+    }
+    let v = |p: &Point, s: &Point, h: f64, sgn: f64, c: [f32; 3], a: f32| SmokeVertex {
+        pos: p3(&add(p, &mul(s, sgn * h))),
+        color: [c[0], c[1], c[2], a],
+        uv: [sgn as f32, 0.0],
+    };
+    let q = [
+        v(p0, s0, h0, 1.0, c0, a0),
+        v(p0, s0, h0, -1.0, c0, a0),
+        v(p1, s1, h1, 1.0, c1, a1),
+        v(p1, s1, h1, -1.0, c1, a1),
+    ];
+    out.extend_from_slice(&[q[0], q[1], q[2], q[2], q[1], q[3]]);
+}
+
+/// Clip-from-world for the screensaver's camera (`DrawScreen`'s projection:
+/// `magx = 2 * wid / sqrt 2`, `magy = magx`) on a `w`x`h` view.
+pub fn camera(eye: &PosAtt, w: f64, h: f64) -> ([[f64; 4]; 4], [f64; 3]) {
+    let magx = 2.0 * w / 1.41421356;
+    let (sx, sy) = (2.0 * magx / w, 2.0 * magx / h);
+    // rows of the world->eye rotation: eye coordinates of the world axes
+    let ex = rot_g2l(&Point::new(1.0, 0.0, 0.0), &eye.a);
+    let ey = rot_g2l(&Point::new(0.0, 1.0, 0.0), &eye.a);
+    let ez = rot_g2l(&Point::new(0.0, 0.0, 1.0), &eye.a);
+    // R[row][col]: eye.row = sum_col R[row][col] * world.col
+    let r = [[ex.x, ey.x, ez.x], [ex.y, ey.y, ez.y], [ex.z, ey.z, ez.z]];
+    let e = [eye.p.x, eye.p.y, eye.p.z];
+    let t: Vec<f64> = (0..3)
+        .map(|i| -(r[i][0] * e[0] + r[i][1] * e[1] + r[i][2] * e[2]))
+        .collect();
+    let a = FAR / (FAR - NEAR);
+    let b = -FAR * NEAR / (FAR - NEAR);
+    // clip rows: x = sx*ex, y = sy*ey, z = a*ez + b, w = ez
+    let rows = [
+        [sx * r[0][0], sx * r[0][1], sx * r[0][2], sx * t[0]],
+        [sy * r[1][0], sy * r[1][1], sy * r[1][2], sy * t[1]],
+        [a * r[2][0], a * r[2][1], a * r[2][2], a * t[2] + b],
+        [r[2][0], r[2][1], r[2][2], t[2]],
+    ];
+    // column-major
+    let mut m = [[0.0; 4]; 4];
+    for c in 0..4 {
+        for rr in 0..4 {
+            m[c][rr] = rows[rr][c];
+        }
+    }
+    (m, e)
+}
+
+fn invert(m: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
+    // Gauss-Jordan on the row-major transpose
+    let mut a = [[0.0; 8]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            a[r][c] = m[c][r];
+        }
+        a[r][4 + r] = 1.0;
+    }
+    for i in 0..4 {
+        let mut p = i;
+        for r in i + 1..4 {
+            if a[r][i].abs() > a[p][i].abs() {
+                p = r;
+            }
+        }
+        a.swap(i, p);
+        let d = a[i][i];
+        if d.abs() < 1e-30 {
+            return [[0.0; 4]; 4];
+        }
+        for c in 0..8 {
+            a[i][c] /= d;
+        }
+        for r in 0..4 {
+            if r != i {
+                let f = a[r][i];
+                for c in 0..8 {
+                    a[r][c] -= f * a[i][c];
+                }
+            }
+        }
+    }
+    let mut out = [[0.0; 4]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[c][r] = a[r][4 + c];
+        }
+    }
+    out
+}
+
+fn f32m(m: &[[f64; 4]; 4]) -> [[f32; 4]; 4] {
+    m.map(|c| c.map(|v| v as f32))
+}
+
+/// Build this frame's scene for a `w`x`h` view.
+pub fn build(parts: &SceneParts, field: Option<Rc<FieldMesh>>, w: f64, h: f64, smoke_opacity: f32) -> Scene {
+    let draw = parts.draw;
+    let mut aircraft = Vec::new();
+    if draw.aircraft {
+        push_srf(&mut aircraft, parts.aircraft, &parts.obj, MAT_METAL);
+    }
+    // shadow: the aircraft flattened onto the ground, fading with height
+    let mut shadow = Vec::new();
+    if draw.aircraft && draw.sky {
+        let alt = parts.obj.p.y.max(0.0);
+        let a = (0.5 * (1.0 - alt / 600.0)).clamp(0.08, 0.5) as f32;
+        for v in &aircraft {
+            shadow.push(Vertex {
+                pos: [v.pos[0], 0.05, v.pos[2]],
+                normal: [0.0, 1.0, 0.0],
+                color: [0.0, 0.0, 0.0, a],
+            });
+        }
+    }
+    let mut grid = Vec::new();
+    if draw.grid {
+        let c = [0.0, 0.0, 1.0, MAT_UNLIT];
+        let mut x = -20000.0f32;
+        while x <= 20000.0 {
+            for (a, b) in [
+                ([x, 0.0, -20000.0], [x, 0.0, 20000.0]),
+                ([-20000.0, 0.0, x], [20000.0, 0.0, x]),
+            ] {
+                grid.push(Vertex {
+                    pos: a,
+                    normal: [0.0, 1.0, 0.0],
+                    color: c,
+                });
+                grid.push(Vertex {
+                    pos: b,
+                    normal: [0.0, 1.0, 0.0],
+                    color: c,
+                });
+            }
+            x += 1000.0;
+        }
+    }
+    let mut smoke = Vec::new();
+    if draw.smoke {
+        push_smoke(
+            &mut smoke,
+            parts.smoke.0,
+            parts.smoke.1,
+            parts.time,
+            &parts.eye.p,
+            smoke_opacity,
+        );
+    }
+    if draw.vapor {
+        push_smoke(&mut smoke, parts.vapor.0, parts.vapor.1, parts.time, &parts.eye.p, 0.6);
+    }
+    let (vp, e) = camera(&parts.eye, w, h);
+    let (gnd, sky) = parts.field.map(|f| f.ground_sky()).unwrap_or((BI_BLACK, BI_BLACK));
+    Scene {
+        field: if draw.field { field } else { None },
+        aircraft,
+        shadow,
+        grid,
+        smoke,
+        view_proj: f32m(&vp),
+        inv_view_proj: f32m(&invert(&vp)),
+        eye: [e[0] as f32, e[1] as f32, e[2] as f32],
+        sky: col(&sky),
+        ground: col(&gnd),
+        draw_sky: draw.sky && parts.field.is_some(),
+        fog_dist: 12000.0,
+        time: parts.time as f32,
+    }
+}
+
+/// Project a world point with a clip-from-world matrix to NDC.
+pub fn project(m: &[[f32; 4]; 4], p: [f32; 3]) -> Option<[f32; 3]> {
+    let c: Vec<f32> = (0..4)
+        .map(|r| m[0][r] * p[0] + m[1][r] * p[1] + m[2][r] * p[2] + m[3][r])
+        .collect();
+    if c[3] <= 0.0 {
+        return None;
+    }
+    Some([c[0] / c[3], c[1] / c[3], c[2] / c[3]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ear_clipping_handles_concave() {
+        // an L shape
+        let pts = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)];
+        let t = triangulate(&pts);
+        assert_eq!(t.len(), 4);
+        let area: f64 = t
+            .iter()
+            .map(|[a, b, c]| {
+                let (a, b, c) = (pts[*a], pts[*b], pts[*c]);
+                ((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)).abs() / 2.0
+            })
+            .sum();
+        assert!((area - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn camera_matches_software_projection() {
+        // The GPU camera must put a point where DrawScreen's projection does.
+        let eye = PosAtt {
+            p: Point::new(10.0, 130.0, -200.0),
+            a: Angle { h: 1234, p: -567, b: 0 },
+        };
+        let (m, _) = camera(&eye, 640.0, 480.0);
+        let m = f32m(&m);
+        let world = Point::new(40.0, 120.0, 150.0);
+        let local = conv_g2l(&world, &make_axis(&eye));
+        let magx = 2.0 * 640.0 / 1.41421356;
+        let sx = 320.0 + magx * local.x / local.z;
+        let sy = 240.0 - magx * local.y / local.z;
+        let ndc = project(&m, p3(&world)).unwrap();
+        let gx = (ndc[0] as f64 + 1.0) * 320.0;
+        let gy = (1.0 - ndc[1] as f64) * 240.0;
+        assert!(
+            (gx - sx).abs() < 0.01 && (gy - sy).abs() < 0.01,
+            "{gx},{gy} vs {sx},{sy}"
+        );
+        assert!(ndc[2] > 0.0 && ndc[2] < 1.0);
+    }
+}

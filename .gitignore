@@ -1,6 +1,7 @@
 # Rust / web build output
 /target
 /web/flyby2.wasm
+/web/pkg/
 /tools/ref/build/
 /tools/ref/mathlib/Cargo.lock
 *.ppm

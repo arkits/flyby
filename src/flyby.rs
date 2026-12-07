@@ -249,6 +249,25 @@ pub struct FlyBy {
     rendered: Vec<(String, Vec<u8>)>,
     /// Engine toggles for what `DrawScreen` draws (all on = the original).
     pub draw: DrawFlags,
+    /// Engine option: run the software rasteriser in `DrawScreen`.  Off
+    /// when the GPU back end draws the scene; the simulation, the eye
+    /// orientation, keys and the T key's TIFF render are unaffected.
+    pub draw_raster: bool,
+    /// The aircraft pose as of the last `DrawScreen` (the simulation moves
+    /// it on right after drawing).
+    drawn_obj: PosAtt,
+}
+
+/// Borrowed simulation state for the GPU scene builder.
+pub struct SceneParts<'a> {
+    pub field: Option<&'a Field>,
+    pub aircraft: &'a Srf,
+    pub obj: PosAtt,
+    pub eye: PosAtt,
+    pub smoke: (&'a SmokeClass, &'a SmokeInst),
+    pub vapor: (&'a SmokeClass, &'a SmokeInst),
+    pub time: f64,
+    pub draw: DrawFlags,
 }
 
 /// What [`FlyBy::frame`] draws.  These are engine options, not part of
@@ -370,6 +389,8 @@ impl FlyBy {
             rendered: Vec::new(),
             program: Program::ScreenSaver,
             draw: DrawFlags::default(),
+            draw_raster: true,
+            drawn_obj: PosAtt::default(),
         }
     }
 
@@ -537,6 +558,24 @@ impl FlyBy {
 
     pub fn current_maneuver(&self) -> usize {
         self.maneuver
+    }
+
+    /// What the GPU scene builder needs (`None` before the first show).
+    pub fn scene_parts(&self) -> Option<SceneParts<'_>> {
+        let aircraft = self.air.get(self.aircraft)?;
+        if !self.in_show {
+            return None;
+        }
+        Some(SceneParts {
+            field: self.fld.as_ref(),
+            aircraft,
+            obj: self.drawn_obj,
+            eye: self.eye,
+            smoke: (&self.smoke_class, &self.smoke_inst),
+            vapor: (&self.vapor_class, &self.vapor_inst),
+            time: self.current_time,
+            draw: self.draw,
+        })
     }
 
     /// Smoke style currently in use (`ARS_*SMOKE`).
@@ -811,6 +850,12 @@ impl FlyBy {
                 None => rdr = false,
             }
             self.passed_time(clock);
+        }
+        self.drawn_obj = self.obj;
+        if !self.draw_raster && !rdr {
+            // The GPU back end draws the scene; nothing else in DrawScreen
+            // affects the simulation.
+            return;
         }
         let g = &mut self.gfx;
 

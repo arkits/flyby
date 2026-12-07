@@ -1,11 +1,16 @@
 #!/bin/sh
-# Build the browser version into web/ (serve that directory statically).
+# Build the browser version into web/pkg (serve web/ statically).
+# Needs the wasm-bindgen CLI matching the crate version:
+#   cargo install wasm-bindgen-cli --version 0.2.130 --locked
 set -e
 cd "$(dirname "$0")/.."
 rustup target add wasm32-unknown-unknown >/dev/null 2>&1 || true
 cargo rustc --lib --release --target wasm32-unknown-unknown --crate-type cdylib
-cp target/wasm32-unknown-unknown/release/flyby2.wasm web/flyby2.wasm
+rm -rf web/pkg
+wasm-bindgen --target web --no-typescript --out-dir web/pkg \
+  target/wasm32-unknown-unknown/release/flyby2.wasm
 if command -v wasm-opt >/dev/null 2>&1; then
-  wasm-opt -O3 web/flyby2.wasm -o web/flyby2.wasm
+  wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
+    web/pkg/flyby2_bg.wasm -o web/pkg/flyby2_bg.wasm
 fi
-ls -l web/flyby2.wasm
+ls -l web/pkg

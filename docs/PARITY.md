@@ -19,6 +19,21 @@ and is kept outside the ported code:
   used by the standalone programs (`--app standalone|standalone-gl`).
   Display-side options (render scale, upscale filter, brightness, contrast,
   colour grading, vignette, scanlines) act only on the presented copy.
+* The GPU renderer (`r_renderer gpu`, the default when a GPU is available)
+  is a new renderer, not a port: `src/gpu/scene.rs` builds world-space
+  triangles from the same data (SRF models, terrain, PC2 pictures, smoke
+  nodes) and poses (the port's `conv_l2g`/`rot_g2l`), and the camera
+  reproduces `DrawScreen`'s projection exactly (a unit test checks a point
+  lands on the same pixel).  Everything else differs by design: depth buffer
+  instead of the depth-sort tree, MSAA, smooth shading on `R` vertices, a
+  directional light with specular instead of the point light at eye + 1000,
+  fog and sky gradient, translucent smoke (ribbons along `left`, solid smoke
+  as camera-facing bands), a ground shadow, and a noise-textured ground.
+  The scene is taken at `DrawScreen` time (the pose before `Proceed`), and
+  the software rasteriser is skipped (`FlyBy::draw_raster`) except for the
+  T key's TIFF render.  `r_renderer software` (or no GPU) presents the
+  original renderer's frame, which is what `--dump`, the golden tests and
+  `compare.sh` check.
 * Enhanced options, all off by default, change what the port renders and are
   therefore deliberate deviations:
   * `mat_supersample` renders into a surface 2–4× the render size (capped
