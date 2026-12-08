@@ -1,0 +1,137 @@
+// Air-show manoeuvres flown by the AI pilots (src/sim/pilot.rs documents
+// the format).  Angles in degrees, speeds in m/s, altitudes in metres.
+// Add your own with the console: sim_loadmaneuvers <file> (desktop).
+
+maneuver "Loop"
+  entry 170 300
+  smoke on
+  pull 360 4.5
+  smoke off
+  level 2
+end
+
+maneuver "Aileron Roll"
+  entry 160 250
+  climb 8
+  smoke on
+  roll 360
+  smoke off
+  level 2
+end
+
+maneuver "Four-Point Roll"
+  entry 160 250
+  climb 6
+  smoke on
+  roll 90 0.8
+  line 0.6
+  roll 90 0.8
+  line 0.6
+  roll 90 0.8
+  line 0.6
+  roll 90 0.8
+  smoke off
+  level 2
+end
+
+maneuver "Barrel Roll"
+  entry 165 300
+  smoke on
+  barrel 360 2.8
+  smoke off
+  level 2
+end
+
+maneuver "Immelmann"
+  entry 180 300
+  smoke on
+  pull 180 5
+  roll 180
+  smoke off
+  level 2
+end
+
+maneuver "Split-S"
+  entry 130 1500
+  smoke on
+  roll 180
+  pull 180 4.5
+  smoke off
+  level 2
+end
+
+maneuver "Cuban Eight"
+  entry 175 350
+  smoke on
+  pull 225 4.5
+  line 1.2
+  roll 180
+  line 1.2
+  pull 270 4.5
+  line 1.2
+  roll 180
+  line 1.0
+  pull 45 3
+  smoke off
+  level 2
+end
+
+maneuver "Half Cuban"
+  entry 175 300
+  smoke on
+  pull 225 4.5
+  line 1.0
+  roll 180
+  line 1.0
+  pull 45 3
+  smoke off
+  level 2
+end
+
+maneuver "Vertical Climb Roll"
+  entry 185 250
+  smoke on
+  climb 85
+  roll 360
+  pull 175 3.5
+  roll 180
+  smoke off
+  level 2
+end
+
+maneuver "Knife-Edge Pass"
+  entry 160 200
+  smoke on
+  roll 90
+  line 2.5
+  roll -90
+  smoke off
+  level 2
+end
+
+maneuver "Steep Turn"
+  entry 150 250
+  smoke on
+  turn 360 70
+  smoke off
+  level 2
+end
+
+maneuver "Reverse Half Cuban"
+  entry 150 900
+  smoke on
+  climb 45
+  line 1.5
+  roll 180
+  pull 225 4
+  smoke off
+  level 2
+end
+
+maneuver "Max-Rate Turn"
+  entry 160 300
+  smoke on
+  turn 180 80
+  smoke off
+  level 2
+end

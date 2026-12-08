@@ -22,6 +22,7 @@ pub mod impulse;
 pub mod par;
 pub mod present;
 pub mod rng;
+pub mod sim;
 pub mod ui;
 pub mod vfs;
 
