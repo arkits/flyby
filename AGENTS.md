@@ -69,7 +69,7 @@ See the table in [`README.md`](./README.md).  Entry points: `src/flyby.rs`
 (native), `src/impulse/render.rs` (T key TIFF renderer).
 
 The engine shell (not part of the port) lives in `src/engine/` (cvars,
-commands (`commands.rs`), binds, sim clock, game modes and cameras
+commands (`commands.rs`), glTF model import (`model.rs`), binds, sim clock, game modes and cameras
 (`game.rs`), presentation/post-processing, menus, console and HUD
 (`shell/`)) and `src/ui/` (software painter, glyph cache, VGUI-style
 widgets).  The simulator is `src/sim/` (`math.rs` vectors and frames,

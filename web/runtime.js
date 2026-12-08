@@ -172,6 +172,9 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
         case "blur":
           app.blur();
           break;
+        case "model":
+          app.load_model(m.name, new Uint8Array(m.bytes));
+          break;
         case "pad":
           if (m.pad) {
             const p = m.pad;

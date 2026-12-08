@@ -97,6 +97,10 @@ and is kept outside the ported code:
   (and `fov_tan`, `hide_aircraft` for the cockpit); `DrawScreen` still
   computes the original eye first, so the simulation and `rand()` sequence
   are the same whichever camera is used.
+* Imported glTF models (`mdl_load`, dropped files on the web page)
+  replace a built-in aircraft's `Srf` in every mode, Classic included, but
+  only on that explicit request and only for the session; with none
+  loaded the models are the original assets.
 * Sound (`snd_enable`, default on) is an addition (the original is silent);
   it reads poses and never feeds back.  The screensaver mode opens no
   audio device.

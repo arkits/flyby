@@ -44,6 +44,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "List / fly an air-show manoeuvre",
     ),
     ("sim_loadmaneuvers <file>", "Load more manoeuvres (desktop)"),
+    (
+        "mdl_load <file.glb> [aircraft]",
+        "Fly a glTF model in place of an aircraft (desktop; drop it on the web page)",
+    ),
+    (
+        "mdl_reset <aircraft|all> / mdl_list",
+        "Restore / list the aircraft models",
+    ),
     ("+pitchup, +rollleft, ...", "Held flight controls (bind keys to them)"),
     ("newflight [seed]", "Restart with a new random seed"),
     (
@@ -96,6 +104,9 @@ const COMMAND_NAMES: &[&str] = &[
     "sim_maneuver",
     "sim_loadmaneuvers",
     "r_reload_shaders",
+    "mdl_load",
+    "mdl_reset",
+    "mdl_list",
 ];
 
 /// Human-readable name of a cvar (notifications).

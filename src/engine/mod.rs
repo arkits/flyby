@@ -14,6 +14,7 @@ mod commands;
 pub mod cvar;
 pub mod game;
 pub mod metrics;
+pub mod model;
 pub mod post;
 mod shell;
 
@@ -136,6 +137,9 @@ pub struct Engine {
     focus_time: f64,
     field_mesh: Option<std::rc::Rc<crate::gpu::scene::FieldMesh>>,
     field_gen: u64,
+    /// Imported models replacing built-in aircraft (`mdl_load`), kept
+    /// across new flights.
+    model_overrides: Vec<(usize, std::rc::Rc<crate::impulse::srf::Srf>)>,
     /// Downsampled frame when supersampling.
     ss_buf: Vec<u32>,
     /// The simulator: world, cameras, flight controls, photo mode.
@@ -193,6 +197,7 @@ impl Engine {
             focus_time: 0.0,
             field_mesh: None,
             field_gen: 0,
+            model_overrides: Vec::new(),
             ss_buf: Vec::new(),
             game: game::Game::default(),
             audio: crate::audio::Mix::default(),
@@ -362,6 +367,9 @@ impl Engine {
         let answer = self.fb.save_dialog_answer.clone();
         let mut fb = FlyBy::new(wx, wy, seed);
         fb.save_dialog_answer = answer;
+        for (i, m) in &self.model_overrides {
+            fb.set_model(*i, m.clone());
+        }
         fb.set_time_scale(1.0);
         self.fb = fb;
         self.seed = seed;

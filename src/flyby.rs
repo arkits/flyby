@@ -570,6 +570,14 @@ impl FlyBy {
         self.aircraft
     }
 
+    /// Replace aircraft model `i` (the engine's imported models; the
+    /// original never changes its models).
+    pub fn set_model(&mut self, i: usize, m: Rc<Srf>) {
+        if let Some(s) = self.air.get_mut(i) {
+            *s = m;
+        }
+    }
+
     pub fn current_maneuver(&self) -> usize {
         self.maneuver
     }

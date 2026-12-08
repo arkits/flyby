@@ -202,6 +202,18 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("keyup", (e) => send({ type: "keyup", vk: e.keyCode }));
 window.addEventListener("blur", () => send({ type: "blur" }));
 
+// A glTF model (.glb, or .gltf with embedded buffers) dropped on the page
+// replaces the aircraft flying now.
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", async (e) => {
+  e.preventDefault();
+  for (const f of e.dataTransfer?.files ?? []) {
+    if (!/\.(glb|gltf)$/i.test(f.name)) continue;
+    const bytes = await f.arrayBuffer();
+    send({ type: "model", name: f.name, bytes }, [bytes]);
+  }
+});
+
 // Gamepads (W3C "standard" mapping).  Only the page can read them, so it
 // polls once per display frame and forwards changes to the engine.
 const PAD_BITS = [
@@ -313,7 +325,7 @@ function runWorker() {
   };
   const off = canvas.transferControlToOffscreen();
   worker.postMessage({ type: "init", ...initMessage(), canvas: off }, [off]);
-  send = (m) => worker?.postMessage(m);
+  send = (m, transfer) => worker?.postMessage(m, transfer || []);
 }
 
 const workerOk = params.get("worker") !== "0" && typeof Worker !== "undefined" && "transferControlToOffscreen" in canvas;

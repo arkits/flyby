@@ -32,6 +32,10 @@ libm = "0.2.16"
 # every target).
 fontdue = { version = "0.9.3", default-features = false, features = ["hashbrown"] }
 
+# glTF 2.0 model import (`mdl_load`, drag and drop on the web); parsing
+# only, no image decoding.
+gltf = { version = "1.4.1", default-features = false, features = ["utils"] }
+
 # GPU back end (WebGPU/WebGL2 in the browser, Metal/Vulkan/DX12 natively).
 wgpu = "31"
 bytemuck = { version = "1", features = ["derive"] }

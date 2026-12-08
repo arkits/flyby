@@ -241,6 +241,57 @@ impl Engine {
                 }
             }
             "sim_loadmaneuvers" => self.load_maneuvers(arg(1)),
+            "mdl_load" => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let path = std::path::PathBuf::from(arg(1));
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+                            let load = move |uri: &str| std::fs::read(dir.join(uri)).ok();
+                            let target = (a.len() > 2).then(|| arg(2).to_string());
+                            self.load_model(arg(1), &bytes, &load, target.as_deref());
+                        }
+                        Err(e) => self.print(&format!("mdl_load: {}: {e}", arg(1)), Tone::Warn),
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                self.print("mdl_load: drop a .glb file on the page instead", Tone::Warn);
+            }
+            "mdl_reset" => {
+                let which: Vec<usize> = if arg(1).eq_ignore_ascii_case("all") {
+                    self.model_overrides.iter().map(|o| o.0).collect()
+                } else {
+                    match self.model_index(arg(1)) {
+                        Ok(i) => vec![i],
+                        Err(e) => {
+                            self.print(&format!("mdl_reset: {e}"), Tone::Warn);
+                            return;
+                        }
+                    }
+                };
+                for i in which {
+                    self.model_overrides.retain(|o| o.0 != i);
+                    let (name, text) = crate::assets::AIRCRAFT[i];
+                    if let Some(m) = crate::impulse::srf::Srf::load_from_lines(&crate::assets::lines(text)) {
+                        self.fb.set_model(i, std::rc::Rc::new(m));
+                    }
+                    self.print(&format!("{name}: the original model"), Tone::Value);
+                }
+            }
+            "mdl_list" => {
+                let lines: Vec<String> = crate::assets::AIRCRAFT
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, _))| {
+                        let imported = self.model_overrides.iter().any(|o| o.0 == i);
+                        format!("  {name}{}", if imported { "\t(imported)" } else { "" })
+                    })
+                    .collect();
+                for l in lines {
+                    self.print(&l, Tone::Normal);
+                }
+            }
             "r_reload_shaders" => {
                 if cfg!(target_arch = "wasm32") {
                     self.print("r_reload_shaders: desktop builds only", Tone::Warn);
@@ -356,6 +407,57 @@ impl Engine {
     }
 
     /// `sim_loadmaneuvers FILE`: more air-show manoeuvres (desktop).
+    /// The built-in model called `name` (case-insensitive), or with an
+    /// empty name the one flying now.
+    fn model_index(&self, name: &str) -> Result<usize, String> {
+        if name.is_empty() {
+            return Ok(match &self.game.world {
+                Some(w) => w.planes.first().map_or(0, |p| p.model),
+                None => self.fb.current_aircraft(),
+            });
+        }
+        crate::assets::AIRCRAFT
+            .iter()
+            .position(|(n, _)| n.eq_ignore_ascii_case(name))
+            .ok_or_else(|| format!("no aircraft called '{name}' (mdl_list)"))
+    }
+
+    /// Import a glTF model (`file_name` for messages) in place of built-in
+    /// aircraft `target` (default: the one flying now).
+    pub fn load_model(
+        &mut self,
+        file_name: &str,
+        bytes: &[u8],
+        load_uri: &dyn Fn(&str) -> Option<Vec<u8>>,
+        target: Option<&str>,
+    ) {
+        // (the world of a `sim_mode` set in the same line decides "now")
+        self.sync_world();
+        let i = match self.model_index(target.unwrap_or("")) {
+            Ok(i) => i,
+            Err(e) => {
+                self.print(&format!("mdl_load: {e}"), Tone::Warn);
+                return;
+            }
+        };
+        let (name, text) = crate::assets::AIRCRAFT[i];
+        let orig = crate::impulse::srf::Srf::load_from_lines(&crate::assets::lines(text));
+        match model::import(bytes, load_uri, orig.as_ref()) {
+            Ok(m) => {
+                let srf = std::rc::Rc::new(m.srf);
+                self.model_overrides.retain(|o| o.0 != i);
+                self.model_overrides.push((i, srf.clone()));
+                self.fb.set_model(i, srf);
+                self.print(&format!("{file_name} replaces {name} ({})", m.summary), Tone::Value);
+                self.toast = Some((format!("{file_name} replaces {name}"), (self.now)()));
+            }
+            Err(e) => {
+                self.print(&format!("mdl_load: {file_name}: {e}"), Tone::Warn);
+                self.toast = Some((format!("{file_name}: {e}"), (self.now)()));
+            }
+        }
+    }
+
     fn load_maneuvers(&mut self, path: &str) {
         #[cfg(not(target_arch = "wasm32"))]
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string());

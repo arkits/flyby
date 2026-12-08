@@ -284,3 +284,31 @@ fn ui_scale_follows_pixel_ratio_and_slider() {
     e.exec("ui_scale 0"); // the old "automatic" value
     assert_eq!(e.get("ui_scale"), 1.0);
 }
+
+#[test]
+fn imported_models_replace_aircraft_until_reset() {
+    let (mut e, t) = engine(320, 240);
+    step(&mut e, &t, &Input::default());
+    let glb = crate::engine::model::tests::sample_glb();
+    let f16 = 9;
+    assert_eq!(crate::assets::AIRCRAFT[f16].0, "F16");
+    let built_in = e.fb.models().0[f16].p.len();
+    e.load_model("dart.glb", &glb, &|_| None, Some("f16"));
+    assert_eq!(e.fb.models().0[f16].p.len(), 6, "imported");
+    // kept across a new flight (a new FlyBy)
+    e.exec("newflight 5");
+    step(&mut e, &t, &Input::default());
+    assert_eq!(e.fb.models().0[f16].p.len(), 6, "still imported");
+    // and drawn by the world's air show too
+    e.exec("sim_mode airshow; sim_aircraft F16");
+    for _ in 0..5 {
+        step(&mut e, &t, &Input::default());
+    }
+    e.exec("mdl_reset F16");
+    assert_eq!(e.fb.models().0[f16].p.len(), built_in);
+    e.exec("newflight 6");
+    assert_eq!(e.fb.models().0[f16].p.len(), built_in, "reset sticks");
+    // junk is refused without touching the model
+    e.load_model("junk.glb", b"junk", &|_| None, Some("F16"));
+    assert_eq!(e.fb.models().0[f16].p.len(), built_in);
+}

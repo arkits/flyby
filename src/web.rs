@@ -144,6 +144,12 @@ impl WebApp {
         self.input.keys_up.push(vk);
     }
 
+    /// A glTF model dropped on the page (`.glb`, or `.gltf` with embedded
+    /// buffers): it replaces the aircraft flying now.
+    pub fn load_model(&mut self, name: &str, bytes: &[u8]) {
+        self.engine.load_model(name, bytes, &|_| None, None);
+    }
+
     /// The page lost focus: release every held key.
     pub fn blur(&mut self) {
         self.input.focus_lost = true;

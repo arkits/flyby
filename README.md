@@ -145,6 +145,14 @@ jet directivity and stereo panning, plus wind noise at speed.  Natively it
 plays through `cpal`; in the browser the page builds a WebAudio graph and
 starts it on the first key press or click.
 
+**Your own aircraft** (glTF 2.0): `mdl_load plane.glb [F16]` on the desktop,
+or drop a `.glb` on the web page, and it flies in place of a built-in
+aircraft (the one flying now unless named), in every mode and both
+renderers.  It is converted to the port's SRF model format (base colours
+and vertex colours, no textures), scaled onto the replaced model's
+bounding box and kept until `mdl_reset F16` (or `all`); `mdl_list` lists
+the models.  Up to 12,000 triangles; glTF's +Z is the nose, +Y up.
+
 ## Running
 
 ### Web
