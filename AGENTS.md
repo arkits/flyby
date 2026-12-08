@@ -6,14 +6,24 @@ A Rust port of the original Windows `FLYBY2` programs whose C sources live in
 [`FLYBY2/`](./FLYBY2) (gitignored; keep a local copy): the screensaver
 (`flyby2_s/flyby2_s.c` + `impulse_win32scsv` + Aurora) and the standalone app
 (`flyby2/FLYBY.C` + `ASMOKE.C`) in its DIB (`FLYBY2.exe`) and OpenGL
-(`FLYBY2GL.exe`) builds.  The goal is behaviour parity, not feature
-expansion.
+(`FLYBY2GL.exe`) builds.
 Targets: web (wasm, primary), macOS, Linux, Windows.
 
-Prefer source-faithful fixes over aesthetic rewrites.  The port mirrors the C
-code expression for expression, including its quirks; do not "clean up"
-arithmetic, comparison order, float/long storage or loop structure without
-re-running the parity checks.
+The project has two layers with different rules:
+
+- **The port** (`src/flyby.rs`, `src/impulse/`, `src/aurora/`): the original
+  show, kept at behaviour parity ("Classic" mode, `sim_mode classic`).  It
+  is the reference and the golden tests guard it.  Prefer source-faithful
+  fixes over aesthetic rewrites: the port mirrors the C code expression for
+  expression, including its quirks; do not "clean up" arithmetic,
+  comparison order, float/long storage or loop structure without
+  re-running the parity checks.
+- **The engine and simulator** (`src/engine/`, `src/sim/`, `src/gpu/`,
+  `src/audio/`, `src/ui/`): a game engine built around the port — flight
+  physics, AI pilots and air shows, player flight, cameras, audio, the GPU
+  renderer.  Feature work belongs here.  It may read the port's state and
+  reuse its assets and drawing code, but must not change what Classic mode
+  does with default settings.
 
 ## Key commands
 
