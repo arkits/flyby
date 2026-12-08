@@ -5,17 +5,22 @@ Soji Yamakawa (CaptainYS), built on his *Blue Impulse* 3D library and *Aurora*
 helpers.  One code base runs in the browser (WebAssembly + canvas) and as a
 native desktop app on macOS, Linux and Windows.
 
-The app is the **screensaver** (`flyby2_s.scr`) running inside a small game
-engine shell styled after Source's VGUI (Half-Life 2 era):
+The app is the **screensaver** (`flyby2_s.scr`) running inside a game engine
+and flight simulator styled after Source's VGUI (Half-Life 2 era).  The
+original show is kept as **Classic** mode; around it the engine adds an
+**air show** of AI-flown formations, **free flight** for you, cameras,
+photo mode and sound (see [Game modes](#game-modes)):
 
 * two renderers: a **GPU renderer** (`wgpu`: WebGPU or WebGL2 in the
   browser, Metal / Vulkan / DX12 natively) with a depth buffer, 4× MSAA,
   smooth shading on the models' rounded vertices, specular highlights, a
-  sky gradient with sun glow, distance fog, a noise-textured ground,
+  sky gradient with sun glow, a procedural cloud layer, distance fog, a
+  noise-textured ground,
   translucent fading smoke, aircraft shadows, bloom, HDR lighting with
   filmic (ACES) tone mapping and exposure, procedural asphalt / worn paint
   on the runway and concrete on the buildings, and camera-lens effects
-  (autofocus bokeh depth of field, chromatic aberration); and the **original
+  (autofocus bokeh depth of field, camera motion blur that keeps the
+  tracked aircraft sharp, chromatic aberration); and the **original
   software renderer**, ported bit-for-bit, which stays the parity
   reference and the fallback (`r_renderer software`, `?renderer=software`,
   R key);
@@ -26,7 +31,7 @@ engine shell styled after Source's VGUI (Half-Life 2 era):
 * every option is a **console variable** (`cl_showfps 1`, `smoke_style wire`,
   `host_timescale 2`, …), keys are **bindable** (`bind K "toggle
   r_drawsmoke"`), and settings persist as a config file of commands;
-* **enhanced mode** (`enhanced`, E key, `--enhanced`, `?enhanced=1`): 2×
+* **enhanced mode** (`enhanced`, F6, `--enhanced`, `?enhanced=1`): 2×
   supersampling, 32-bit colour and a fractional-millisecond simulation
   clock for smoother motion on high-refresh displays;
 * **graphics options**: render resolution scale with nearest or
@@ -42,20 +47,25 @@ engine shell styled after Source's VGUI (Half-Life 2 era):
   simulation + 3D, post-processing and UI), HL2-style telemetry HUD and key
   hints.
 
-The 3D frame is still exactly the original renderer's: overlays are drawn on
-the presented copy, and with the default settings (and the menu closed) the
-presented frame is the shipped screensaver's.
+In Classic mode with the software renderer the 3D frame is still exactly the
+original renderer's: overlays are drawn on the presented copy, and with the
+menu closed the presented frame is the shipped screensaver's.
 
 ### Default keys
 
 | Key | Action | Key | Action |
 | --- | --- | --- | --- |
 | Esc | main menu | `` ` `` | developer console |
-| T | render TIFF | P | pause |
-| N | next show | F5 | new flight |
+| F3 | game mode (classic / air show / flight) | V | camera |
+| O | photo mode | P | pause |
+| N | next show / manoeuvre, respawn | F5 | new flight |
+| ↑ ↓ ← → or W S A D | stick (pitch, roll) | Q / E | rudder |
+| Shift / Z (PgUp / PgDn) | throttle | B | brakes / airbrake |
+| Space | smoke on/off (your aircraft) | R | GPU / software renderer |
+| T | render TIFF | F6 | enhanced mode |
 | F | FPS counter | G | performance graph |
 | H | telemetry HUD | C / 1–4 | smoke style |
-| K | smoke on/off | V | vapour trails |
+| K | smoke on/off (drawing) | J | vapour trails |
 | − / = / Backspace | slower / faster / normal speed | M | colour grading |
 | L | scanlines | | |
 
@@ -69,6 +79,65 @@ reproduces the original software renderer down to its polygon-fill DDA, its
 sequence and even its fixed scratch-memory budget.  Frames — and the TIFF files
 the standalone app renders — are checked **bit-for-bit** against the original C
 sources compiled on the same machine (see [Parity](#parity)).
+
+## Game modes
+
+`sim_mode` (F3, the main menu, Options › Simulation, `?mode=` on the web)
+picks what flies:
+
+* **classic** — the original screensaver show, unchanged (the default).
+* **airshow** — a display team (`sim_formation`: solo to six-ship, rigid
+  slots) flown by AI pilots through manoeuvres picked at random: loops,
+  rolls, Cuban eights, Immelmanns, split-S, knife-edge passes, max-rate
+  turns.  Between manoeuvres the leader repositions to the display line in
+  front of the crowd.  N skips to the next manoeuvre.
+* **flight** — you fly (`sim_aircraft`, or random), with wingmen if
+  `sim_formation` > 1.  Arrow keys or WASD are the stick, Q/E the rudder,
+  Shift/Z the throttle, B the brakes, Space the smoke.  `runway` starts on
+  the runway, `respawn` (N) after a crash.  A gamepad works too: left stick
+  = stick, triggers = throttle down/up, bumpers = rudder, right stick =
+  look, A = smoke, B = brakes, Y = camera, X = respawn (next manoeuvre in
+  the air show), Back = photo mode, Start = menu.
+
+The simulator (`src/sim/`) steps at a fixed 120 Hz, independent of the frame
+rate.  Its flight model has lift with stall, induced and wave drag, thrust
+lapse with altitude, engine spool lag and a fly-by-wire pitch law (stick
+centred holds 1 g; full aft pulls to the g limit or the stall), with an
+airframe table covering every model in the hangar.  The AI pilots fly
+manoeuvres written in a small text format, `assets/maneuvers.txt`:
+
+```
+maneuver "Half Cuban"
+  entry 170 300     // speed m/s, altitude m
+  smoke on
+  pull 225 4.5      // pull through 225 degrees at 4.5 g
+  roll 180          // half roll
+  pull 45 3
+  smoke off
+  level 2
+end
+```
+
+Steps: `entry`, `level S`, `line S`, `pull DEG [G]`, `push DEG [G]`, `roll
+DEG [RATE]`, `barrel DEG`, `turn DEG [BANK]`, `climb DEG`, `speed M/S`, `alt
+M`, `throttle X`, `smoke on|off` (see `src/sim/pilot.rs`).  On the desktop
+`sim_loadmaneuvers FILE` adds your own; `sim_maneuvers` lists them and
+`sim_maneuver NAME` flies one next.
+
+**Cameras** (`cam_mode`, V, `?camera=`): tower (the original's view from
+the crowd line, with telephoto zoom), chase, cockpit, orbit (drag or right
+stick to look, wheel to zoom), free camera, and director, which cuts
+between tower, chase, fly-by, wingman, orbit and ground shots.  `cam_fov`
+overrides the field of view.
+
+**Photo mode** (O) pauses the world and gives an orbit camera with
+aperture, focus, exposure and field-of-view controls.
+
+**Sound** (`snd_enable`, `snd_volume`): each aircraft's engine roar and
+turbine whine, with Doppler shift, distance attenuation, air absorption,
+jet directivity and stereo panning, plus wind noise at speed.  Natively it
+plays through `cpal`; in the browser the page builds a WebAudio graph and
+starts it on the first key press or click.
 
 ## Running
 
@@ -85,7 +154,8 @@ Open `http://localhost:8000/`.  T downloads `flyby.tif`; double-click toggles
 fullscreen.  Settings are kept in `localStorage`.  URL options: `?seed=N` or
 `?seed=time` (default 1, as shipped), `?smoke=ribbon|solid|wire|trail`,
 `?timescale=X`, `?menu=0` (start flying), `?exec=cmd;cmd` (console commands),
-`?config=0` (ignore stored settings), `?enhanced=1` (enhanced mode).  The
+`?config=0` (ignore stored settings), `?enhanced=1` (enhanced mode),
+`?mode=classic|airshow|flight`, `?camera=tower|chase|cockpit|orbit|free|director`.  The
 canvas is sized in device pixels, so on high-DPI screens the 3D view renders
 at the display's native resolution.
 
@@ -210,10 +280,18 @@ that cannot be verified from source alone.
 ## Repository layout
 
 ```
-src/            the port (library + native binary + wasm entry points)
+src/flyby.rs, src/impulse/, src/aurora/   the port (Classic mode, parity reference)
+src/engine/     engine shell: cvars, commands, binds, clock, game modes
+                (game.rs), presentation, menus and HUD (shell/)
+src/sim/        simulator: math, flight model, AI pilots, world, cameras
+src/gpu/        wgpu renderer (shaders in src/gpu/shaders/*.wgsl;
+                r_reload_shaders reloads them in a desktop build)
+src/audio/      sound mix and the native synthesiser
+src/ui/         software painter, glyph cache, VGUI-style widgets
+src/main.rs, src/web.rs   native and wasm hosts
 web/            static browser host
-assets/         data extracted from FLYBY2 (+ original licence), UI font (Wine's Tahoma clone)
-tests/          asset loading and golden-frame tests
+assets/         data extracted from FLYBY2 (+ original licence), manoeuvres, UI font
+tests/          asset loading, golden frames, GPU image tests (tests/gpu_ref)
 tools/          extraction script and the C reference harness
 docs/PARITY.md  parity notes and known deviations
 ```

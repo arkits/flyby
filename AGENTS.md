@@ -69,14 +69,23 @@ See the table in [`README.md`](./README.md).  Entry points: `src/flyby.rs`
 (native), `src/impulse/render.rs` (T key TIFF renderer).
 
 The engine shell (not part of the port) lives in `src/engine/` (cvars,
-commands, binds, sim clock, presentation/post-processing, menus, console,
-HUD) and `src/ui/` (software painter, glyph cache, VGUI-style widgets).  It
+commands (`commands.rs`), binds, sim clock, game modes and cameras
+(`game.rs`), presentation/post-processing, menus, console and HUD
+(`shell/`)) and `src/ui/` (software painter, glyph cache, VGUI-style
+widgets).  The simulator is `src/sim/` (`math.rs` vectors and frames,
+`fdm.rs` flight model and airframes, `pilot.rs` manoeuvre DSL and
+autopilot, `world.rs` fixed-step world, `camera.rs` camera rig); sound is
+`src/audio/` (the mix is pure data; `native.rs` plays it with cpal, the
+web page with WebAudio).  It
 must only draw on the presented copy of the frame and must leave the ported
 code's default behaviour unchanged; new options go in as cvars
 (`src/engine/cvar.rs`) so the console, config file, options dialog and
 bindings all see them.
 
-The GPU renderer (`src/gpu/`) is also an engine addition: `scene.rs` turns
+The GPU renderer (`src/gpu/`) is also an engine addition (WGSL in
+`src/gpu/shaders/`, reloaded live by `r_reload_shaders` natively; image
+tests in `tests/gpu.rs` against `tests/gpu_ref/`, rewritten with
+`FLYBY_BLESS=1` after a deliberate change): `scene.rs` turns
 `FlyBy::scene_parts()` into world-space vertex lists (CPU, unit-tested),
 `scene_renderer.rs` draws them with wgpu, `mod.rs` owns the device/surface,
 uploads and the UI-overlay composite.  It never changes simulation state;

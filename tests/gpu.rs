@@ -162,3 +162,30 @@ fn shader_reload_keeps_working_pipelines_on_error() {
     let _ = std::fs::remove_dir_all(&bad);
     sane(&shot(&mut g, "", 30));
 }
+
+/// Resident memory of this process in KB (`ps`; None where unavailable).
+fn rss_kb() -> Option<u64> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// Presenting while the surface cannot be acquired (a hidden window; a
+/// headless device has no surface at all) must not stage uploads that are
+/// never submitted: that leaked a frame per loop, gigabytes a second.
+#[test]
+fn presenting_without_a_surface_does_not_leak() {
+    let Some(mut g) = gpu() else { return };
+    let (w, h) = (1280u32, 720u32);
+    let px = vec![0x00336699u32; (w * h) as usize];
+    g.present_software(&px, w, h);
+    let Some(before) = rss_kb() else { return };
+    for _ in 0..150 {
+        g.present_software(&px, w, h);
+    }
+    let grown = rss_kb().unwrap_or(before).saturating_sub(before);
+    // 150 leaked frames would be ~550 MB
+    assert!(grown < 150_000, "grew {grown} KB");
+}

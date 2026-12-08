@@ -533,9 +533,12 @@ impl Gpu {
         if px.len() < (w * h) as usize || w == 0 || h == 0 {
             return;
         }
+        // Acquire first: uploads are staged until the next submit, so
+        // staging a frame and then failing to acquire (an occluded or
+        // minimised window) would pile them up every frame.
+        let Some(target) = self.acquire() else { return };
         self.upload(false, px, w, h, None);
         self.set_blit_uniform(false, true, None);
-        let Some(target) = self.acquire() else { return };
         let view = target.texture.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
         {

@@ -85,6 +85,25 @@ and is kept outside the ported code:
 * The wasm build enables SIMD (`simd128`); auto-vectorisation does not
   reassociate floating point, and the software frames were checked
   byte-identical to the native build.
+* Game modes (`sim_mode`): the default, `classic`, runs `FlyBy::frame`
+  unchanged.  `airshow` and `flight` replace the show with the simulator
+  (`src/sim`: fixed 120 Hz flight model, AI pilots, formations); the port
+  only supplies models, the field and its drawing code there
+  (`FlyBy::draw_external` draws the simulator's aircraft and trails with
+  the original software renderer).  Nothing in `src/sim` writes the port's
+  state.
+* Cameras in Classic mode: `cam_mode tower` (the default) is the
+  original's eye, untouched.  Other cameras set `FlyBy::eye_override`
+  (and `fov_tan`, `hide_aircraft` for the cockpit); `DrawScreen` still
+  computes the original eye first, so the simulation and `rand()` sequence
+  are the same whichever camera is used.
+* Sound (`snd_enable`, default on) is an addition (the original is silent);
+  it reads poses and never feeds back.  The screensaver mode opens no
+  audio device.
+* GPU-only additions with defaults on: a procedural cloud layer
+  (`r_clouds`) and camera motion blur (`mat_motionblur`, reprojected from
+  the depth code; nearer than the autofocus distance stays sharp).  Like
+  the other GPU effects they do not touch the software frame.
 * Keys go to the shell's bindings, not to the screensaver (which ignores
   them); T is bound to the original T-key path.  Esc opens the menu rather
   than quitting.  The standalone app's help text, X-key exit, 0.02 s frame

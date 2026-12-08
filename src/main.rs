@@ -435,6 +435,8 @@ mod native {
         saver_origin: Option<(f32, f32)>,
         opened: Instant,
         bench: Option<Bench>,
+        /// Hidden (minimised, covered, another Space): not redrawn.
+        occluded: bool,
     }
 
     /// What to open: one normal window, or the screensaver on every monitor.
@@ -557,6 +559,7 @@ mod native {
                     warmup: 60,
                     samples: Vec::new(),
                 }),
+                occluded: false,
             });
             true
         }
@@ -724,6 +727,12 @@ mod native {
                     }
                 }
                 WindowEvent::Focused(false) => v.input.focus_lost = true,
+                WindowEvent::Occluded(o) => {
+                    v.occluded = o;
+                    if o {
+                        sound = Some(flyby2::audio::Mix::default());
+                    }
+                }
                 WindowEvent::CursorMoved { position, .. } => {
                     v.input.pointer = (position.x as f32, position.y as f32);
                 }
@@ -760,10 +769,19 @@ mod native {
             }
         }
 
-        fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-            for v in &self.views {
+        fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            // Hidden windows are not redrawn: nothing would be presented,
+            // and without vsync to wait on the loop would spin flat out.
+            let mut visible = false;
+            for v in self.views.iter().filter(|v| !v.occluded) {
                 v.window.request_redraw();
+                visible = true;
             }
+            el.set_control_flow(if visible || self.views.is_empty() {
+                ControlFlow::Poll
+            } else {
+                ControlFlow::WaitUntil(Instant::now() + std::time::Duration::from_millis(100))
+            });
         }
     }
 
