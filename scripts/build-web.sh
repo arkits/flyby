@@ -74,4 +74,4 @@ if command -v wasm-opt >/dev/null 2>&1; then
       "$p/flyby2_bg.wasm" -o "$p/flyby2_bg.wasm"
   done
 fi
-ls -l web/pkg web/pkg-mt 2>/dev/null
+ls -l web/pkg web/pkg-mt 2>/dev/null || true

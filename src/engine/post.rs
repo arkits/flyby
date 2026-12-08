@@ -26,7 +26,7 @@ pub fn downsample(src: &[u32], stride: usize, k: usize, w: usize, h: usize, out:
         crate::par::rows_mut(&mut out[..w * h], w, |y, dst| {
             let r0 = &src[2 * y * stride..][..2 * w];
             let r1 = &src[(2 * y + 1) * stride..][..2 * w];
-            for ((d, a), b) in dst.iter_mut().zip(r0.chunks_exact(2)).zip(r1.chunks_exact(2)) {
+            for ((d, a), b) in dst.iter_mut().zip(r0.as_chunks::<2>().0).zip(r1.as_chunks::<2>().0) {
                 let rb = (a[0] & 0xff00ff) + (a[1] & 0xff00ff) + (b[0] & 0xff00ff) + (b[1] & 0xff00ff) + 0x20002;
                 let g = (a[0] & 0xff00) + (a[1] & 0xff00) + (b[0] & 0xff00) + (b[1] & 0xff00) + 0x200;
                 *d = ((rb >> 2) & 0xff00ff) | ((g >> 2) & 0xff00);

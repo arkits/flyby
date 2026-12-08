@@ -9,6 +9,8 @@ fn is_print(c: u8) -> bool {
 /// `BiArguments` / `SkArguments`.  Splits on spaces and tabs; a token that
 /// starts with `"` runs to the next `"`.  Trailing non-printable characters
 /// are stripped first.
+// Mirrors the C tokenizer (start/stop set per branch).
+#[allow(clippy::needless_late_init)]
 pub fn arguments(src: &str) -> Vec<String> {
     let mut s: &[u8] = src.as_bytes();
     while let Some((&c, rest)) = s.split_first() {
