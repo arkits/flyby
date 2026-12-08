@@ -74,8 +74,85 @@ let showCursor = true;
 let canvas = document.getElementById("screen");
 
 // Messages from the engine (runtime.js), wherever it runs.
+// Sound: the engine computes a mix (see src/audio/mod.rs) and the page
+// plays it through WebAudio, since a worker has no AudioContext.  Browsers
+// only allow audio after a user gesture, so the graph starts on the first
+// key or click.
+const sound = {
+  ctx: null,
+  voices: [],
+  start() {
+    if (this.ctx) {
+      if (this.ctx.state === "suspended") this.ctx.resume();
+      return;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = (this.ctx = new AC());
+    const noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const d = noise.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    this.master = ctx.createGain();
+    this.master.gain.value = 0;
+    const comp = ctx.createDynamicsCompressor();
+    this.master.connect(comp).connect(ctx.destination);
+    for (let i = 0; i < 7; i++) {
+      const src = ctx.createBufferSource();
+      src.buffer = noise;
+      src.loop = true;
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.Q.value = 0.5;
+      const lpGain = ctx.createGain();
+      lpGain.gain.value = 1.6;
+      const roar = ctx.createBiquadFilter();
+      roar.type = "lowpass";
+      roar.frequency.value = 90;
+      roar.Q.value = 0.3;
+      const roarGain = ctx.createGain();
+      roarGain.gain.value = 0.6;
+      const osc = ctx.createOscillator();
+      const whine = ctx.createGain();
+      whine.gain.value = 0;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain();
+      src.connect(lp).connect(lpGain).connect(gain);
+      src.connect(roar).connect(roarGain).connect(gain);
+      osc.connect(whine).connect(gain);
+      gain.connect(pan).connect(this.master);
+      src.start(0, Math.random() * 2);
+      osc.start();
+      this.voices.push({ lp, roar, osc, whine, gain, pan });
+    }
+  },
+  // v: [master, then 7 voices (wind first) of gain, pitch, pan, cutoff, whine, rpm]
+  set(v) {
+    if (!this.ctx || this.ctx.state !== "running") return;
+    const t = this.ctx.currentTime;
+    const k = 0.04;
+    this.master.gain.setTargetAtTime(v[0], t, k);
+    this.voices.forEach((s, i) => {
+      const o = 1 + i * 6;
+      const [gain, pitch, pan, cutoff, whine, rpm] = v.slice(o, o + 6);
+      s.gain.gain.setTargetAtTime(gain, t, k);
+      s.lp.frequency.setTargetAtTime(Math.min(cutoff * pitch, 18000), t, k);
+      s.roar.frequency.setTargetAtTime(90 * pitch, t, k);
+      s.whine.gain.setTargetAtTime(whine * 0.12, t, k);
+      s.osc.frequency.setTargetAtTime((600 + 2400 * rpm) * pitch, t, k);
+      if (s.pan.pan) s.pan.pan.setTargetAtTime(pan, t, k);
+    });
+  },
+};
+for (const ev of ["keydown", "pointerdown", "touchstart"]) {
+  window.addEventListener(ev, () => sound.start(), { passive: true });
+}
+
 function onEngine(m) {
   switch (m.type) {
+    case "audio":
+      sound.set(m.v);
+      break;
     case "ready":
       canvas.dataset.backend = m.backend;
       console.info(

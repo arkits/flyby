@@ -1122,15 +1122,14 @@ fn page_hud(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
         format!("{:.0}%", v * 100.0)
     });
     y += 46.0;
+    let col = r.x + (r.w * 0.5).round();
     check_row(ui, o, r.x, y, "Flight telemetry HUD", "hud_telemetry");
+    check_row(ui, o, col, y, "Show key hints", "hud_hints");
     y += 30.0;
-    check_row(ui, o, r.x, y, "Show key hints", "hud_hints");
-    y += 30.0;
-    check_row(ui, o, r.x, y, "Enable developer console (~)", "con_enable");
-    y += 30.0;
-    check_row(ui, o, r.x, y, "Flight HUD when you fly", "hud_flight");
+    check_row(ui, o, r.x, y, "Developer console (~)", "con_enable");
+    check_row(ui, o, col, y, "Flight HUD when you fly", "hud_flight");
 
-    let g = Rect::new(r.x, y + 40.0, r.w, 122.0);
+    let g = Rect::new(r.x, y + 40.0, r.w, 110.0);
     group(ui, g, "Mouse and gamepad");
     let ir = Rect::new(g.x + 16.0, g.y + 24.0, g.w - 32.0, g.h);
     slider_row(
@@ -1158,6 +1157,14 @@ fn page_hud(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
         &|v| format!("{:.0}%", v * 100.0),
     );
     check_row(ui, o, ir.x, ir.y + 66.0, "Invert gamepad pitch", "joy_invert");
+
+    let g = Rect::new(r.x, g.bottom() + 6.0, r.w, 76.0);
+    group(ui, g, "Sound");
+    let ir = Rect::new(g.x + 16.0, g.y + 24.0, g.w - 32.0, g.h);
+    check_row(ui, o, ir.x, ir.y, "Engine and wind sound", "snd_enable");
+    slider_row(ui, o, ir, ir.y + 28.0, "Volume", "snd_volume", 0.0, 1.0, 0.05, &|v| {
+        format!("{:.0}%", v * 100.0)
+    });
 }
 
 fn page_keyboard(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {

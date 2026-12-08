@@ -123,6 +123,7 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
     post({ type: "bench", report });
   }
   const raf = self.requestAnimationFrame ? (f) => self.requestAnimationFrame(f) : (f) => setTimeout(() => f(performance.now()), 16);
+  let lastAudio = 0;
   function tick(now) {
     raf(tick);
     const cap = app.fps_max();
@@ -143,6 +144,12 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
       ctx.putImageData(new ImageData(px, fw, fh), 0, 0);
     }
     benchFrame(now, performance.now() - t0);
+    // the sound mix, ~30 times a second (the page owns the AudioContext)
+    if (now - lastAudio > 33) {
+      lastAudio = now;
+      const v = app.audio();
+      post({ type: "audio", v }, [v.buffer]);
+    }
     const want = app.wants_cursor();
     if (want !== cursor) {
       cursor = want;

@@ -268,6 +268,12 @@ impl WebApp {
     }
 
     /// The config text if settings changed since the last call.
+    /// This frame's sound mix for the page's WebAudio graph:
+    /// `[master, wind, voices...]`, 6 floats per voice (see `audio::Mix`).
+    pub fn audio(&self) -> Vec<f32> {
+        self.engine.audio.to_array()
+    }
+
     pub fn take_config(&mut self) -> Option<String> {
         self.engine.take_config()
     }

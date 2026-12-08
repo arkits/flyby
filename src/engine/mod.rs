@@ -137,6 +137,9 @@ pub struct Engine {
     ss_buf: Vec<u32>,
     /// The simulator: world, cameras, flight controls, photo mode.
     pub game: game::Game,
+    /// The sound mix for this frame (played by the host).
+    pub audio: crate::audio::Mix,
+    audio_track: crate::audio::Tracker,
     /// GPU mode: the size of the UI overlay in `out` and the box the UI
     /// drew last frame (only that part needs clearing), or None when `out`
     /// is not a valid overlay.
@@ -188,6 +191,8 @@ impl Engine {
             field_gen: 0,
             ss_buf: Vec::new(),
             game: game::Game::default(),
+            audio: crate::audio::Mix::default(),
+            audio_track: crate::audio::Tracker::default(),
             overlay_prev: None,
             overlay_dirty: None,
         };
@@ -880,6 +885,7 @@ impl Engine {
         for m in self.fb.take_messages() {
             self.print(&m, Tone::Warn);
         }
+        self.update_audio(wall_dt);
         let t1 = (self.now)();
 
         // presentation
@@ -1256,6 +1262,31 @@ mod tests {
         step(&mut e, &t, &keys(&[cvar::VK_ESCAPE]));
         assert!(!e.paused() && !e.photo_mode());
         assert_eq!(e.get("cam_mode") as usize, 5);
+    }
+
+    #[test]
+    fn sound_follows_the_aircraft_and_mutes() {
+        let (mut e, t) = engine(160, 120);
+        e.exec("sim_mode flight; cam_mode chase");
+        for _ in 0..20 {
+            step(&mut e, &t, &Input::default());
+        }
+        let v = e.audio.voices[0];
+        assert!(
+            e.audio.master > 0.0 && v.gain > 0.05 && v.pitch > 0.9 && v.pitch < 1.1,
+            "{:?}",
+            e.audio
+        );
+        assert!(e.audio.wind.gain > 0.0, "chase camera moves with the jet");
+        e.exec("snd_enable 0");
+        step(&mut e, &t, &Input::default());
+        assert_eq!(e.audio.master, 0.0);
+        // the classic show is heard too
+        e.exec("snd_enable 1; sim_mode classic");
+        for _ in 0..40 {
+            step(&mut e, &t, &Input::default());
+        }
+        assert!(e.audio.master > 0.0);
     }
 
     #[test]

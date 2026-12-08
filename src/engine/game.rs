@@ -424,6 +424,72 @@ impl Engine {
     /// The simulator's frame: advance the world, place the camera, draw
     /// with the software renderer when the GPU is not used.  Returns false
     /// in Classic mode (the ported show runs instead).
+    /// This frame's sound: every aircraft heard from the camera.
+    pub(super) fn update_audio(&mut self, wall_dt: f64) {
+        use crate::audio::{mix, Emitter, Listener};
+        let master = if self.get("snd_enable") != 0.0 && !self.paused() {
+            self.get("snd_volume") as f32
+        } else {
+            0.0
+        };
+        // positions first (listener last), velocities from the tracker
+        // where the simulation has none
+        let mut emitters: Vec<Emitter> = Vec::new();
+        let ear_att;
+        let ear_pos;
+        match (&self.game.world, &self.game.view) {
+            (Some(w), Some(view)) => {
+                let focus = w.focus().map(|p| p as *const _);
+                for p in &w.planes {
+                    let (pos, att) = p.pose(w.alpha);
+                    emitters.push(Emitter {
+                        pos,
+                        vel: p.body.vel,
+                        fwd: att.f,
+                        power: p.body.spool,
+                        inside: view.hide_target && focus == Some(p as *const _),
+                    });
+                }
+                ear_pos = view.pos;
+                ear_att = view.att;
+            }
+            (Some(_), None) => {
+                self.audio = Default::default();
+                return;
+            }
+            (None, _) => {
+                let eye = self.fb.eye_override.unwrap_or_else(|| self.fb.eye());
+                ear_pos = V3::from_pt(&eye.p);
+                ear_att = Frame::from_angle(&eye.a);
+                if let Some((pa, _)) = self.fb.drawn_pose() {
+                    let att = Frame::from_angle(&pa.a);
+                    emitters.push(Emitter {
+                        pos: V3::from_pt(&pa.p),
+                        vel: V3::default(),
+                        fwd: att.f,
+                        power: 0.8,
+                        inside: false,
+                    });
+                }
+            }
+        }
+        let classic = self.game.world.is_none();
+        let mut pts: Vec<V3> = emitters.iter().map(|e| e.pos).collect();
+        pts.push(ear_pos);
+        let vel = self.audio_track.velocities(&pts, wall_dt);
+        if classic {
+            for (e, v) in emitters.iter_mut().zip(&vel) {
+                e.vel = *v;
+            }
+        }
+        let ear = Listener {
+            pos: ear_pos,
+            vel: *vel.last().unwrap(),
+            att: ear_att,
+        };
+        self.audio = mix(&ear, &emitters, master);
+    }
+
     pub(super) fn game_frame(&mut self, input: &Input, wall_dt: f64, gpu: bool) -> bool {
         self.game.dt = wall_dt;
         let controls = self.controls(wall_dt);

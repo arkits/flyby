@@ -41,6 +41,8 @@ winit = "0.30"
 pollster = "0.4"
 # Gamepads (XInput, IOKit, evdev).
 gilrs = "0.11"
+# Audio output (CoreAudio, WASAPI, ALSA).
+cpal = "0.18"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # WebGPU where available, WebGL2 otherwise.

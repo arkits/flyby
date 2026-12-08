@@ -367,6 +367,10 @@ mod native {
         fn timing(&self) -> (f64, f64) {
             (0.0, 0.0)
         }
+        /// This frame's sound mix (the engine; the raw ports are silent).
+        fn audio(&self) -> Option<flyby2::audio::Mix> {
+            None
+        }
     }
 
     /// `--bench`: per-frame wall times, printed when the run ends.
@@ -451,6 +455,8 @@ mod native {
         views: Vec<View>,
         bench: Option<f64>,
         pads: Option<gilrs::Gilrs>,
+        /// Sound output (windowed runs only; the screensaver is silent).
+        audio: Option<flyby2::audio::native::Output>,
     }
 
     /// The first connected gamepad, in the engine's (W3C standard) layout.
@@ -686,6 +692,7 @@ mod native {
                 (WindowEvent::RedrawRequested, Some(g)) => poll_pad(g),
                 _ => None,
             };
+            let mut sound = None;
             let Some(v) = self.view(id) else { return };
             if let WindowEvent::RedrawRequested = event {
                 v.input.pad = pad;
@@ -744,8 +751,12 @@ mod native {
                     if !v.redraw() {
                         el.exit();
                     }
+                    sound = v.driver.audio();
                 }
                 _ => {}
+            }
+            if let (Some(m), Some(out)) = (sound, &self.audio) {
+                out.set(&m);
             }
         }
 
@@ -759,8 +770,14 @@ mod native {
     fn run_host(layout: Layout, bench: Option<f64>) {
         let event_loop = EventLoop::new().expect("event loop");
         event_loop.set_control_flow(ControlFlow::Poll);
+        let sound = matches!(layout, Layout::Windowed { .. }) && bench.is_none();
         let mut host = Host {
             pads: gilrs::Gilrs::new().ok(),
+            audio: if sound {
+                flyby2::audio::native::Output::start()
+            } else {
+                None
+            },
             layout,
             views: Vec::new(),
             bench,
@@ -805,6 +822,9 @@ mod native {
     impl Driver for EngineDriver {
         fn resize(&mut self, w: usize, h: usize) {
             self.engine.resize(w, h);
+        }
+        fn audio(&self) -> Option<flyby2::audio::Mix> {
+            Some(self.engine.audio)
         }
 
         fn set_pixel_ratio(&mut self, r: f32) {

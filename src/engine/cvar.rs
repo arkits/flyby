@@ -236,6 +236,9 @@ pub fn registry() -> Vec<Cvar> {
         c("joy_deadzone", Kind::Float(0.0, 0.5), 0.12, "Gamepad stick dead zone"),
         c("joy_invert", Kind::Bool, 0.0, "Invert the gamepad's pitch axis"),
         c("hud_flight", Kind::Bool, 1.0, "Flight HUD when you fly"),
+        // Sound
+        c("snd_enable", Kind::Bool, 1.0, "Engine, fly-by and wind sound"),
+        c("snd_volume", Kind::Float(0.0, 1.0), 0.6, "Master volume"),
         // Simulation
         c(
             "smoke_style",
