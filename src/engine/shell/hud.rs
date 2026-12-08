@@ -156,7 +156,7 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
         warn.push("STALL");
     }
     let impact = if f.climb < -1.0 { f.alt / -f.climb } else { f64::MAX };
-    if !f.on_ground && (impact < 6.0 || (f.alt < 60.0 && f.climb < -5.0)) {
+    if !f.on_ground && (impact < 6.0 || (f.alt < 60.0 && f.climb < -5.0) || f.terrain_ahead) {
         warn.push("PULL UP");
     }
     for (i, t) in warn.iter().enumerate() {

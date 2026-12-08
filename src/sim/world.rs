@@ -130,6 +130,8 @@ pub struct World {
     /// The player's controls (set by the engine every frame).
     pub input: Controls,
     pub player_smoke: bool,
+    /// The mountains around the field are solid (`sim::terrain`).
+    pub terrain: bool,
 }
 
 /// Formation slots in units of the airframe's size: left and right wing,
@@ -173,6 +175,7 @@ impl World {
             events: Vec::new(),
             input: Controls::default(),
             player_smoke: false,
+            terrain: false,
         };
         let a = airframe(crate::assets::AIRCRAFT[model].0);
         match mode {
@@ -321,8 +324,11 @@ impl World {
                     continue;
                 }
             }
-            let (air, ev) = p.body.step(&p.airframe, &p.controls, STEP);
+            let (air, mut ev) = p.body.step(&p.airframe, &p.controls, STEP);
             p.air = air;
+            if self.terrain && p.body.pos.y < super::terrain::height(p.body.pos.x, p.body.pos.z) + 1.0 {
+                ev = Event::Crash;
+            }
             if ev == Event::Crash {
                 crashed.push(idx);
             }
@@ -429,13 +435,19 @@ mod tests {
     fn air_show_runs_without_crashing() {
         for seed in [1u64, 2, 3] {
             let mut w = World::new(Mode::AirShow, seed, None, 3);
+            w.terrain = true;
             let mut shows = std::collections::BTreeSet::new();
+            let mut far = 0.0f64;
             for _ in 0..(240.0 / 0.05) as usize {
                 w.advance(0.05);
                 if let Some(i) = w.current {
                     shows.insert(i);
                 }
+                let p = w.planes[0].body.pos;
+                far = far.max((p.x * p.x + p.z * p.z).sqrt());
             }
+            // the display stays over the flat ground around the field
+            assert!(far < crate::sim::terrain::FLAT, "seed {seed}: {far:.0} m out");
             assert!(w.events.is_empty(), "seed {seed}: {:?}", w.events);
             assert!(shows.len() >= 3, "seed {seed}: flew {shows:?}");
             let lead = &w.planes[0];
@@ -477,5 +489,39 @@ mod tests {
         }
         assert!(!w.events.is_empty(), "nosed into the ground");
         assert!(w.planes[0].body.pos.y > 100.0, "respawned");
+    }
+
+    #[test]
+    fn mountains_are_solid() {
+        use crate::sim::terrain::height;
+        // a peak somewhere out on a ring, and a heading straight at it
+        let (mut best, mut at) = (0.0, (0.0, 0.0));
+        for i in 0..72 {
+            let a = i as f64 * 5.0f64.to_radians();
+            let (x, z) = (14000.0 * libm::cos(a), 14000.0 * libm::sin(a));
+            if height(x, z) > best {
+                best = height(x, z);
+                at = (x, z);
+            }
+        }
+        assert!(best > 400.0);
+        for solid in [false, true] {
+            let mut w = World::new(Mode::FreeFlight, 1, Some(9), 0);
+            w.terrain = solid;
+            let p = &mut w.planes[0];
+            // level, 2 km short of the peak, below its summit, pointing at it
+            let d = (at.0 * at.0 + at.1 * at.1).sqrt();
+            let start = v3(at.0 * (1.0 - 2000.0 / d), best * 0.5, at.1 * (1.0 - 2000.0 / d));
+            let dir = v3(at.0 / d, 0.0, at.1 / d);
+            p.body.pos = start;
+            p.body.vel = dir * 200.0;
+            p.body.att = Frame::look(dir, v3(0.0, 1.0, 0.0));
+            p.prev = p.body;
+            w.input.throttle = 0.8;
+            for _ in 0..(20.0 * 60.0) as usize {
+                w.advance(1.0 / 60.0);
+            }
+            assert_eq!(!w.events.is_empty(), solid, "solid {solid}: {:?}", w.events);
+        }
     }
 }

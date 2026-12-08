@@ -15,8 +15,9 @@ photo mode and sound (see [Game modes](#game-modes)):
   browser, Metal / Vulkan / DX12 natively) with a depth buffer, 4× MSAA,
   smooth shading on the models' rounded vertices, specular highlights, a
   sky gradient with sun glow, a procedural cloud layer, distance fog, a
-  noise-textured ground,
-  translucent fading smoke, aircraft shadows, bloom, HDR lighting with
+  noise-textured ground, mountains around the airfield (meshed with
+  distance-based detail), translucent fading smoke, cascaded sun shadow
+  maps (aircraft and buildings shade themselves and the ground), bloom, HDR lighting with
   filmic (ACES) tone mapping and exposure, procedural asphalt / worn paint
   on the runway and concrete on the buildings, and camera-lens effects
   (autofocus bokeh depth of field, camera motion blur that keeps the
@@ -103,7 +104,12 @@ The simulator (`src/sim/`) steps at a fixed 120 Hz, independent of the frame
 rate.  Its flight model has lift with stall, induced and wave drag, thrust
 lapse with altitude, engine spool lag and a fly-by-wire pitch law (stick
 centred holds 1 g; full aft pulls to the g limit or the stall), with an
-airframe table covering every model in the hangar.  The AI pilots fly
+airframe table covering every model in the hangar.  Beyond 5 km from the
+field the ground rises into mountains (`sim_terrain`, `src/sim/terrain.rs`):
+flying into a slope is a crash, and the HUD calls PULL UP when the flight
+path meets one within eight seconds.  They exist where they are drawn, so
+only with the GPU renderer; the air shows stay over the flat ground.
+`runway` puts you on the runway threshold for a take-off.  The AI pilots fly
 manoeuvres written in a small text format, `assets/maneuvers.txt`:
 
 ```

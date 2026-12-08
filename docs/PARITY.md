@@ -102,8 +102,14 @@ and is kept outside the ported code:
   audio device.
 * GPU-only additions with defaults on: a procedural cloud layer
   (`r_clouds`) and camera motion blur (`mat_motionblur`, reprojected from
-  the depth code; nearer than the autofocus distance stays sharp).  Like
-  the other GPU effects they do not touch the software frame.
+  the depth code; nearer than the autofocus distance stays sharp),
+  cascaded sun shadow maps (`r_shadows`; the flattened ground shadow
+  remains beyond their 3 km reach and when they are off) and mountains
+  beyond 5 km from the field (`sim_terrain`, drawn with less fog:
+  `fog_dist` 20000 instead of 12000).  Like the other GPU effects they do
+  not touch the software frame.  The mountains are also solid in the
+  engine's air show and free flight, but only while the GPU renderer
+  draws them; Classic mode's simulation never sees them.
 * Keys go to the shell's bindings, not to the screensaver (which ignores
   them); T is bound to the original T-key path.  Esc opens the menu rather
   than quitting.  The standalone app's help text, X-key exit, 0.02 s frame

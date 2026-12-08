@@ -14,6 +14,8 @@
 
 pub mod scene;
 mod scene_renderer;
+mod shadow;
+mod terrain;
 pub mod timer;
 
 use wgpu::util::DeviceExt;
@@ -49,6 +51,8 @@ pub struct PostUniform {
     pub motion_keep: f32,
     /// Cloud cover 0..1 (0 = clear sky).
     pub clouds: f32,
+    /// Cascaded shadow maps (off: only the flattened ground shadow).
+    pub shadows: bool,
 }
 
 impl Default for PostUniform {
@@ -69,6 +73,7 @@ impl Default for PostUniform {
             motion_blur: 0.0,
             motion_keep: 0.0,
             clouds: 0.0,
+            shadows: false,
         }
     }
 }
@@ -230,6 +235,7 @@ pub struct Gpu {
     frame: Option<Upload>,
     overlay: Option<Upload>,
     pub scene: Option<SceneRenderer>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     msaa4: bool,
     /// GPU pass timing (native, `FLYBY_GPU_TIMING=1`).
     pub timer: Option<timer::GpuTimer>,

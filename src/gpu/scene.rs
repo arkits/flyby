@@ -75,6 +75,8 @@ pub struct Scene {
     pub sky: [f32; 3],
     pub ground: [f32; 3],
     pub draw_sky: bool,
+    /// Draw the mountains around the field (`sim::terrain`).
+    pub terrain: bool,
     /// Distance at which fog is ~63% (0 = no fog).
     pub fog_dist: f32,
     pub time: f32,
@@ -507,7 +509,7 @@ pub fn camera(eye: &PosAtt, w: f64, h: f64, fov_tan: Option<f64>) -> ([[f64; 4];
     (m, e)
 }
 
-fn invert(m: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
+pub(crate) fn invert(m: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
     // Gauss-Jordan on the row-major transpose
     let mut a = [[0.0; 8]; 4];
     for r in 0..4 {
@@ -549,7 +551,7 @@ fn invert(m: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
     out
 }
 
-fn f32m(m: &[[f64; 4]; 4]) -> [[f32; 4]; 4] {
+pub(crate) fn f32m(m: &[[f64; 4]; 4]) -> [[f32; 4]; 4] {
     m.map(|c| c.map(|v| v as f32))
 }
 
@@ -623,6 +625,7 @@ pub fn build(parts: &SceneParts, field: Option<Rc<FieldMesh>>, w: f64, h: f64, s
         sky: col(&sky),
         ground: col(&gnd),
         draw_sky: draw.sky && parts.field.is_some(),
+        terrain: false,
         fog_dist: 12000.0,
         time: parts.time as f32,
     }

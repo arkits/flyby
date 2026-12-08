@@ -563,6 +563,7 @@ impl Engine {
                     self.overlay_prev = None;
                 }
             }
+            let terrain = self.terrain_on();
             let Engine {
                 fb,
                 game,
@@ -593,7 +594,13 @@ impl Engine {
                     r = 2000.0; // cockpit: focus on the world outside
                 }
                 focus_range = Some((r, parts.time));
-                crate::gpu::scene::build(&parts, field, sw as f64, sh as f64, 0.9)
+                let mut s = crate::gpu::scene::build(&parts, field, sw as f64, sh as f64, 0.9);
+                s.terrain = terrain;
+                if terrain {
+                    // clearer air: the mountains, not haze, make the horizon
+                    s.fog_dist = 20000.0;
+                }
+                s
             });
             // autofocus on the aircraft, with a little lag like a real lens
             if let Some((range, time)) = focus_range {
@@ -728,6 +735,12 @@ impl Engine {
         self.focus
     }
 
+    /// The mountains exist where they are drawn: with `sim_terrain`, the
+    /// GPU renderer and the ground on.
+    pub fn terrain_on(&self) -> bool {
+        self.on("sim_terrain") && self.gpu_mode() && self.on("r_drawsky")
+    }
+
     /// True when the GPU back end draws the 3D scene this frame.
     pub fn gpu_mode(&self) -> bool {
         self.gpu_available && self.get("r_renderer") as usize == 0
@@ -780,6 +793,7 @@ impl Engine {
             } else {
                 0.0
             },
+            shadows: self.on("r_shadows"),
         }
     }
 

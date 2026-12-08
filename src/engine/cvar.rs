@@ -192,6 +192,12 @@ pub fn registry() -> Vec<Cvar> {
             0.45,
             "Cloud cover (GPU renderer)",
         ),
+        c(
+            "r_shadows",
+            Kind::Bool,
+            1.0,
+            "Sun shadow maps: aircraft and buildings shade themselves and what is below (GPU renderer)",
+        ),
         c("mat_vignette", Kind::Bool, 0.0, "Darken the frame edges"),
         c("mat_scanlines", Kind::Bool, 0.0, "CRT scanline effect"),
         c("fps_max", Kind::Int(0, 300), 0.0, "Frame rate limit (0 = display rate)"),
@@ -207,6 +213,12 @@ pub fn registry() -> Vec<Cvar> {
             Kind::Enum(crate::engine::game::SIM_MODES),
             0.0,
             "classic: the original show; airshow: an AI display team flies; flight: you fly",
+        ),
+        c(
+            "sim_terrain",
+            Kind::Bool,
+            1.0,
+            "Mountains around the airfield, solid to fly into (drawn by the GPU renderer, and only there)",
         ),
         c(
             "sim_aircraft",

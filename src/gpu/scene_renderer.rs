@@ -6,6 +6,7 @@
 use std::rc::Rc;
 
 use super::scene::{FieldMesh, Scene, SmokeVertex, Vertex};
+use super::shadow::{self, Shadows};
 use super::PostUniform;
 
 pub(crate) const SCENE_WGSL: &str = include_str!("shaders/scene.wgsl");
@@ -33,7 +34,17 @@ struct Globals {
     params: [f32; 4],
     /// cloud cover, unused x3
     extra: [f32; 4],
+    /// Light clip-from-world of each shadow cascade.
+    shadow_vp: [[[f32; 4]; 4]; shadow::CASCADES],
+    /// x: shadow maps on, y: map texel (uv), zw unused
+    shadow: [f32; 4],
+    /// Cascade boundaries (distance from the eye) 1..=3, unused.
+    shadow_split: [f32; 4],
+    /// World size of a texel in each cascade, unused.
+    shadow_texel: [f32; 4],
 }
+
+type TerrainKey = (i64, i64, [u32; 3]);
 
 const OFFSCREEN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -108,7 +119,9 @@ impl Dyn {
 pub struct SceneRenderer {
     samples: u32,
     globals: wgpu::Buffer,
+    globals_layout: wgpu::BindGroupLayout,
     globals_bind: wgpu::BindGroup,
+    shadows: Shadows,
     sky: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
     decal: wgpu::RenderPipeline,
@@ -128,6 +141,9 @@ pub struct SceneRenderer {
     sampler: wgpu::Sampler,
     targets: Option<Targets>,
     field: Option<(u64, wgpu::Buffer, u32, u32, u32)>,
+    terrain: wgpu::RenderPipeline,
+    /// The mountain mesh and what it was built for.
+    terrain_mesh: Option<(TerrainKey, wgpu::Buffer, u32)>,
     dynamic: Dyn,
     smoke_buf: Dyn,
     srgb: bool,
@@ -159,25 +175,37 @@ impl SceneRenderer {
         });
         let glayout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
         });
-        let globals_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals"),
-            layout: &glayout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals.as_entire_binding(),
-            }],
-        });
+        let shadows = Shadows::new(device, 1, std::mem::size_of::<Vertex>() as u64);
+        let globals_bind = globals_bind_group(device, &glayout, &globals, &shadows);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene"),
             source: wgpu::ShaderSource::Wgsl(scene_wgsl.into()),
@@ -330,6 +358,17 @@ impl SceneRenderer {
             None,
             samples,
         );
+        let terrain = pipe(
+            "terrain",
+            "vs_mesh",
+            "fs_terrain",
+            &mb,
+            T::TriangleList,
+            true,
+            C::Less,
+            None,
+            samples,
+        );
         let smoke = pipe(
             "smoke",
             "vs_smoke",
@@ -424,7 +463,9 @@ impl SceneRenderer {
         SceneRenderer {
             samples,
             globals,
+            globals_layout: glayout,
             globals_bind,
+            shadows,
             sky,
             ground,
             decal,
@@ -444,6 +485,8 @@ impl SceneRenderer {
             sampler,
             targets: None,
             field: None,
+            terrain,
+            terrain_mesh: None,
             dynamic: Dyn::new(device, "dynamic"),
             smoke_buf: Dyn::new(device, "smoke"),
             srgb,
@@ -617,6 +660,31 @@ impl SceneRenderer {
         if let Some(f) = &scene.field {
             self.upload_field(device, f);
         }
+        let terrain_n = if scene.terrain && scene.draw_sky {
+            let key = super::terrain::key(scene.eye, scene.ground);
+            if self.terrain_mesh.as_ref().map(|m| m.0) != Some(key) {
+                let mut v = super::terrain::build(scene.eye, scene.ground);
+                let n = v.len() as u32;
+                if v.is_empty() {
+                    v.push(Vertex::default());
+                }
+                use wgpu::util::DeviceExt;
+                let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("terrain"),
+                    contents: bytemuck::cast_slice(&v),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                self.terrain_mesh = Some((key, buf, n));
+            }
+            self.terrain_mesh.as_ref().map_or(0, |m| m.2)
+        } else {
+            0
+        };
+        let want = if post.shadows { shadow::SIZE } else { 1 };
+        if self.shadows.size != want {
+            self.shadows = Shadows::new(device, want, std::mem::size_of::<Vertex>() as u64);
+            self.globals_bind = globals_bind_group(device, &self.globals_layout, &self.globals, &self.shadows);
+        }
         // globals
         let l = [0.32f32, 0.88, 0.36];
         let ln = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
@@ -625,6 +693,8 @@ impl SceneRenderer {
             scene.sky[1] + (1.0 - scene.sky[1]) * 0.40,
             scene.sky[2] + (1.0 - scene.sky[2]) * 0.30,
         ];
+        let light = [l[0] / ln, l[1] / ln, l[2] / ln];
+        let (shadow_vp, texel) = shadow::fit(&scene.inv_view_proj, scene.eye, light);
         let gl = Globals {
             view_proj: scene.view_proj,
             inv_view_proj: scene.inv_view_proj,
@@ -644,6 +714,15 @@ impl SceneRenderer {
                 post.exposure,
             ],
             extra: [post.clouds, 0.0, 0.0, 0.0],
+            shadow_vp,
+            shadow: [
+                if post.shadows { 1.0 } else { 0.0 },
+                1.0 / self.shadows.size as f32,
+                0.0,
+                0.0,
+            ],
+            shadow_split: [shadow::SPLITS[1], shadow::SPLITS[2], shadow::SPLITS[3], 0.0],
+            shadow_texel: [texel[0], texel[1], texel[2], 0.0],
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&gl));
 
@@ -672,6 +751,14 @@ impl SceneRenderer {
         let end = dynv.len() as u32;
         self.dynamic.write(device, queue, bytemuck::cast_slice(&dynv));
         self.smoke_buf.write(device, queue, bytemuck::cast_slice(&scene.smoke));
+
+        if post.shadows {
+            let mut draws = vec![(&self.dynamic.buf, air_at..grid_at)];
+            if let (Some(_), Some((_, buf, n_op, ..))) = (&scene.field, &self.field) {
+                draws.push((buf, 0..*n_op));
+            }
+            self.shadows.render(queue, enc, &shadow_vp, &draws);
+        }
 
         let t = self.targets.as_ref().unwrap();
         {
@@ -727,6 +814,12 @@ impl SceneRenderer {
             if end > grid_at {
                 pass.set_pipeline(&self.decal_lines);
                 pass.draw(grid_at..end, 0..1);
+            }
+            if let (true, Some((_, buf, _))) = (terrain_n > 0, &self.terrain_mesh) {
+                pass.set_pipeline(&self.terrain);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..terrain_n, 0..1);
+                pass.set_vertex_buffer(0, self.dynamic.buf.slice(..));
             }
             if air_at > shadow_at {
                 pass.set_pipeline(&self.shadow);
@@ -789,6 +882,10 @@ impl SceneRenderer {
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..*n_op, 0..1);
                 }
+            }
+            if let (true, Some((_, buf, _))) = (terrain_n > 0, &self.terrain_mesh) {
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..terrain_n, 0..1);
             }
         }
 
@@ -900,6 +997,32 @@ impl SceneRenderer {
         pass.set_bind_group(0, &t.post_bind, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+fn globals_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    globals: &wgpu::Buffer,
+    shadows: &Shadows,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("globals"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&shadows.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&shadows.sampler),
+            },
+        ],
+    })
 }
 
 /// Bind group layout of the post shader: scene, sampler, uniform, depth

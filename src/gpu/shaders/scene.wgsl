@@ -10,8 +10,18 @@ struct Globals {
     params: vec4<f32>,
     // cloud cover, unused x3
     extra: vec4<f32>,
+    // light clip-from-world of each shadow cascade
+    shadow_vp: array<mat4x4<f32>, 3>,
+    // shadow maps on, texel (uv), unused x2
+    shadow: vec4<f32>,
+    // cascade far boundaries (distance from the eye), unused
+    shadow_split: vec4<f32>,
+    // world size of a texel per cascade, unused
+    shadow_texel: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var shadow_map: texture_depth_2d_array;
+@group(0) @binding(2) var shadow_cmp: sampler_comparison;
 
 struct VIn {
     @location(0) pos: vec3<f32>,
@@ -45,6 +55,37 @@ fn fog(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let d = distance(world, g.eye.xyz) / g.params.x;
     let f = 1.0 - exp(-d * d);
     return mix(c, horizon(), clamp(f, 0.0, 1.0));
+}
+
+// ---- shadows ----------------------------------------------------------------
+// Cascaded sun shadow maps (see gpu/shadow.rs): pick the cascade by distance,
+// offset the lookup along the normal by a texel or two (no acne on surfaces
+// grazing the light), filter with a 3x3 bilinear compare.  1 = lit.
+
+fn shadows_on() -> bool { return g.shadow.x > 0.5; }
+
+fn shadow(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (!shadows_on()) { return 1.0; }
+    let d = distance(world, g.eye.xyz);
+    if (d >= g.shadow_split.z) { return 1.0; }
+    var k = 2;
+    if (d < g.shadow_split.x) { k = 0; } else if (d < g.shadow_split.y) { k = 1; }
+    let nl = select(-n, n, dot(n, g.light.xyz) >= 0.0);
+    let p = world + nl * g.shadow_texel[k] * 1.5;
+    let c = g.shadow_vp[k] * vec4(p, 1.0);
+    let uv = vec2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+    if (any(uv < vec2(0.0)) || any(uv > vec2(1.0)) || c.z > 1.0) { return 1.0; }
+    let t = g.shadow.y;
+    var s = 0.0;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            s = s + textureSampleCompareLevel(shadow_map, shadow_cmp, uv + vec2(f32(x), f32(y)) * t, k, c.z);
+        }
+    }
+    s = s / 9.0;
+    // the last cascade fades out where the flattened shadow takes over
+    let fade = smoothstep(0.8 * g.shadow_split.z, g.shadow_split.z, d);
+    return mix(s, 1.0, fade);
 }
 
 // ---- tone mapping ---------------------------------------------------------
@@ -153,15 +194,19 @@ fn shade(base_in: vec3<f32>, mat: f32, n_in: vec3<f32>, world: vec3<f32>) -> vec
     let v = normalize(g.eye.xyz - world);
     if (dot(n, v) < 0.0) { n = -n; }
     let l = g.light.xyz;
-    let diff = max(dot(n, l), 0.0);
+    var sh = 1.0;
+    if (m != 0u) { sh = shadow(world, n); }
+    let diff = max(dot(n, l), 0.0) * sh;
     if (!hdr()) {
         // the original LDR model; markings stay unlit as in the original
-        if (m == 0u || m == 3u) { return base; }
+        // (but darken in shadow like the ground around them)
+        if (m == 0u) { return base; }
+        if (m == 3u) { return base * mix(0.55, 1.0, sh); }
         let amb = mix(0.32, 0.50, n.y * 0.5 + 0.5);
         var c = base * (amb + 0.68 * diff);
         if (m == 2u) {
             let h = normalize(l + v);
-            let spec = pow(max(dot(n, h), 0.0), 56.0);
+            let spec = pow(max(dot(n, h), 0.0), 56.0) * sh;
             let fres = pow(1.0 - max(dot(n, v), 0.0), 4.0);
             c = c + vec3(0.6) * spec + g.horizon.rgb * 0.18 * fres;
         }
@@ -177,7 +222,7 @@ fn shade(base_in: vec3<f32>, mat: f32, n_in: vec3<f32>, world: vec3<f32>) -> vec
     var c = b * (amb + sun * diff);
     if (m == 2u) {
         let h = normalize(l + v);
-        let spec = pow(max(dot(n, h), 0.0), 80.0);
+        let spec = pow(max(dot(n, h), 0.0), 80.0) * sh;
         let fres = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
         c = c + sun * spec * 1.6 + lin(g.horizon.rgb) * fres * 0.9;
     }
@@ -196,7 +241,23 @@ fn fs_ground(i: VOut) -> @location(0) vec4<f32> {
         let c = shade(g.ground.rgb, 5.0, vec3(0.0, 1.0, 0.0), i.world);
         return vec4(finish(fog(c, i.world)), depth_code(i.world));
     }
-    let c = terrain(g.ground.rgb, i.world) * (0.32 + 0.68 * max(g.light.y, 0.0) * 0.5 + 0.34);
+    let sh = mix(0.55, 1.0, shadow(i.world, vec3(0.0, 1.0, 0.0)));
+    let c = terrain(g.ground.rgb, i.world) * (0.32 + 0.68 * max(g.light.y, 0.0) * 0.5 + 0.34) * sh;
+    return vec4(fog(c, i.world), depth_code(i.world));
+}
+
+// The mountains: lit like the ground plane they rise from (identical where
+// they are flat, so the two meet without a seam), with their own normals.
+@fragment
+fn fs_terrain(i: VOut) -> @location(0) vec4<f32> {
+    let n = normalize(i.normal);
+    if (hdr()) {
+        let c = shade(i.color.rgb, 5.0, n, i.world);
+        return vec4(finish(fog(c, i.world)), depth_code(i.world));
+    }
+    let sh = mix(0.55, 1.0, shadow(i.world, n));
+    let lit = 0.32 + 0.34 + 0.68 * 0.5 * max(dot(n, g.light.xyz), 0.0);
+    let c = terrain(i.color.rgb, i.world) * lit * sh;
     return vec4(fog(c, i.world), depth_code(i.world));
 }
 
@@ -207,7 +268,12 @@ fn fs_depth(i: VOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_shadow(i: VOut) -> @location(0) vec4<f32> {
-    return vec4(0.0, 0.0, 0.0, i.color.a);
+    // the flattened shadow only where the shadow maps do not reach
+    var a = i.color.a;
+    if (shadows_on()) {
+        a = a * smoothstep(0.8 * g.shadow_split.z, g.shadow_split.z, distance(i.world, g.eye.xyz));
+    }
+    return vec4(0.0, 0.0, 0.0, a);
 }
 
 struct SkyOut { @builtin(position) pos: vec4<f32>, @location(0) ndc: vec2<f32> };

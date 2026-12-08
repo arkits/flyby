@@ -165,7 +165,7 @@ pub(super) fn page_video(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect
 }
 
 pub(super) fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
-    let g1 = Rect::new(r.x, r.y, r.w, 100.0);
+    let g1 = Rect::new(r.x, r.y, r.w, 92.0);
     group(ui, g1, "Post-processing");
     let ir = Rect::new(g1.x + 16.0, g1.y + 24.0, g1.w - 32.0, g1.h);
     combo_row(ui, o, ir, ir.y, "Colour grading", "mat_colormode", COLOR_NAMES);
@@ -229,7 +229,7 @@ pub(super) fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
         &|v| format!("f/{:.1}", 5.6 / v),
     );
 
-    let g2 = Rect::new(r.x, gl.bottom() + 10.0, r.w, 92.0);
+    let g2 = Rect::new(r.x, gl.bottom() + 10.0, r.w, 112.0);
     group(ui, g2, "World detail");
     let (x0, y0) = (g2.x + 16.0, g2.y + 26.0);
     let col = ((g2.w - 32.0) / 4.0).floor();
@@ -237,8 +237,10 @@ pub(super) fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     check_row(ui, o, x0 + col, y0, "Airfield", "r_drawfield");
     check_row(ui, o, x0 + 2.0 * col, y0, "Ground grid", "r_drawgrid");
     check_row(ui, o, x0 + 3.0 * col, y0, "Aircraft", "r_drawaircraft");
+    check_row(ui, o, x0, y0 + 26.0, "Shadows (GPU)", "r_shadows");
+    check_row(ui, o, x0 + col, y0 + 26.0, "Mountains (GPU)", "sim_terrain");
     let iw = Rect::new(g2.x + 16.0, g2.y, g2.w - 32.0, g2.h);
-    slider_row(ui, o, iw, y0 + 30.0, "Clouds (GPU)", "r_clouds", 0.0, 1.0, 0.05, &|v| {
+    slider_row(ui, o, iw, y0 + 54.0, "Clouds (GPU)", "r_clouds", 0.0, 1.0, 0.05, &|v| {
         if v <= 0.0 {
             "Clear".into()
         } else {

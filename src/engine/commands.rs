@@ -199,17 +199,21 @@ impl Engine {
                     w.respawn();
                 }
             }
-            "runway" => match &mut self.game.world {
-                Some(w) if w.mode == crate::sim::world::Mode::FreeFlight => {
-                    w.spawn_on_runway();
-                    self.game.throttle = 0.0;
-                    self.print(
-                        "On the runway: full throttle (Shift), pull back (Down) at 80 m/s.",
-                        Tone::Value,
-                    );
+            "runway" => {
+                // (also right after `sim_mode flight` in the same line)
+                self.sync_world();
+                match &mut self.game.world {
+                    Some(w) if w.mode == crate::sim::world::Mode::FreeFlight => {
+                        w.spawn_on_runway();
+                        self.game.throttle = 0.0;
+                        self.print(
+                            "On the runway: full throttle (Shift), pull back (Down) at 80 m/s.",
+                            Tone::Value,
+                        );
+                    }
+                    _ => self.print("runway: free flight only (sim_mode flight)", Tone::Warn),
                 }
-                _ => self.print("runway: free flight only (sim_mode flight)", Tone::Warn),
-            },
+            }
             "sim_maneuvers" => {
                 let names: Vec<String> = match &self.game.world {
                     Some(w) => w.maneuvers.iter().map(|m| m.name.clone()).collect(),

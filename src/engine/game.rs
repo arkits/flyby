@@ -104,6 +104,8 @@ pub struct FlightData {
     pub on_ground: bool,
     pub stalled: bool,
     pub smoke: bool,
+    /// The flight path meets a mountain within a few seconds.
+    pub terrain_ahead: bool,
     /// The player is flying (free flight).
     pub player: bool,
     /// Velocity direction (world), for the flight-path marker.
@@ -305,6 +307,10 @@ impl Engine {
             self.get("sim_formation") as usize,
             self.get("sim_aircraft") as usize,
         );
+        let terrain = self.terrain_on();
+        if let Some(w) = &mut self.game.world {
+            w.terrain = terrain;
+        }
         if self.game.world_key == Some(key) && self.game.world.is_some() {
             return;
         }
@@ -318,7 +324,8 @@ impl Engine {
             WorldMode::AirShow
         };
         let wingmen = if mode == 1 { key.2 } else { 0 };
-        let w = World::new(wm, self.seed as u64, model, wingmen);
+        let mut w = World::new(wm, self.seed as u64, model, wingmen);
+        w.terrain = terrain;
         self.game.throttle = w.input.throttle;
         self.game.world = Some(w);
         self.game.world_key = Some(key);
@@ -549,6 +556,11 @@ impl Engine {
             view.fov = fov_override;
         }
         self.game.view = Some(view);
+        let terrain_ahead = w.terrain
+            && (1..=8).any(|t| {
+                let p = plane.body.pos + plane.body.vel * t as f64;
+                p.y < crate::sim::terrain::height(p.x, p.z) + 30.0
+            });
         self.game.flight = FlightData {
             speed: plane.air.speed,
             alt: plane.body.pos.y,
@@ -563,6 +575,7 @@ impl Engine {
             on_ground: plane.body.on_ground,
             stalled: plane.air.stalled,
             smoke: plane.smoke_on,
+            terrain_ahead,
             player: matches!(plane.pilot, Pilot::Player),
             vel_dir: plane.body.vel.norm(),
             nose: att,

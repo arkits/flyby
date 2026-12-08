@@ -74,7 +74,8 @@ commands (`commands.rs`), binds, sim clock, game modes and cameras
 (`shell/`)) and `src/ui/` (software painter, glyph cache, VGUI-style
 widgets).  The simulator is `src/sim/` (`math.rs` vectors and frames,
 `fdm.rs` flight model and airframes, `pilot.rs` manoeuvre DSL and
-autopilot, `world.rs` fixed-step world, `camera.rs` camera rig); sound is
+autopilot, `world.rs` fixed-step world, `terrain.rs` the mountains' height
+field, `camera.rs` camera rig); sound is
 `src/audio/` (the mix is pure data; `native.rs` plays it with cpal, the
 web page with WebAudio).  It
 must only draw on the presented copy of the frame and must leave the ported
@@ -87,7 +88,8 @@ The GPU renderer (`src/gpu/`) is also an engine addition (WGSL in
 tests in `tests/gpu.rs` against `tests/gpu_ref/`, rewritten with
 `FLYBY_BLESS=1` after a deliberate change): `scene.rs` turns
 `FlyBy::scene_parts()` into world-space vertex lists (CPU, unit-tested),
-`scene_renderer.rs` draws them with wgpu, `mod.rs` owns the device/surface,
+`scene_renderer.rs` draws them with wgpu (`shadow.rs` cascaded shadow
+maps, `terrain.rs` the mountain clipmap mesh), `mod.rs` owns the device/surface,
 uploads and the UI-overlay composite.  It never changes simulation state;
 the software renderer remains the reference.
 
