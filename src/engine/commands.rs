@@ -1,0 +1,369 @@
+//! Console commands: [`Engine::exec`] and the command dispatch.
+
+use super::*;
+
+impl Engine {
+    /// Run console commands (`;`/newline separated).
+    pub fn exec(&mut self, text: &str) {
+        for cmd in cvar::split_commands(text) {
+            let args = cvar::tokenize(&cmd);
+            if !args.is_empty() {
+                self.run(&args);
+            }
+        }
+    }
+
+    fn run(&mut self, a: &[String]) {
+        let arg = |i: usize| a.get(i).map(|s| s.as_str()).unwrap_or("");
+        let cmd = a[0].to_ascii_lowercase();
+        match cmd.as_str() {
+            "help" => {
+                self.print("Commands:", Tone::Value);
+                for (name, help) in shell::COMMANDS {
+                    self.print(&format!("  {name}\t{help}"), Tone::Normal);
+                }
+                self.print(
+                    "Settings: type 'cvarlist'; a cvar name alone shows its value.",
+                    Tone::Dim,
+                );
+            }
+            "cvarlist" => {
+                let lines: Vec<String> = self
+                    .cvars
+                    .iter()
+                    .filter(|c| a.len() < 2 || c.name.contains(arg(1)))
+                    .map(|c| format!("  {}\t{}\t{}", c.name, c.display(), c.help))
+                    .collect();
+                for l in lines {
+                    self.print(&l, Tone::Normal);
+                }
+            }
+            "echo" => {
+                let s = a[1..].join(" ");
+                self.print(&s, Tone::Normal);
+            }
+            "clear" => self.log.clear(),
+            "toggle" => {
+                let Some(i) = self.cvar_index(arg(1)) else {
+                    self.print(&format!("toggle: unknown cvar '{}'", arg(1)), Tone::Warn);
+                    return;
+                };
+                if a.len() >= 4 {
+                    // toggle name a b: cycle between the given values
+                    let c = &self.cvars[i];
+                    let (va, vb) = (c.parse(arg(2)), c.parse(arg(3)));
+                    if let (Some(va), Some(vb)) = (va, vb) {
+                        let v = if c.value == va { vb } else { va };
+                        self.set_index(i, v);
+                    }
+                } else {
+                    let v = if self.cvars[i].value != 0.0 { 0.0 } else { 1.0 };
+                    let v = self.cvars[i].parse(&v.to_string()).unwrap_or(v);
+                    self.set_index(i, v);
+                }
+            }
+            "incrementvar" => {
+                let Some(i) = self.cvar_index(arg(1)) else {
+                    self.print(&format!("incrementvar: unknown cvar '{}'", arg(1)), Tone::Warn);
+                    return;
+                };
+                let (lo, hi, step) = (
+                    arg(2).parse::<f64>().unwrap_or(0.0),
+                    arg(3).parse::<f64>().unwrap_or(1.0),
+                    arg(4).parse::<f64>().unwrap_or(1.0),
+                );
+                let mut v = self.cvars[i].value + step;
+                // Source wraps around at the ends.
+                if v > hi + 1e-9 {
+                    v = lo;
+                } else if v < lo - 1e-9 {
+                    v = hi;
+                }
+                let v = self.cvars[i].parse(&v.to_string()).unwrap_or(self.cvars[i].value);
+                self.set_index(i, v);
+            }
+            "stepvar" => {
+                let Some(i) = self.cvar_index(arg(1)) else {
+                    self.print(&format!("stepvar: unknown cvar '{}'", arg(1)), Tone::Warn);
+                    return;
+                };
+                let d = arg(2).parse::<f64>().unwrap_or(0.0);
+                let v = self.cvars[i].value + d;
+                let v = self.cvars[i].parse(&v.to_string()).unwrap_or(self.cvars[i].value);
+                self.set_index(i, v);
+            }
+            "reset" | "cvar_reset" => {
+                if let Some(i) = self.cvar_index(arg(1)) {
+                    let d = self.cvars[i].default;
+                    self.set_index(i, d);
+                }
+            }
+            "resetall" => {
+                for i in 0..self.cvars.len() {
+                    let d = self.cvars[i].default;
+                    self.set_index(i, d);
+                }
+            }
+            "bind" => {
+                let Some(vk) = cvar::key_from_name(arg(1)) else {
+                    self.print(&format!("bind: unknown key '{}'", arg(1)), Tone::Warn);
+                    return;
+                };
+                if a.len() < 3 {
+                    let msg = match self.binds.get(vk) {
+                        Some(c) => format!("\"{}\" = \"{}\"", cvar::key_name(vk), c),
+                        None => format!("\"{}\" is not bound", cvar::key_name(vk)),
+                    };
+                    self.print(&msg, Tone::Value);
+                } else {
+                    let c = a[2..].join(" ");
+                    self.binds.set(vk, &c);
+                    self.config_dirty = true;
+                }
+            }
+            "unbind" => {
+                if let Some(vk) = cvar::key_from_name(arg(1)) {
+                    self.binds.unbind(vk);
+                    self.config_dirty = true;
+                }
+            }
+            "unbindall" => {
+                self.binds.map.clear();
+                self.config_dirty = true;
+            }
+            "binddefaults" => {
+                self.binds = Binds::defaults();
+                self.config_dirty = true;
+            }
+            "key_listboundkeys" => {
+                let mut v = self.binds.map.clone();
+                v.sort_by_key(|(k, _)| *k);
+                for (k, c) in v {
+                    self.print(&format!("  {}\t\"{}\"", cvar::key_name(k), c), Tone::Normal);
+                }
+            }
+            "toggleconsole" => {
+                if self.on("con_enable") {
+                    self.shell.console_open = !self.shell.console_open;
+                }
+            }
+            "gamemenu" => self.shell.menu_open = !self.shell.menu_open,
+            "resume" => {
+                self.shell.menu_open = false;
+                self.shell.options = None;
+            }
+            "options" => {
+                self.shell.menu_open = true;
+                let mut dialog = shell::OptionsDialog::new(self);
+                if let Ok(t) = arg(1).parse::<usize>() {
+                    dialog.tab = t.min(4);
+                }
+                self.shell.options = Some(dialog);
+            }
+            "pause" => {
+                let p = !self.sim.paused;
+                self.set_paused(p);
+            }
+            "unpause" => self.set_paused(false),
+            "nextshow" => {
+                let msg = match &mut self.game.world {
+                    Some(w) if w.mode == crate::sim::world::Mode::FreeFlight => {
+                        w.respawn();
+                        "Respawned"
+                    }
+                    Some(w) => {
+                        w.next_maneuver();
+                        "Next manoeuvre"
+                    }
+                    None => {
+                        self.fb.skip_show();
+                        "Next show"
+                    }
+                };
+                if self.in_bind {
+                    self.toast = Some((msg.to_string(), (self.now)()));
+                }
+            }
+            "photomode" => self.toggle_photo(),
+            "smoke" => {
+                if let Some(w) = &mut self.game.world {
+                    w.player_smoke = !w.player_smoke;
+                    let on = w.player_smoke;
+                    if self.in_bind {
+                        self.toast = Some((format!("Smoke {}", if on { "on" } else { "off" }), (self.now)()));
+                    }
+                }
+            }
+            "respawn" => {
+                if let Some(w) = &mut self.game.world {
+                    w.respawn();
+                }
+            }
+            "runway" => match &mut self.game.world {
+                Some(w) if w.mode == crate::sim::world::Mode::FreeFlight => {
+                    w.spawn_on_runway();
+                    self.game.throttle = 0.0;
+                    self.print(
+                        "On the runway: full throttle (Shift), pull back (Down) at 80 m/s.",
+                        Tone::Value,
+                    );
+                }
+                _ => self.print("runway: free flight only (sim_mode flight)", Tone::Warn),
+            },
+            "sim_maneuvers" => {
+                let names: Vec<String> = match &self.game.world {
+                    Some(w) => w.maneuvers.iter().map(|m| m.name.clone()).collect(),
+                    None => crate::sim::pilot::parse(crate::sim::pilot::BUILTIN)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|m| m.name)
+                        .collect(),
+                };
+                for n in names {
+                    self.print(&format!("  {n}"), Tone::Normal);
+                }
+            }
+            "sim_maneuver" => {
+                let name = a[1..].join(" ");
+                let ok = match &mut self.game.world {
+                    Some(w) if w.mode == crate::sim::world::Mode::AirShow => w.fly_maneuver(&name),
+                    _ => false,
+                };
+                if !ok {
+                    self.print(
+                        &format!("sim_maneuver: no manoeuvre \"{name}\" (air show only; see sim_maneuvers)"),
+                        Tone::Warn,
+                    );
+                }
+            }
+            "sim_loadmaneuvers" => self.load_maneuvers(arg(1)),
+            "r_reload_shaders" => {
+                if cfg!(target_arch = "wasm32") {
+                    self.print("r_reload_shaders: desktop builds only", Tone::Warn);
+                } else {
+                    self.reload_shaders = true;
+                }
+            }
+            "newflight" => {
+                let seed = match a.get(1).and_then(|s| s.parse::<u32>().ok()) {
+                    Some(s) => s,
+                    None => {
+                        ((self.now)() as u64)
+                            .wrapping_mul(2654435761)
+                            .wrapping_add(self.seed as u64) as u32
+                            & 0x7fff_ffff
+                    }
+                };
+                self.new_flight(seed);
+                self.print(&format!("New flight, seed {seed}"), Tone::Value);
+                if self.in_bind {
+                    self.toast = Some((format!("New flight (seed {seed})"), (self.now)()));
+                }
+            }
+            "render_tiff" | "screenshot" => {
+                self.tiff_requests += 1;
+                self.fb.key_down(0x54);
+            }
+            "status" => {
+                let t = self.telemetry();
+                let r = &self.fb.gfx.r;
+                let lines = [
+                    format!("seed      {}", self.seed),
+                    format!("aircraft  {} (#{})", t.aircraft, self.fb.current_aircraft()),
+                    format!("show      {} t={:.1}s", t.maneuver, t.show_time),
+                    format!("position  {:.0} {:.0} {:.0}", t.position.x, t.position.y, t.position.z),
+                    format!(
+                        "surface   {}x{}  screen {}x{}",
+                        r.win_x, r.win_y, self.screen.0, self.screen.1
+                    ),
+                    format!("frames    {}  scratch failures {}", self.fb.frames, r.tmp.failures),
+                    format!("paused    {}", self.sim.paused),
+                ];
+                for l in lines {
+                    self.print(&l, Tone::Normal);
+                }
+            }
+            "host_writeconfig" => {
+                self.config_dirty = true;
+                self.print("Config will be saved.", Tone::Dim);
+            }
+            "enhanced" => {
+                let on = match a.get(1) {
+                    Some(v) => v != "0",
+                    None => !self.on("mat_truecolor"),
+                };
+                let v = if on { "1" } else { "0" };
+                self.exec(&format!(
+                    "mat_supersample {}; mat_truecolor {v}; host_hires_clock {v}",
+                    if on { "2x" } else { "off" }
+                ));
+                if self.in_bind {
+                    let msg = format!("Enhanced mode: {}", if on { "On" } else { "Off" });
+                    self.toast = Some((msg, (self.now)()));
+                }
+            }
+            // Retired setting (the engine always uses the screensaver's
+            // back end); ignore it in old config files.
+            "mat_renderer" => {}
+            "quit" | "exit" => {
+                if self.can_quit {
+                    self.quit = true;
+                } else {
+                    self.print("quit: not available in the browser", Tone::Warn);
+                }
+            }
+            _ if self.action_command(&cmd) => {}
+            _ => {
+                if let Some(i) = self.cvar_index(&cmd) {
+                    if a.len() < 2 {
+                        let c = &self.cvars[i];
+                        let def = Cvar {
+                            value: c.default,
+                            ..c.clone()
+                        };
+                        let range = match c.kind {
+                            Kind::Enum(n) => format!(" [{}]", n.join("|")),
+                            Kind::Bool => " [0|1]".to_string(),
+                            _ => {
+                                let (lo, hi) = c.min_max();
+                                format!(" [{lo} .. {hi}]")
+                            }
+                        };
+                        let msg = format!(
+                            "\"{}\" = \"{}\" ( def. \"{}\" ){}\n - {}",
+                            c.name,
+                            c.display(),
+                            def.display(),
+                            range,
+                            c.help
+                        );
+                        self.print(&msg, Tone::Value);
+                    } else {
+                        let v = a[1..].join(" ");
+                        if !self.set(&cmd, &v) {
+                            self.print(&format!("{cmd}: bad value '{v}'"), Tone::Warn);
+                        }
+                    }
+                } else {
+                    self.print(&format!("Unknown command \"{}\"", a[0]), Tone::Warn);
+                }
+            }
+        }
+    }
+
+    /// `sim_loadmaneuvers FILE`: more air-show manoeuvres (desktop).
+    fn load_maneuvers(&mut self, path: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string());
+        #[cfg(target_arch = "wasm32")]
+        let text: Result<String, String> = Err("no file access in the browser".into());
+        let result = text.and_then(|t| match &mut self.game.world {
+            Some(w) => w.load_maneuvers(&t),
+            None => crate::sim::pilot::parse(&t).map(|m| m.len()),
+        });
+        match result {
+            Ok(n) => self.print(&format!("Loaded {n} manoeuvres from {path}"), Tone::Value),
+            Err(e) => self.print(&format!("sim_loadmaneuvers: {path}: {e}"), Tone::Warn),
+        }
+    }
+}
