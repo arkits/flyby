@@ -17,9 +17,14 @@ use std::rc::Rc;
 const W: u32 = 320;
 const H: u32 = 180;
 
-fn gpu() -> Option<Gpu> {
+/// One GPU device at a time: drivers (WARP on Windows CI in particular) do
+/// not all cope with several created and used from parallel test threads.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn gpu() -> Option<(Gpu, std::sync::MutexGuard<'static, ()>)> {
+    let lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     match pollster::block_on(Gpu::new_headless(W, H)) {
-        Ok(g) => Some(g),
+        Ok(g) => Some((g, lock)),
         Err(e) => {
             eprintln!("skipping GPU test: {e}");
             None
@@ -120,7 +125,7 @@ fn sane(px: &[u32]) {
 
 #[test]
 fn classic_show_matches_reference() {
-    let Some(mut g) = gpu() else { return };
+    let Some((mut g, _lock)) = gpu() else { return };
     let px = shot(&mut g, "", 150);
     sane(&px);
     check("classic", &px);
@@ -128,7 +133,7 @@ fn classic_show_matches_reference() {
 
 #[test]
 fn air_show_chase_matches_reference() {
-    let Some(mut g) = gpu() else { return };
+    let Some((mut g, _lock)) = gpu() else { return };
     let px = shot(&mut g, "sim_mode airshow; cam_mode chase", 120);
     sane(&px);
     check("airshow_chase", &px);
@@ -136,7 +141,7 @@ fn air_show_chase_matches_reference() {
 
 #[test]
 fn enhanced_flight_matches_reference() {
-    let Some(mut g) = gpu() else { return };
+    let Some((mut g, _lock)) = gpu() else { return };
     let px = shot(&mut g, "enhanced 1; sim_mode flight; cam_mode tower", 90);
     sane(&px);
     check("enhanced_flight", &px);
@@ -144,7 +149,7 @@ fn enhanced_flight_matches_reference() {
 
 #[test]
 fn capture_is_deterministic() {
-    let Some(mut g) = gpu() else { return };
+    let Some((mut g, _lock)) = gpu() else { return };
     let a = shot(&mut g, "sim_mode flight; cam_mode chase", 60);
     let b = shot(&mut g, "sim_mode flight; cam_mode chase", 60);
     assert!(a == b, "two identical runs render the same pixels");
@@ -152,7 +157,7 @@ fn capture_is_deterministic() {
 
 #[test]
 fn shader_reload_keeps_working_pipelines_on_error() {
-    let Some(mut g) = gpu() else { return };
+    let Some((mut g, _lock)) = gpu() else { return };
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/gpu/shaders");
     g.reload_shaders(&dir).expect("the shipped shaders compile");
     // a broken copy is rejected and the previous pipelines stay
@@ -179,7 +184,7 @@ fn rss_kb() -> Option<u64> {
 /// never submitted: that leaked a frame per loop, gigabytes a second.
 #[test]
 fn presenting_without_a_surface_does_not_leak() {
-    let Some(mut g) = gpu() else { return };
+    let Some((mut g, _lock)) = gpu() else { return };
     let (w, h) = (1280u32, 720u32);
     let px = vec![0x00336699u32; (w * h) as usize];
     g.present_software(&px, w, h);
