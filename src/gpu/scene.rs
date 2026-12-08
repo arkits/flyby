@@ -470,8 +470,13 @@ fn push_band(
 
 /// Clip-from-world for the screensaver's camera (`DrawScreen`'s projection:
 /// `magx = 2 * wid / sqrt 2`, `magy = magx`) on a `w`x`h` view.
-pub fn camera(eye: &PosAtt, w: f64, h: f64) -> ([[f64; 4]; 4], [f64; 3]) {
-    let magx = 2.0 * w / 1.41421356;
+pub fn camera(eye: &PosAtt, w: f64, h: f64, fov_tan: Option<f64>) -> ([[f64; 4]; 4], [f64; 3]) {
+    // the original's projection unless the engine camera sets a field of
+    // view (`tan(horizontal fov / 2)`)
+    let magx = match fov_tan {
+        Some(t) => (w / 2.0) / t,
+        None => 2.0 * w / 1.41421356,
+    };
     let (sx, sy) = (2.0 * magx / w, 2.0 * magx / h);
     // rows of the world->eye rotation: eye coordinates of the world axes
     let ex = rot_g2l(&Point::new(1.0, 0.0, 0.0), &eye.a);
@@ -552,20 +557,25 @@ fn f32m(m: &[[f64; 4]; 4]) -> [[f32; 4]; 4] {
 pub fn build(parts: &SceneParts, field: Option<Rc<FieldMesh>>, w: f64, h: f64, smoke_opacity: f32) -> Scene {
     let draw = parts.draw;
     let mut aircraft = Vec::new();
-    if draw.aircraft {
-        push_srf(&mut aircraft, parts.aircraft, &parts.obj, MAT_METAL);
-    }
-    // shadow: the aircraft flattened onto the ground, fading with height
+    // shadow: each aircraft flattened onto the ground, fading with height
     let mut shadow = Vec::new();
-    if draw.aircraft && draw.sky {
-        let alt = parts.obj.p.y.max(0.0);
-        let a = (0.5 * (1.0 - alt / 600.0)).clamp(0.08, 0.5) as f32;
-        for v in &aircraft {
-            shadow.push(Vertex {
-                pos: [v.pos[0], 0.05, v.pos[2]],
-                normal: [0.0, 1.0, 0.0],
-                color: [0.0, 0.0, 0.0, a],
-            });
+    if draw.aircraft {
+        for (srf, pa) in &parts.aircraft {
+            let start = aircraft.len();
+            push_srf(&mut aircraft, srf, pa, MAT_METAL);
+            if draw.sky {
+                let alt = pa.p.y.max(0.0);
+                let a = (0.5 * (1.0 - alt / 600.0)).clamp(0.0, 0.5) as f32;
+                if alt < 900.0 {
+                    for v in &aircraft[start..] {
+                        shadow.push(Vertex {
+                            pos: [v.pos[0], 0.05, v.pos[2]],
+                            normal: [0.0, 1.0, 0.0],
+                            color: [0.0, 0.0, 0.0, a.max(0.04)],
+                        });
+                    }
+                }
+            }
         }
     }
     let mut grid = Vec::new();
@@ -592,20 +602,14 @@ pub fn build(parts: &SceneParts, field: Option<Rc<FieldMesh>>, w: f64, h: f64, s
         }
     }
     let mut smoke = Vec::new();
-    if draw.smoke {
-        push_smoke(
-            &mut smoke,
-            parts.smoke.0,
-            parts.smoke.1,
-            parts.time,
-            &parts.eye.p,
-            smoke_opacity,
-        );
+    for (cla, inst, vapor) in &parts.smokes {
+        if *vapor && draw.vapor {
+            push_smoke(&mut smoke, cla, inst, parts.time, &parts.eye.p, 0.6);
+        } else if !*vapor && draw.smoke {
+            push_smoke(&mut smoke, cla, inst, parts.time, &parts.eye.p, smoke_opacity);
+        }
     }
-    if draw.vapor {
-        push_smoke(&mut smoke, parts.vapor.0, parts.vapor.1, parts.time, &parts.eye.p, 0.6);
-    }
-    let (vp, e) = camera(&parts.eye, w, h);
+    let (vp, e) = camera(&parts.eye, w, h, parts.fov_tan);
     let (gnd, sky) = parts.field.map(|f| f.ground_sky()).unwrap_or((BI_BLACK, BI_BLACK));
     Scene {
         field: if draw.field { field } else { None },
@@ -672,7 +676,7 @@ mod tests {
             p: Point::new(10.0, 130.0, -200.0),
             a: Angle { h: 1234, p: -567, b: 0 },
         };
-        let (m, _) = camera(&eye, 640.0, 480.0);
+        let (m, _) = camera(&eye, 640.0, 480.0, None);
         let m = f32m(&m);
         let world = Point::new(40.0, 120.0, 150.0);
         let local = conv_g2l(&world, &make_axis(&eye));

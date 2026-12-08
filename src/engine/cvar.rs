@@ -189,6 +189,53 @@ pub fn registry() -> Vec<Cvar> {
         c("r_drawaircraft", Kind::Bool, 1.0, "Draw the aircraft"),
         c("r_drawsmoke", Kind::Bool, 1.0, "Draw the smoke trail"),
         c("r_drawvapor", Kind::Bool, 1.0, "Draw wing-tip vapour trails"),
+        // Game
+        c(
+            "sim_mode",
+            Kind::Enum(crate::engine::game::SIM_MODES),
+            0.0,
+            "classic: the original show; airshow: an AI display team flies; flight: you fly",
+        ),
+        c(
+            "sim_aircraft",
+            Kind::Enum(crate::engine::game::AIRCRAFT_CHOICES),
+            0.0,
+            "Aircraft for the air show and free flight (random = a new one each flight)",
+        ),
+        c(
+            "sim_formation",
+            Kind::Int(0, 5),
+            3.0,
+            "Wingmen flying in formation with the air-show leader",
+        ),
+        c(
+            "cam_mode",
+            Kind::Enum(crate::sim::camera::MODES),
+            0.0,
+            "Camera: tower (the original view), chase, cockpit, orbit, free, director",
+        ),
+        c(
+            "cam_fov",
+            Kind::Float(0.0, 110.0),
+            0.0,
+            "Camera field of view in degrees (0 = the camera's own)",
+        ),
+        c(
+            "mat_dof_focus",
+            Kind::Float(0.0, 5000.0),
+            0.0,
+            "Manual focus distance in metres (0 = autofocus)",
+        ),
+        // Controls
+        c(
+            "m_sensitivity",
+            Kind::Float(0.1, 5.0),
+            1.0,
+            "Mouse / right-stick camera sensitivity",
+        ),
+        c("joy_deadzone", Kind::Float(0.0, 0.5), 0.12, "Gamepad stick dead zone"),
+        c("joy_invert", Kind::Bool, 0.0, "Invert the gamepad's pitch axis"),
+        c("hud_flight", Kind::Bool, 1.0, "Flight HUD when you fly"),
         // Simulation
         c(
             "smoke_style",
@@ -386,7 +433,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("Toggle performance graph", "incrementvar cl_showperf 0 2 1", "G"),
     ("Toggle telemetry HUD", "toggle hud_telemetry", "H"),
     ("Toggle smoke", "toggle r_drawsmoke", "K"),
-    ("Toggle vapour trails", "toggle r_drawvapor", "V"),
+    ("Toggle vapour trails", "toggle r_drawvapor", "J"),
     ("Smoke: ribbon", "smoke_style ribbon", "1"),
     ("Smoke: solid", "smoke_style solid", "2"),
     ("Smoke: wire", "smoke_style wire", "3"),
@@ -397,8 +444,31 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("Normal speed", "host_timescale 1", "BACKSPACE"),
     ("Cycle colour mode", "incrementvar mat_colormode 0 4 1", "M"),
     ("Toggle scanlines", "toggle mat_scanlines", "L"),
-    ("Toggle enhanced mode", "enhanced", "E"),
+    ("Toggle enhanced mode", "enhanced", "F6"),
     ("Toggle GPU / software renderer", "incrementvar r_renderer 0 1 1", "R"),
+    ("Cycle game mode", "incrementvar sim_mode 0 2 1", "F3"),
+    ("Cycle camera", "incrementvar cam_mode 0 5 1", "V"),
+    ("Photo mode", "photomode", "O"),
+    ("Pitch up (stick back)", "+pitchup", "DOWNARROW"),
+    ("Pitch down (stick forward)", "+pitchdown", "UPARROW"),
+    ("Roll left", "+rollleft", "LEFTARROW"),
+    ("Roll right", "+rollright", "RIGHTARROW"),
+    ("Rudder left", "+yawleft", "Q"),
+    ("Rudder right", "+yawright", "E"),
+    ("Throttle up", "+throttleup", "SHIFT"),
+    ("Throttle down", "+throttledown", "Z"),
+    ("Brakes / airbrake", "+brake", "B"),
+    ("Smoke on / off", "smoke", "SPACE"),
+];
+
+/// Second keys for some actions (W/S/A/D fly like the arrow keys).
+pub const EXTRA_BINDS: &[(&str, &str)] = &[
+    ("W", "+pitchdown"),
+    ("S", "+pitchup"),
+    ("A", "+rollleft"),
+    ("D", "+rollright"),
+    ("PGUP", "+throttleup"),
+    ("PGDN", "+throttledown"),
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -410,6 +480,11 @@ impl Binds {
     pub fn defaults() -> Self {
         let mut b = Binds::default();
         for (_, cmd, key) in ACTIONS {
+            if let Some(vk) = key_from_name(key) {
+                b.set(vk, cmd);
+            }
+        }
+        for (key, cmd) in EXTRA_BINDS {
             if let Some(vk) = key_from_name(key) {
                 b.set(vk, cmd);
             }

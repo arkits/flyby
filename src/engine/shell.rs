@@ -22,7 +22,24 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("binddefaults", "Restore the default key bindings"),
     ("key_listboundkeys", "List key bindings"),
     ("pause / unpause", "Freeze the simulation clock"),
-    ("nextshow", "Skip to the next aircraft and maneuver"),
+    ("nextshow", "Next show / manoeuvre (free flight: respawn)"),
+    (
+        "sim_mode classic|airshow|flight",
+        "The original show, an AI air show, or fly yourself",
+    ),
+    ("cam_mode <camera>", "tower, chase, cockpit, orbit, free, director"),
+    ("photomode", "Pause and frame a shot (orbit camera, lens settings)"),
+    ("smoke", "Smoke on / off (free flight)"),
+    (
+        "runway / respawn",
+        "Start on the runway / back in the air (free flight)",
+    ),
+    (
+        "sim_maneuvers / sim_maneuver <name>",
+        "List / fly an air-show manoeuvre",
+    ),
+    ("sim_loadmaneuvers <file>", "Load more manoeuvres (desktop)"),
+    ("+pitchup, +rollleft, ...", "Held flight controls (bind keys to them)"),
     ("newflight [seed]", "Restart with a new random seed"),
     (
         "enhanced [0|1]",
@@ -66,6 +83,13 @@ const COMMAND_NAMES: &[&str] = &[
     "clear",
     "host_writeconfig",
     "quit",
+    "photomode",
+    "smoke",
+    "respawn",
+    "runway",
+    "sim_maneuvers",
+    "sim_maneuver",
+    "sim_loadmaneuvers",
 ];
 
 /// Human-readable name of a cvar (notifications).
@@ -104,6 +128,16 @@ pub fn cvar_label(name: &str) -> &'static str {
         "hud_hints" => "Key hints",
         "ui_scale" => "UI scale",
         "con_enable" => "Developer console",
+        "sim_mode" => "Game mode",
+        "sim_aircraft" => "Aircraft",
+        "sim_formation" => "Formation",
+        "cam_mode" => "Camera",
+        "cam_fov" => "Field of view",
+        "mat_dof_focus" => "Focus distance",
+        "m_sensitivity" => "Camera sensitivity",
+        "joy_deadzone" => "Stick dead zone",
+        "joy_invert" => "Invert pitch",
+        "hud_flight" => "Flight HUD",
         _ => "Setting",
     }
 }
@@ -115,6 +149,13 @@ const FILTER_NAMES: &[&str] = &["Nearest (sharp pixels)", "Bilinear (smooth)"];
 const COLOR_NAMES: &[&str] = &["Normal", "Monochrome", "Sepia", "Night vision", "Amber CRT"];
 const SMOKE_NAMES: &[&str] = &["Ribbon (as shipped)", "Solid", "Wire", "Trail"];
 const FPS_NAMES: &[&str] = &["Off", "FPS", "FPS + frame times"];
+const MODE_NAMES: &[&str] = &[
+    "Classic show (the original)",
+    "Air show (AI display team)",
+    "Free flight (you fly)",
+];
+const CAM_NAMES: &[&str] = &["Tower", "Chase", "Cockpit", "Orbit", "Free camera", "Director"];
+const FORMATION_NAMES: &[&str] = &["Solo", "Pair", "Vic of three", "Diamond", "Five-ship", "Six-ship"];
 const PERF_NAMES: &[&str] = &["Off", "Compact", "Detailed"];
 const FPSMAX_NAMES: &[&str] = &[
     "Unlimited (display rate)",
@@ -137,6 +178,11 @@ pub fn cvar_pretty(c: &Cvar) -> String {
         "r_renderer" => pick(RENDERER_NAMES),
         "mat_colormode" => pick(COLOR_NAMES),
         "smoke_style" => pick(SMOKE_NAMES),
+        "sim_mode" => pick(MODE_NAMES),
+        "cam_mode" => pick(CAM_NAMES),
+        "sim_formation" => pick(FORMATION_NAMES),
+        "cam_fov" if c.value <= 0.0 => "Auto".to_string(),
+        "mat_dof_focus" if c.value <= 0.0 => "Auto".to_string(),
         "cl_showfps" => pick(FPS_NAMES),
         "cl_showperf" => pick(PERF_NAMES),
         "host_timescale" => format!("{:.2}x", c.value),
@@ -382,6 +428,9 @@ pub struct Shell {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuAction {
     Resume,
+    AirShow,
+    FreeFlight,
+    Classic,
     NewFlight,
     Options,
     Console,
@@ -452,8 +501,16 @@ impl Shell {
 
         // HUD (under the menus)
         let hud_t = 1.0 - menu_t;
-        if hud_t > 0.0 {
+        let photo = e.photo_mode();
+        if hud_t > 0.0 && photo {
             ui.c.opacity = hud_t;
+            self.draw_photo(ui, e, cmds);
+            ui.c.opacity = 1.0;
+        } else if hud_t > 0.0 {
+            ui.c.opacity = hud_t;
+            if e.game.flight.player && e.on("hud_flight") {
+                draw_flight_hud(ui, e, now);
+            }
             if e.on("hud_telemetry") {
                 draw_telemetry(ui, e);
             }
@@ -518,11 +575,19 @@ impl Shell {
         let size = FONT_MENU;
         let modal = self.options.is_none() && !self.console_open;
         let resume = if self.started { "RESUME FLIGHT" } else { "START FLIGHT" };
-        let mut items: Vec<(MenuAction, &str)> = vec![
-            (MenuAction::Resume, resume),
-            (MenuAction::NewFlight, "NEW FLIGHT"),
-            (MenuAction::Options, "OPTIONS"),
-        ];
+        let mut items: Vec<(MenuAction, &str)> = vec![(MenuAction::Resume, resume)];
+        let mode = e.sim_mode();
+        for (m, action, label) in [
+            (1, MenuAction::AirShow, "AIR SHOW"),
+            (2, MenuAction::FreeFlight, "FREE FLIGHT"),
+            (0, MenuAction::Classic, "CLASSIC SHOW"),
+        ] {
+            if m != mode {
+                items.push((action, label));
+            }
+        }
+        items.push((MenuAction::NewFlight, "NEW FLIGHT"));
+        items.push((MenuAction::Options, "OPTIONS"));
         if e.on("con_enable") {
             items.push((MenuAction::Console, "DEVELOPER CONSOLE"));
         }
@@ -553,6 +618,16 @@ impl Shell {
                         self.started = true;
                         cmds.push("newflight; resume".into());
                     }
+                    MenuAction::AirShow | MenuAction::FreeFlight | MenuAction::Classic => {
+                        self.started = true;
+                        let m = match action {
+                            MenuAction::AirShow => "airshow",
+                            MenuAction::FreeFlight => "flight",
+                            _ => "classic",
+                        };
+                        cmds.push(format!("sim_mode {m}; resume"));
+                        self.hints_from = Some(f64::MIN);
+                    }
                     MenuAction::Options => cmds.push("options".into()),
                     MenuAction::Console => self.console_open = true,
                     MenuAction::Tiff => cmds.push("render_tiff".into()),
@@ -563,8 +638,15 @@ impl Shell {
         }
 
         // Footer
-        let t = e.fb.telemetry();
-        let foot = format!("seed {}   ·   {}   ·   {}", e.seed, t.aircraft, t.maneuver);
+        let t = e.telemetry();
+        let mode = MODE_NAMES
+            .get(e.sim_mode())
+            .copied()
+            .unwrap_or("")
+            .split(" (")
+            .next()
+            .unwrap_or("");
+        let foot = format!("{mode}   ·   seed {}   ·   {}   ·   {}", e.seed, t.aircraft, t.maneuver);
         let fw = ui.c.measure(&foot, Face::Regular, FONT_SMALL);
         ui.text(w - fw - 16.0, h - 24.0, &foot, FONT_SMALL, Rgba(200, 200, 200, 140));
     }
@@ -944,14 +1026,34 @@ fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
 }
 
 fn page_sim(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect, cmds: &mut Vec<String>) {
-    let g1 = Rect::new(r.x, r.y, r.w, 112.0);
+    let g0 = Rect::new(r.x, r.y, r.w, 172.0);
+    group(ui, g0, "Game");
+    let ir = Rect::new(g0.x + 16.0, g0.y + 24.0, g0.w - 32.0, g0.h);
+    combo_row(ui, o, ir, ir.y, "Mode", "sim_mode", MODE_NAMES);
+    let aircraft: Vec<&str> = crate::engine::game::AIRCRAFT_CHOICES
+        .iter()
+        .map(|n| if *n == "random" { "Random" } else { n })
+        .collect();
+    combo_row(ui, o, ir, ir.y + 36.0, "Aircraft", "sim_aircraft", &aircraft);
+    combo_row(
+        ui,
+        o,
+        ir,
+        ir.y + 72.0,
+        "Air-show formation",
+        "sim_formation",
+        FORMATION_NAMES,
+    );
+    combo_row(ui, o, ir, ir.y + 108.0, "Camera", "cam_mode", CAM_NAMES);
+
+    let g1 = Rect::new(r.x, g0.bottom() + 14.0, r.w, 96.0);
     group(ui, g1, "Smoke");
     let ir = Rect::new(g1.x + 16.0, g1.y + 24.0, g1.w - 32.0, g1.h);
     combo_row(ui, o, ir, ir.y, "Smoke style", "smoke_style", SMOKE_NAMES);
-    check_row(ui, o, ir.x, ir.y + 40.0, "Smoke trail", "r_drawsmoke");
-    check_row(ui, o, ir.x + 190.0, ir.y + 40.0, "Wing-tip vapour", "r_drawvapor");
+    check_row(ui, o, ir.x, ir.y + 38.0, "Smoke trail", "r_drawsmoke");
+    check_row(ui, o, ir.x + 190.0, ir.y + 38.0, "Wing-tip vapour", "r_drawvapor");
 
-    let mut y = g1.bottom() + 20.0;
+    let mut y = g1.bottom() + 16.0;
     slider_row(
         ui,
         o,
@@ -964,23 +1066,20 @@ fn page_sim(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect, cmds: &mut 
         0.25,
         &|v| format!("{v:.2}x"),
     );
-    y += 34.0;
+    y += 32.0;
     check_row(
         ui,
         o,
         r.x,
         y,
-        "High-resolution clock (smoother motion on fast displays)",
+        "High-resolution clock (classic show: smoother motion)",
         "host_hires_clock",
     );
-    y += 36.0;
-
-    let g2 = Rect::new(r.x, y, r.w, 92.0);
-    group(ui, g2, "Flight");
-    let t = e.fb.telemetry();
+    y += 34.0;
+    let t = e.telemetry();
     ui.text(
-        g2.x + 16.0,
-        g2.y + 24.0,
+        r.x,
+        y,
         &format!(
             "Seed {}   ·   {}   ·   {}   ·   {:.1} s",
             e.seed, t.aircraft, t.maneuver, t.show_time
@@ -988,19 +1087,28 @@ fn page_sim(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect, cmds: &mut 
         FONT_NORMAL,
         OFF_WHITE,
     );
-    let by = g2.y + 52.0;
-    let mut bx = g2.x + 16.0;
-    if ui.button(id("sim-next"), Rect::new(bx, by, 110.0, 26.0), "Next show", true) {
+    let by = y + 22.0;
+    let mut bx = r.x;
+    let next = match e.sim_mode() {
+        1 => "Next manoeuvre",
+        2 => "Respawn",
+        _ => "Next show",
+    };
+    if ui.button(id("sim-next"), Rect::new(bx, by, 128.0, 26.0), next, true) {
         cmds.push("nextshow".into());
     }
-    bx += 118.0;
+    bx += 136.0;
     if ui.button(id("sim-new"), Rect::new(bx, by, 110.0, 26.0), "New flight", true) {
         cmds.push("newflight".into());
     }
     bx += 118.0;
     let pl = if e.paused() { "Resume" } else { "Pause" };
-    if ui.button(id("sim-pause"), Rect::new(bx, by, 110.0, 26.0), pl, true) {
+    if ui.button(id("sim-pause"), Rect::new(bx, by, 96.0, 26.0), pl, true) {
         cmds.push("pause".into());
+    }
+    bx += 104.0;
+    if e.sim_mode() == 2 && ui.button(id("sim-runway"), Rect::new(bx, by, 110.0, 26.0), "Runway start", true) {
+        cmds.push("runway".into());
     }
 }
 
@@ -1019,6 +1127,37 @@ fn page_hud(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     check_row(ui, o, r.x, y, "Show key hints", "hud_hints");
     y += 30.0;
     check_row(ui, o, r.x, y, "Enable developer console (~)", "con_enable");
+    y += 30.0;
+    check_row(ui, o, r.x, y, "Flight HUD when you fly", "hud_flight");
+
+    let g = Rect::new(r.x, y + 40.0, r.w, 122.0);
+    group(ui, g, "Mouse and gamepad");
+    let ir = Rect::new(g.x + 16.0, g.y + 24.0, g.w - 32.0, g.h);
+    slider_row(
+        ui,
+        o,
+        ir,
+        ir.y,
+        "Camera sensitivity",
+        "m_sensitivity",
+        0.1,
+        5.0,
+        0.1,
+        &|v| format!("{v:.1}"),
+    );
+    slider_row(
+        ui,
+        o,
+        ir,
+        ir.y + 32.0,
+        "Stick dead zone",
+        "joy_deadzone",
+        0.0,
+        0.5,
+        0.01,
+        &|v| format!("{:.0}%", v * 100.0),
+    );
+    check_row(ui, o, ir.x, ir.y + 66.0, "Invert gamepad pitch", "joy_invert");
 }
 
 fn page_keyboard(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
@@ -1106,7 +1245,7 @@ fn hud_box(ui: &mut Ui, x: f32, y: f32, label: &str, value: &str, min_w: f32) ->
 
 fn draw_telemetry(ui: &mut Ui, e: &Engine) {
     let (w, h) = ui.c.size();
-    let t = e.fb.telemetry();
+    let t = e.telemetry();
     let y = h - 50.0 - 18.0;
     let mut x = 18.0;
     x += hud_box(ui, x, y, "ALT", &format!("{:.0}", t.position.y), 118.0) + 14.0;
@@ -1129,6 +1268,251 @@ fn draw_telemetry(ui: &mut Ui, e: &Engine) {
     let aw = ui.c.measure(&s, Face::Bold, 9.5);
     ui.c.fill_round(Rect::new(w - aw - 18.0 - 24.0, y - 28.0, aw + 24.0, 20.0), 5.0, HUD_BG);
     ui.c.text(w - aw - 18.0 - 12.0, y - 24.0, &s, Face::Bold, 9.5, HUD_YELLOW_DIM);
+}
+
+/// Project a world direction into UI coordinates (None if behind).
+fn project_dir(ui: &Ui, v: &crate::sim::camera::View, d: crate::sim::math::V3) -> Option<(f32, f32)> {
+    let (w, h) = ui.c.size();
+    let l = v.att.to_body(d);
+    if l.z <= 0.05 {
+        return None;
+    }
+    let mag = (w as f64 / 2.0) / libm::tan((v.fov * 0.5).to_radians());
+    Some((
+        (w as f64 / 2.0 + l.x / l.z * mag) as f32,
+        (h as f64 / 2.0 - l.y / l.z * mag) as f32,
+    ))
+}
+
+/// The flight HUD: pitch ladder and flight-path marker (cockpit and chase
+/// views), airspeed, altitude, heading, throttle, g and warnings.
+fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
+    use crate::sim::math::v3;
+    let f = e.game.flight;
+    let (w, h) = ui.c.size();
+    let green = HUD_YELLOW;
+    let dim = HUD_YELLOW_DIM;
+    let cam = e.get("cam_mode") as usize;
+    if let (Some(v), true) = (e.game.view, cam == 1 || cam == 2) {
+        // pitch ladder around the nose
+        let hd = f.heading.to_radians();
+        let right = v3(libm::cos(hd), 0.0, -libm::sin(hd));
+        let c = (w / 2.0, h / 2.0);
+        let clip = Rect::new(c.0 - w * 0.22, c.1 - h * 0.3, w * 0.44, h * 0.6);
+        ui.c.set_clip(Some(clip));
+        let mut p = -90i32;
+        while p <= 90 {
+            if (p as f64 - f.pitch).abs() < 30.0 {
+                let pr = (p as f64).to_radians();
+                let d = v3(
+                    libm::sin(hd) * libm::cos(pr),
+                    libm::sin(pr),
+                    libm::cos(hd) * libm::cos(pr),
+                );
+                let half = if p == 0 { 0.16 } else { 0.07 };
+                let gap = if p == 0 { 0.0 } else { 0.025 };
+                for side in [-1.0, 1.0] {
+                    let a = project_dir(ui, &v, d + right * (side * gap));
+                    let b = project_dir(ui, &v, d + right * (side * half));
+                    if let (Some(a), Some(b)) = (a, b) {
+                        ui.c.line(a, b, 1.6, if p < 0 { dim } else { green });
+                        if p != 0 && side > 0.0 {
+                            ui.c.text(b.0 + 4.0, b.1 - 6.0, &format!("{}", p.abs()), Face::Bold, 9.5, dim);
+                        }
+                    }
+                }
+            }
+            p += 10;
+        }
+        ui.c.set_clip(None);
+        // flight-path marker
+        if let Some((x, y)) = project_dir(ui, &v, f.vel_dir) {
+            let r = 6.0;
+            let n = 14;
+            for i in 0..n {
+                let a0 = i as f32 / n as f32 * std::f32::consts::TAU;
+                let a1 = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
+                ui.c.line(
+                    (x + r * a0.cos(), y + r * a0.sin()),
+                    (x + r * a1.cos(), y + r * a1.sin()),
+                    1.6,
+                    green,
+                );
+            }
+            ui.c.line((x - r - 9.0, y), (x - r, y), 1.6, green);
+            ui.c.line((x + r, y), (x + r + 9.0, y), 1.6, green);
+            ui.c.line((x, y - r), (x, y - r - 6.0), 1.6, green);
+        }
+        // boresight
+        if let Some((x, y)) = project_dir(ui, &v, f.nose.f) {
+            ui.c.line((x - 12.0, y), (x - 5.0, y + 5.0), 1.4, dim);
+            ui.c.line((x - 5.0, y + 5.0), (x, y), 1.4, dim);
+            ui.c.line((x, y), (x + 5.0, y + 5.0), 1.4, dim);
+            ui.c.line((x + 5.0, y + 5.0), (x + 12.0, y), 1.4, dim);
+        }
+    }
+    // airspeed (left) and altitude (right)
+    let y = h / 2.0 - 25.0;
+    hud_box(ui, 18.0, y, "KM/H", &format!("{:.0}", f.speed * 3.6), 120.0);
+    let alt = format!("{:.0}", f.alt.max(0.0));
+    let aw = ui.c.measure(&alt, Face::Bold, 30.0).max(60.0) + 60.0;
+    hud_box(ui, w - aw - 18.0, y, "ALT M", &alt, aw);
+    ui.c.text(
+        w - aw - 18.0 + 12.0,
+        y + 54.0,
+        &format!("VS {:+.0} m/s", f.climb),
+        Face::Bold,
+        9.5,
+        dim,
+    );
+    // heading (top)
+    let hdg = format!("{:03.0}", f.heading.round() % 360.0);
+    let hw = ui.c.measure(&hdg, Face::Bold, 22.0) + 24.0;
+    ui.c.fill_round(Rect::new((w - hw) / 2.0, 14.0, hw, 34.0), 6.0, HUD_BG);
+    ui.c.text_glow((w - hw) / 2.0 + 12.0, 18.0, &hdg, Face::Bold, 22.0, green, HUD_GLOW);
+    // throttle, g, angle of attack (bottom left)
+    let by = h - 50.0 - 18.0 - if e.on("hud_telemetry") { 64.0 } else { 0.0 };
+    let mut x = 18.0;
+    x += hud_box(ui, x, by, "THR", &format!("{:.0}%", f.throttle * 100.0), 104.0) + 12.0;
+    x += hud_box(ui, x, by, "G", &format!("{:.1}", f.nz), 90.0) + 12.0;
+    hud_box(ui, x, by, "AOA", &format!("{:.0}", f.alpha.to_degrees()), 96.0);
+    // warnings
+    let blink = (now / 300.0) as i64 % 2 == 0;
+    let mut warn = Vec::new();
+    if f.stalled {
+        warn.push("STALL");
+    }
+    let impact = if f.climb < -1.0 { f.alt / -f.climb } else { f64::MAX };
+    if !f.on_ground && (impact < 6.0 || (f.alt < 60.0 && f.climb < -5.0)) {
+        warn.push("PULL UP");
+    }
+    for (i, t) in warn.iter().enumerate() {
+        if blink {
+            let tw = ui.c.measure(t, Face::Bold, 26.0);
+            ui.c.text_glow(
+                (w - tw) / 2.0,
+                h * 0.64 + i as f32 * 34.0,
+                t,
+                Face::Bold,
+                26.0,
+                HUD_RED,
+                Rgba(255, 0, 0, 60),
+            );
+        }
+    }
+    let mut tags = Vec::new();
+    if f.smoke {
+        tags.push("SMOKE");
+    }
+    if f.on_ground {
+        tags.push("GEAR DOWN");
+    }
+    let mut tx = w - 18.0;
+    for t in tags {
+        let tw = ui.c.measure(t, Face::Bold, 10.5) + 20.0;
+        tx -= tw;
+        ui.c.fill_round(Rect::new(tx, by + 26.0, tw, 24.0), 5.0, HUD_BG);
+        ui.c.text(tx + 10.0, by + 31.0, t, Face::Bold, 10.5, green);
+        tx -= 8.0;
+    }
+}
+
+impl Shell {
+    /// Photo mode: lens and camera controls along the bottom (they hide
+    /// while the pointer is away from them).
+    fn draw_photo(&mut self, ui: &mut Ui, e: &Engine, cmds: &mut Vec<String>) {
+        let (w, h) = ui.c.size();
+        let pw = 640.0f32.min(w - 24.0);
+        let ph = 128.0;
+        let r = Rect::new((w - pw) / 2.0, h - ph - 16.0, pw, ph);
+        let near = ui.s.ptr.pos.1 > h - ph - 90.0 || ui.s.active.is_some();
+        let t = ui.s.anim(id("photo-panel"), near, 8.0);
+        let title = "PHOTO MODE   ·   drag to orbit   ·   wheel to zoom   ·   Esc to finish";
+        let tw = ui.c.measure(title, Face::Bold, 11.0);
+        ui.c.fill_round(Rect::new((w - tw) / 2.0 - 14.0, 14.0, tw + 28.0, 28.0), 6.0, HUD_BG);
+        ui.c.text((w - tw) / 2.0, 20.0, title, Face::Bold, 11.0, OFF_WHITE);
+        if t <= 0.01 {
+            return;
+        }
+        let saved = ui.c.opacity;
+        ui.c.opacity = saved * t;
+        ui.c.fill_round(r, 8.0, Rgba(20, 20, 20, 200));
+        let col = |i: usize| r.x + 16.0 + i as f32 * (pw - 32.0) / 2.0;
+        let sw = (pw - 32.0) / 2.0 - 150.0;
+        let mut row = |ui: &mut Ui,
+                       i: usize,
+                       y: f32,
+                       label: &str,
+                       name: &str,
+                       lo: f64,
+                       hi: f64,
+                       step: f64,
+                       fmt: &dyn Fn(f64) -> String| {
+            let x = col(i);
+            ui.text(x, y + 4.0, label, FONT_NORMAL, OFF_WHITE);
+            let mut v = e.get(name);
+            if ui.slider(
+                id(name).wrapping_add(7),
+                Rect::new(x + 86.0, y + 2.0, sw, 22.0),
+                lo,
+                hi,
+                step,
+                &mut v,
+            ) {
+                cmds.push(format!("{name} {v}"));
+            }
+            ui.text(x + 92.0 + sw, y + 4.0, &fmt(v), FONT_NORMAL, WHITE);
+        };
+        let y0 = r.y + 14.0;
+        row(ui, 0, y0, "Aperture", "mat_dof_aperture", 0.2, 4.0, 0.05, &|v| {
+            format!("f/{:.1}", 2.8 / v)
+        });
+        row(ui, 1, y0, "Exposure", "mat_exposure", 0.25, 4.0, 0.05, &|v| {
+            format!("{:+.1} EV", libm::log2(v))
+        });
+        row(ui, 0, y0 + 32.0, "Focus", "mat_dof_focus", 0.0, 1500.0, 5.0, &|v| {
+            if v <= 0.0 {
+                "Auto".into()
+            } else {
+                format!("{v:.0} m")
+            }
+        });
+        row(ui, 1, y0 + 32.0, "Lens", "cam_fov", 0.0, 100.0, 1.0, &|v| {
+            if v <= 0.0 {
+                "Auto".into()
+            } else {
+                // 35 mm equivalent focal length
+                format!("{:.0} mm", 18.0 / libm::tan((v * 0.5).to_radians()))
+            }
+        });
+        let by = y0 + 70.0;
+        let mut dof = e.on("mat_dof");
+        if ui.checkbox(id("photo-dof"), col(0), by + 4.0, "Depth of field", &mut dof) {
+            cmds.push(format!("mat_dof {}", dof as i32));
+        }
+        let cam = e.get("cam_mode") as usize;
+        let mut bx = col(1);
+        for (label, c) in [("Orbit", 3usize), ("Free", 4)] {
+            let lbl = if cam == c {
+                format!("[{label}]")
+            } else {
+                label.to_string()
+            };
+            if ui.button(id(label).wrapping_add(99), Rect::new(bx, by, 78.0, 26.0), &lbl, true) {
+                cmds.push(format!("cam_mode {c}"));
+            }
+            bx += 86.0;
+        }
+        if ui.button(
+            id("photo-done"),
+            Rect::new(r.right() - 16.0 - 90.0, by, 90.0, 26.0),
+            "Done",
+            true,
+        ) {
+            cmds.push("photomode".into());
+        }
+        ui.c.opacity = saved;
+    }
 }
 
 fn draw_toast(ui: &mut Ui, e: &Engine, now: f64) {
@@ -1183,15 +1567,34 @@ fn draw_hints(ui: &mut Ui, e: &Engine) {
     if e.on("con_enable") {
         items.push(("`".into(), "Console"));
     }
-    for (cmd, what) in [
-        ("incrementvar cl_showfps 0 2 1", "FPS"),
-        ("incrementvar cl_showperf 0 2 1", "Graph"),
-        ("incrementvar smoke_style 0 3 1", "Smoke"),
-        ("pause", "Pause"),
-        ("nextshow", "Next"),
-        ("render_tiff", "TIFF"),
-    ] {
+    let list: &[(&str, &str)] = match e.sim_mode() {
+        2 => &[
+            ("+pitchdown", "Fly"),
+            ("+throttleup", "Throttle"),
+            ("smoke", "Smoke"),
+            ("incrementvar cam_mode 0 5 1", "Camera"),
+            ("photomode", "Photo"),
+            ("nextshow", "Respawn"),
+        ],
+        1 => &[
+            ("incrementvar cam_mode 0 5 1", "Camera"),
+            ("photomode", "Photo"),
+            ("nextshow", "Next"),
+            ("pause", "Pause"),
+            ("incrementvar sim_mode 0 2 1", "Mode"),
+        ],
+        _ => &[
+            ("incrementvar cl_showfps 0 2 1", "FPS"),
+            ("incrementvar smoke_style 0 3 1", "Smoke"),
+            ("incrementvar cam_mode 0 5 1", "Camera"),
+            ("pause", "Pause"),
+            ("nextshow", "Next"),
+            ("incrementvar sim_mode 0 2 1", "Mode"),
+        ],
+    };
+    for (cmd, what) in list {
         if let Some(k) = key(cmd) {
+            let k = if *cmd == "+pitchdown" { "ARROWS".to_string() } else { k };
             items.push((k, what));
         }
     }
@@ -1337,7 +1740,7 @@ fn draw_perf(ui: &mut Ui, e: &Engine) {
             },
             OFF_WHITE,
         );
-        let t = e.fb.telemetry();
+        let t = e.telemetry();
         line(
             ui,
             &mut y,

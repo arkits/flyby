@@ -39,6 +39,8 @@ bytemuck = { version = "1", features = ["derive"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 winit = "0.30"
 pollster = "0.4"
+# Gamepads (XInput, IOKit, evdev).
+gilrs = "0.11"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # WebGPU where available, WebGL2 otherwise.

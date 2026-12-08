@@ -11,6 +11,7 @@
 //! original framebuffer.
 
 pub mod cvar;
+pub mod game;
 pub mod metrics;
 pub mod post;
 mod shell;
@@ -36,6 +37,12 @@ pub struct Input {
     pub keys: Vec<u32>,
     /// Typed characters.
     pub text: String,
+    /// Keys released (ends `+` commands such as `+pitchup`).
+    pub keys_up: Vec<u32>,
+    /// The window lost focus: release every held key.
+    pub focus_lost: bool,
+    /// The first connected gamepad.
+    pub pad: Option<game::Pad>,
 }
 
 /// The simulation's `clock()`: host wall time scaled by `host_timescale`
@@ -128,6 +135,8 @@ pub struct Engine {
     field_gen: u64,
     /// Downsampled frame when supersampling.
     ss_buf: Vec<u32>,
+    /// The simulator: world, cameras, flight controls, photo mode.
+    pub game: game::Game,
     /// GPU mode: the size of the UI overlay in `out` and the box the UI
     /// drew last frame (only that part needs clearing), or None when `out`
     /// is not a valid overlay.
@@ -178,6 +187,7 @@ impl Engine {
             field_mesh: None,
             field_gen: 0,
             ss_buf: Vec::new(),
+            game: game::Game::default(),
             overlay_prev: None,
             overlay_dirty: None,
         };
@@ -213,7 +223,11 @@ impl Engine {
 
     /// True while a menu or console wants the mouse cursor visible.
     pub fn wants_cursor(&self) -> bool {
-        self.shell.menu_open || self.shell.options.is_some() || self.shell.console_open
+        self.shell.menu_open
+            || self.shell.options.is_some()
+            || self.shell.console_open
+            || self.game.photo.is_some()
+            || matches!(self.get("cam_mode") as usize, 3 | 4)
     }
 
     /// `fps_max` (0 = unlimited / display rate).
@@ -481,11 +495,77 @@ impl Engine {
             }
             "unpause" => self.set_paused(false),
             "nextshow" => {
-                self.fb.skip_show();
+                let msg = match &mut self.game.world {
+                    Some(w) if w.mode == crate::sim::world::Mode::FreeFlight => {
+                        w.respawn();
+                        "Respawned"
+                    }
+                    Some(w) => {
+                        w.next_maneuver();
+                        "Next manoeuvre"
+                    }
+                    None => {
+                        self.fb.skip_show();
+                        "Next show"
+                    }
+                };
                 if self.in_bind {
-                    self.toast = Some(("Next show".to_string(), (self.now)()));
+                    self.toast = Some((msg.to_string(), (self.now)()));
                 }
             }
+            "photomode" => self.toggle_photo(),
+            "smoke" => {
+                if let Some(w) = &mut self.game.world {
+                    w.player_smoke = !w.player_smoke;
+                    let on = w.player_smoke;
+                    if self.in_bind {
+                        self.toast = Some((format!("Smoke {}", if on { "on" } else { "off" }), (self.now)()));
+                    }
+                }
+            }
+            "respawn" => {
+                if let Some(w) = &mut self.game.world {
+                    w.respawn();
+                }
+            }
+            "runway" => match &mut self.game.world {
+                Some(w) if w.mode == crate::sim::world::Mode::FreeFlight => {
+                    w.spawn_on_runway();
+                    self.game.throttle = 0.0;
+                    self.print(
+                        "On the runway: full throttle (Shift), pull back (Down) at 80 m/s.",
+                        Tone::Value,
+                    );
+                }
+                _ => self.print("runway: free flight only (sim_mode flight)", Tone::Warn),
+            },
+            "sim_maneuvers" => {
+                let names: Vec<String> = match &self.game.world {
+                    Some(w) => w.maneuvers.iter().map(|m| m.name.clone()).collect(),
+                    None => crate::sim::pilot::parse(crate::sim::pilot::BUILTIN)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|m| m.name)
+                        .collect(),
+                };
+                for n in names {
+                    self.print(&format!("  {n}"), Tone::Normal);
+                }
+            }
+            "sim_maneuver" => {
+                let name = a[1..].join(" ");
+                let ok = match &mut self.game.world {
+                    Some(w) if w.mode == crate::sim::world::Mode::AirShow => w.fly_maneuver(&name),
+                    _ => false,
+                };
+                if !ok {
+                    self.print(
+                        &format!("sim_maneuver: no manoeuvre \"{name}\" (air show only; see sim_maneuvers)"),
+                        Tone::Warn,
+                    );
+                }
+            }
+            "sim_loadmaneuvers" => self.load_maneuvers(arg(1)),
             "newflight" => {
                 let seed = match a.get(1).and_then(|s| s.parse::<u32>().ok()) {
                     Some(s) => s,
@@ -507,7 +587,7 @@ impl Engine {
                 self.fb.key_down(0x54);
             }
             "status" => {
-                let t = self.fb.telemetry();
+                let t = self.telemetry();
                 let r = &self.fb.gfx.r;
                 let lines = [
                     format!("seed      {}", self.seed),
@@ -554,6 +634,7 @@ impl Engine {
                     self.print("quit: not available in the browser", Tone::Warn);
                 }
             }
+            _ if self.action_command(&cmd) => {}
             _ => {
                 if let Some(i) = self.cvar_index(&cmd) {
                     if a.len() < 2 {
@@ -589,6 +670,22 @@ impl Engine {
                     self.print(&format!("Unknown command \"{}\"", a[0]), Tone::Warn);
                 }
             }
+        }
+    }
+
+    /// `sim_loadmaneuvers FILE`: more air-show manoeuvres (desktop).
+    fn load_maneuvers(&mut self, path: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string());
+        #[cfg(target_arch = "wasm32")]
+        let text: Result<String, String> = Err("no file access in the browser".into());
+        let result = text.and_then(|t| match &mut self.game.world {
+            Some(w) => w.load_maneuvers(&t),
+            None => crate::sim::pilot::parse(&t).map(|m| m.len()),
+        });
+        match result {
+            Ok(n) => self.print(&format!("Loaded {n} manoeuvres from {path}"), Tone::Value),
+            Err(e) => self.print(&format!("sim_loadmaneuvers: {path}: {e}"), Tone::Warn),
         }
     }
 
@@ -726,7 +823,9 @@ impl Engine {
                 continue;
             }
             if vk == cvar::VK_ESCAPE {
-                if self.ui.popup.is_some() {
+                if self.game.photo.is_some() && !self.shell.menu_open && self.shell.options.is_none() {
+                    self.toggle_photo();
+                } else if self.ui.popup.is_some() {
                     self.ui.popup = None;
                 } else if self.shell.options.is_some() {
                     self.shell.options = None;
@@ -734,6 +833,8 @@ impl Engine {
                     self.shell.menu_open = !self.shell.menu_open;
                     if !self.shell.menu_open {
                         self.shell.show_hints((self.now)());
+                    } else {
+                        self.release_held();
                     }
                 }
                 continue;
@@ -742,9 +843,7 @@ impl Engine {
                 continue;
             }
             if let Some(cmd) = self.binds.get(vk).map(str::to_string) {
-                self.in_bind = true;
-                self.exec(&cmd);
-                self.in_bind = false;
+                self.press_bound(vk, &cmd);
             }
         }
         if self.shell.console_open {
@@ -762,13 +861,18 @@ impl Engine {
         let t0 = (self.now)();
         let frame_ms = self.metrics.begin(t0);
 
+        self.handle_key_ups(input);
         self.handle_keys(input);
+        self.handle_pad(input);
         self.apply();
+        self.sync_world();
         let gpu = self.gpu_mode();
         self.fb.draw_raster = !gpu;
 
-        // simulation + 3D render
-        {
+        // simulation + 3D render: the simulator's world, or the original
+        // show (Classic mode)
+        let wall_dt = (frame_ms as f64 / 1000.0).clamp(0.0, 0.25);
+        if !self.game_frame(input, wall_dt, gpu) {
             let Engine { fb, sim, now, .. } = self;
             let mut clock = ClockAdapter { sim, now: &mut **now };
             fb.frame(&mut clock);
@@ -800,32 +904,52 @@ impl Engine {
                     self.overlay_prev = None;
                 }
             }
-            self.scene = self.fb.scene_parts().map(|parts| {
-                let field = match (&self.field_mesh, parts.field) {
+            let Engine {
+                fb,
+                game,
+                field_mesh,
+                field_gen,
+                ..
+            } = self;
+            let parts = match (&game.world, &game.view) {
+                (Some(w), Some(v)) => Some(game::world_parts(w, fb, v)),
+                (Some(_), None) => None,
+                (None, _) => fb.scene_parts(),
+            };
+            let mut focus_range = None;
+            self.scene = parts.map(|parts| {
+                let field = match (&*field_mesh, parts.field) {
                     (Some(m), Some(_)) => Some(m.clone()),
                     (None, Some(f)) => {
-                        self.field_gen += 1;
-                        let m = std::rc::Rc::new(crate::gpu::scene::build_field(f, self.field_gen));
-                        self.field_mesh = Some(m.clone());
+                        *field_gen += 1;
+                        let m = std::rc::Rc::new(crate::gpu::scene::build_field(f, *field_gen));
+                        *field_mesh = Some(m.clone());
                         Some(m)
                     }
                     _ => None,
                 };
+                let d = crate::impulse::types::sub(&parts.focus, &parts.eye.p);
+                let mut r = libm::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                if game.view.is_some_and(|v| v.hide_target) {
+                    r = 2000.0; // cockpit: focus on the world outside
+                }
+                focus_range = Some((r, parts.time));
                 crate::gpu::scene::build(&parts, field, sw as f64, sh as f64, 0.9)
             });
             // autofocus on the aircraft, with a little lag like a real lens
-            if let Some(parts) = self.fb.scene_parts() {
-                let d = crate::impulse::types::sub(&parts.obj.p, &parts.eye.p);
-                let target = libm::sqrt(d.x * d.x + d.y * d.y + d.z * d.z).max(3.0);
+            if let Some((range, time)) = focus_range {
+                let manual = self.get("mat_dof_focus");
+                let target = if manual > 0.0 { manual } else { range.max(3.0) };
+                let parts_time = time;
                 // wall time, or simulation time when it runs faster
-                let sim_dt = (parts.time - self.focus_time).max(0.0);
+                let sim_dt = (parts_time - self.focus_time).max(0.0);
                 // (at least a 60 Hz frame, so focus settles even when the
                 // clock stalls: pause, skipped shows, throttled pages)
                 let dt = (frame_ms as f64 / 1000.0).max(sim_dt).clamp(1.0 / 60.0, 1.0);
                 let k = 1.0 - libm::exp(-dt * self.get("mat_dof_speed"));
                 // a new show is a new shot: refocus at once
-                let new_shot = parts.time < self.focus_time;
-                self.focus_time = parts.time;
+                let new_shot = parts_time < self.focus_time || manual > 0.0;
+                self.focus_time = parts_time;
                 self.focus = if self.focus <= 0.0 || new_shot {
                     target
                 } else {
@@ -1073,13 +1197,65 @@ mod tests {
         let (mut e, t) = engine(640, 480);
         e.set_menu(true);
         step(&mut e, &t, &Input::default());
-        // The first Down selects Resume; two more reach Options.
-        step(&mut e, &t, &keys(&[0x28, 0x28, 0x28, 0x0D]));
+        // The first Down selects Resume; four more (past Air Show, Free
+        // Flight and New Flight) reach Options.
+        step(&mut e, &t, &keys(&[0x28, 0x28, 0x28, 0x28, 0x28, 0x0D]));
         assert!(e.shell.options.is_some());
         step(&mut e, &t, &keys(&[cvar::VK_ESCAPE]));
         assert!(e.shell.options.is_none() && e.shell.menu_open);
         step(&mut e, &t, &keys(&[0x26, 0x26, 0x0D]));
         assert!(!e.shell.menu_open);
+    }
+
+    #[test]
+    fn game_modes_and_held_flight_controls() {
+        let (mut e, t) = engine(320, 240);
+        e.gpu_available = true;
+        e.exec("sim_mode airshow");
+        for _ in 0..120 {
+            step(&mut e, &t, &Input::default());
+        }
+        assert!(e.game.world.is_some() && e.gpu_scene().is_some());
+        assert_eq!(e.get("cam_mode") as usize, 5, "the air show starts on the director");
+        assert_eq!(e.game.world.as_ref().unwrap().planes.len(), 4);
+
+        e.exec("sim_mode flight");
+        step(&mut e, &t, &Input::default());
+        let pitch0 = e.game.flight.pitch;
+        // hold the Down arrow (+pitchup) for a second, then let go
+        step(&mut e, &t, &keys(&[0x28]));
+        for _ in 0..60 {
+            step(&mut e, &t, &keys(&[0x28])); // auto-repeat is ignored
+        }
+        assert!(e.game.actions.pitch_up);
+        assert!(
+            e.game.flight.pitch > pitch0 + 10.0,
+            "pitched up: {}",
+            e.game.flight.pitch
+        );
+        let up = Input {
+            keys_up: vec![0x28],
+            ..Input::default()
+        };
+        step(&mut e, &t, &up);
+        assert!(!e.game.actions.pitch_up && e.game.held.is_empty());
+
+        e.exec("sim_mode classic");
+        step(&mut e, &t, &Input::default());
+        assert!(e.game.world.is_none());
+    }
+
+    #[test]
+    fn photo_mode_pauses_and_restores() {
+        let (mut e, t) = engine(320, 240);
+        e.exec("sim_mode airshow");
+        step(&mut e, &t, &Input::default());
+        e.exec("photomode");
+        assert!(e.paused() && e.photo_mode());
+        assert_eq!(e.get("cam_mode") as usize, 3);
+        step(&mut e, &t, &keys(&[cvar::VK_ESCAPE]));
+        assert!(!e.paused() && !e.photo_mode());
+        assert_eq!(e.get("cam_mode") as usize, 5);
     }
 
     #[test]
@@ -1176,7 +1352,7 @@ mod tests {
         e.gpu_available = true; // the engine only builds the scene
         let range = |e: &Engine| {
             let p = e.fb.scene_parts().unwrap();
-            let d = crate::impulse::types::sub(&p.obj.p, &p.eye.p);
+            let d = crate::impulse::types::sub(&p.focus, &p.eye.p);
             libm::sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
         };
         for _ in 0..120 {

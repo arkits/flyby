@@ -256,18 +256,29 @@ pub struct FlyBy {
     /// The aircraft pose as of the last `DrawScreen` (the simulation moves
     /// it on right after drawing).
     drawn_obj: PosAtt,
+    /// Engine camera: draw from this eye instead of the original's (which
+    /// is still computed, so switching back is seamless).
+    pub eye_override: Option<PosAtt>,
+    /// Engine camera: `tan(horizontal fov / 2)` instead of the original's.
+    pub fov_tan: Option<f64>,
+    /// Engine camera: inside the aircraft, so do not draw it.
+    pub hide_aircraft: bool,
 }
 
 /// Borrowed simulation state for the GPU scene builder.
 pub struct SceneParts<'a> {
     pub field: Option<&'a Field>,
-    pub aircraft: &'a Srf,
-    pub obj: PosAtt,
+    /// Each aircraft model and its pose.
+    pub aircraft: Vec<(&'a Srf, PosAtt)>,
     pub eye: PosAtt,
-    pub smoke: (&'a SmokeClass, &'a SmokeInst),
-    pub vapor: (&'a SmokeClass, &'a SmokeInst),
+    /// `tan(horizontal fov / 2)`; None = the original projection.
+    pub fov_tan: Option<f64>,
+    /// Smoke and vapour trails (`true` = vapour).
+    pub smokes: Vec<(&'a SmokeClass, &'a SmokeInst, bool)>,
     pub time: f64,
     pub draw: DrawFlags,
+    /// What the lens focuses on.
+    pub focus: Point,
 }
 
 /// What [`FlyBy::frame`] draws.  These are engine options, not part of
@@ -306,7 +317,7 @@ impl Default for DrawFlags {
 #[derive(Clone, Debug)]
 pub struct Telemetry {
     pub aircraft: String,
-    pub maneuver: &'static str,
+    pub maneuver: String,
     pub position: Point,
     /// Heading, pitch and bank in degrees.
     pub heading: f64,
@@ -391,6 +402,9 @@ impl FlyBy {
             draw: DrawFlags::default(),
             draw_raster: true,
             drawn_obj: PosAtt::default(),
+            eye_override: None,
+            fov_tan: None,
+            hide_aircraft: false,
         }
     }
 
@@ -566,16 +580,120 @@ impl FlyBy {
         if !self.in_show {
             return None;
         }
+        let aircraft = if self.hide_aircraft {
+            Vec::new()
+        } else {
+            vec![(&**aircraft, self.drawn_obj)]
+        };
         Some(SceneParts {
             field: self.fld.as_ref(),
             aircraft,
-            obj: self.drawn_obj,
-            eye: self.eye,
-            smoke: (&self.smoke_class, &self.smoke_inst),
-            vapor: (&self.vapor_class, &self.vapor_inst),
+            eye: self.eye_override.unwrap_or(self.eye),
+            fov_tan: self.fov_tan,
+            smokes: vec![
+                (&self.smoke_class, &self.smoke_inst, false),
+                (&self.vapor_class, &self.vapor_inst, true),
+            ],
             time: self.current_time,
             draw: self.draw,
+            focus: self.drawn_obj.p,
         })
+    }
+
+    /// The aircraft pose the next `frame` draws, and its model (engine
+    /// cameras; `None` before the first show).
+    pub fn pose(&self) -> Option<(PosAtt, &Srf)> {
+        if !self.in_show {
+            return None;
+        }
+        self.air.get(self.aircraft).map(|m| (self.obj, &**m))
+    }
+
+    /// The aircraft pose last drawn (engine cameras).
+    pub fn drawn_pose(&self) -> Option<(PosAtt, &Srf)> {
+        if !self.in_show {
+            return None;
+        }
+        self.air.get(self.aircraft).map(|m| (self.drawn_obj, &**m))
+    }
+
+    /// The original's eye (the tower camera).
+    pub fn eye(&self) -> PosAtt {
+        self.eye
+    }
+
+    /// The loaded aircraft models (`assets::AIRCRAFT` order) and the field.
+    pub fn models(&self) -> (&[Rc<Srf>], Option<&Field>) {
+        (&self.air, self.fld.as_ref())
+    }
+
+    /// The smoke and vapour styles (shared by every trail).
+    pub fn smoke_classes(&self) -> (&SmokeClass, &SmokeClass) {
+        (&self.smoke_class, &self.vapor_class)
+    }
+
+    /// Draw an engine scene with the original renderer (the simulator's
+    /// world in the software back end): the field, `objects` (model index
+    /// and pose) and trails (`true` = vapour), seen from `eye` with
+    /// `tan(horizontal fov / 2)` = `fov_tan`.
+    pub fn draw_external(
+        &mut self,
+        eye: &PosAtt,
+        fov_tan: f64,
+        objects: &[(usize, PosAtt)],
+        trails: &[(&SmokeInst, bool)],
+        time: f64,
+    ) {
+        let g = &mut self.gfx;
+        let mut prj = g.std_projection();
+        prj.magx = (prj.lx as f64 / 2.0) / fov_tan;
+        prj.magy = prj.magx;
+        prj.farz = 40000.0;
+        g.set_projection(&prj);
+        let mut light = eye.p;
+        light.y += 1000.0;
+        g.set_light_position(&light);
+        g.clear_screen();
+        g.start_buffer(eye);
+        let draw = self.draw;
+        if let Some(fld) = &self.fld {
+            let (grd, sky) = fld.ground_sky();
+            if draw.sky {
+                g.draw_ground_sky(&grd, &sky);
+            }
+            if draw.field {
+                g.ovw_fld(fld, &BI_ORG_PA);
+            }
+        }
+        let mut x: i32 = -20000;
+        while draw.grid && x <= 20000 {
+            let p1 = Point::new(x as f64, 0.0, -20000.0);
+            let p2 = Point::new(x as f64, 0.0, 20000.0);
+            g.ovw_line(&p1, &p2, &BI_BLUE);
+            let p1 = Point::new(-20000.0, 0.0, x as f64);
+            let p2 = Point::new(20000.0, 0.0, x as f64);
+            g.ovw_line(&p1, &p2, &BI_BLUE);
+            x += 1000;
+        }
+        if let Some(fld) = &self.fld {
+            if draw.field {
+                g.ins_fld(fld, &BI_ORG_PA);
+            }
+        }
+        if draw.aircraft {
+            for (m, pa) in objects {
+                if let Some(mdl) = self.air.get(*m) {
+                    g.ins_srf(mdl, pa);
+                }
+            }
+        }
+        for (inst, vapor) in trails {
+            if (*vapor && draw.vapor) || (!*vapor && draw.smoke) {
+                let cla = if *vapor { &self.vapor_class } else { &self.smoke_class };
+                g.ins_smoke(cla, inst, time, eye);
+            }
+        }
+        g.flush_buffer();
     }
 
     /// Smoke style currently in use (`ARS_*SMOKE`).
@@ -621,7 +739,7 @@ impl FlyBy {
         let v = sub(&self.obj.p, &self.eye.p);
         Telemetry {
             aircraft: name,
-            maneuver: MANEUVER_NAMES.get(self.maneuver).copied().unwrap_or(""),
+            maneuver: MANEUVER_NAMES.get(self.maneuver).copied().unwrap_or("").to_string(),
             position: self.obj.p,
             heading: wrap(-deg(self.obj.a.h)),
             pitch: signed(deg(self.obj.a.p)),
@@ -835,12 +953,17 @@ impl FlyBy {
         let mut prj = g.std_projection();
         prj.magx *= 2.0;
         prj.magy *= 2.0;
+        if let Some(t) = self.fov_tan {
+            prj.magx = (prj.lx as f64 / 2.0) / t;
+            prj.magy = prj.magx;
+        }
         g.set_projection(&prj);
 
         let vec = sub(&self.obj.p, &self.eye.p);
         vector_to_head_pitch(&mut self.eye.a, &vec);
+        let eye = self.eye_override.unwrap_or(self.eye);
 
-        let mut light = self.eye.p;
+        let mut light = eye.p;
         light.y += 1000.0;
         g.set_light_position(&light);
 
@@ -860,7 +983,7 @@ impl FlyBy {
         let g = &mut self.gfx;
 
         g.clear_screen();
-        g.start_buffer(&self.eye);
+        g.start_buffer(&eye);
 
         let draw = self.draw;
         if let Some(fld) = &self.fld {
@@ -890,16 +1013,16 @@ impl FlyBy {
             }
         }
 
-        if draw.aircraft {
+        if draw.aircraft && !self.hide_aircraft {
             let mdl = self.air[self.aircraft].clone();
             g.ins_srf(&mdl, &self.obj);
         }
 
         if draw.smoke {
-            g.ins_smoke(&self.smoke_class, &self.smoke_inst, self.current_time, &self.eye);
+            g.ins_smoke(&self.smoke_class, &self.smoke_inst, self.current_time, &eye);
         }
         if draw.vapor {
-            g.ins_smoke(&self.vapor_class, &self.vapor_inst, self.current_time, &self.eye);
+            g.ins_smoke(&self.vapor_class, &self.vapor_inst, self.current_time, &eye);
         }
 
         g.flush_buffer();

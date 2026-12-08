@@ -450,6 +450,40 @@ mod native {
         layout: Layout,
         views: Vec<View>,
         bench: Option<f64>,
+        pads: Option<gilrs::Gilrs>,
+    }
+
+    /// The first connected gamepad, in the engine's (W3C standard) layout.
+    fn poll_pad(g: &mut gilrs::Gilrs) -> Option<flyby2::engine::game::Pad> {
+        use flyby2::engine::game::*;
+        use gilrs::{Axis, Button};
+        while g.next_event().is_some() {}
+        let (_, gp) = g.gamepads().find(|(_, gp)| gp.is_connected())?;
+        let trig = |b: Button| gp.button_data(b).map(|d| d.value()).unwrap_or(0.0);
+        let mut buttons = 0;
+        for (b, bit) in [
+            (Button::South, PAD_A),
+            (Button::East, PAD_B),
+            (Button::West, PAD_X),
+            (Button::North, PAD_Y),
+            (Button::LeftTrigger, PAD_LB),
+            (Button::RightTrigger, PAD_RB),
+            (Button::Select, PAD_BACK),
+            (Button::Start, PAD_START),
+        ] {
+            if gp.is_pressed(b) {
+                buttons |= bit;
+            }
+        }
+        Some(Pad {
+            lx: gp.value(Axis::LeftStickX),
+            ly: -gp.value(Axis::LeftStickY),
+            rx: gp.value(Axis::RightStickX),
+            ry: -gp.value(Axis::RightStickY),
+            lt: trig(Button::LeftTrigger2),
+            rt: trig(Button::RightTrigger2),
+            buttons,
+        })
     }
 
     impl Host {
@@ -648,7 +682,14 @@ mod native {
                 el.exit();
                 return;
             }
+            let pad = match (&event, &mut self.pads) {
+                (WindowEvent::RedrawRequested, Some(g)) => poll_pad(g),
+                _ => None,
+            };
             let Some(v) = self.view(id) else { return };
+            if let WindowEvent::RedrawRequested = event {
+                v.input.pad = pad;
+            }
             match event {
                 WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                     v.driver.set_pixel_ratio(scale_factor as f32);
@@ -660,17 +701,22 @@ mod native {
                     }
                 }
                 WindowEvent::KeyboardInput { event, .. } => {
+                    let code = match event.physical_key {
+                        PhysicalKey::Code(code) => vk(code),
+                        _ => None,
+                    };
                     if event.state == ElementState::Pressed {
-                        if let PhysicalKey::Code(code) = event.physical_key {
-                            if let Some(k) = vk(code) {
-                                v.input.keys.push(k);
-                            }
+                        if let Some(k) = code {
+                            v.input.keys.push(k);
                         }
                         if let Some(t) = &event.text {
                             v.input.text.push_str(t);
                         }
+                    } else if let Some(k) = code {
+                        v.input.keys_up.push(k);
                     }
                 }
+                WindowEvent::Focused(false) => v.input.focus_lost = true,
                 WindowEvent::CursorMoved { position, .. } => {
                     v.input.pointer = (position.x as f32, position.y as f32);
                 }
@@ -714,6 +760,7 @@ mod native {
         let event_loop = EventLoop::new().expect("event loop");
         event_loop.set_control_flow(ControlFlow::Poll);
         let mut host = Host {
+            pads: gilrs::Gilrs::new().ok(),
             layout,
             views: Vec::new(),
             bench,

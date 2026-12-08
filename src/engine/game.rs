@@ -1,0 +1,668 @@
+//! The simulator side of the engine: game modes (`sim_mode`: the original
+//! show, an AI air show, free flight), the world and its clock, cameras
+//! (`cam_mode`), flight controls from held keys and gamepads, photo mode,
+//! and the data the flight HUD shows.
+
+use super::{Engine, Input, Tone};
+use crate::flyby::SceneParts;
+use crate::impulse::srf::Srf;
+use crate::impulse::types::PosAtt;
+use crate::sim::camera::{self, Mode as CamMode, Rig, Target, View};
+use crate::sim::fdm::Controls;
+use crate::sim::math::{v3, Frame, V3};
+use crate::sim::world::{Mode as WorldMode, Pilot, World, HANGAR};
+
+pub const SIM_MODES: &[&str] = &["classic", "airshow", "flight"];
+/// `sim_aircraft` choices: "random", then every model but the hangar.
+pub const AIRCRAFT_CHOICES: &[&str] = &[
+    "random", "A6", "ANGELS", "AV8B", "EA6B", "F1", "F117A", "F14SPRD", "F14SWBK", "F15", "F16", "F18", "F86BLUE",
+    "MIG21", "MIG23SPD", "MIG23WBK", "MRG2000", "SU27", "T2BLUE", "T400", "T4BLUE", "THUNDER", "TU160SPD", "TU160WBK",
+    "VIGGEN",
+];
+/// Where the air show's spectators (the tower camera) stand.
+pub const CROWD: V3 = v3(420.0, 5.0, -260.0);
+
+/// Standard-gamepad state (W3C "standard" mapping; gilrs natively).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pad {
+    /// Left and right sticks, -1..1 (y down = positive).
+    pub lx: f32,
+    pub ly: f32,
+    pub rx: f32,
+    pub ry: f32,
+    /// Triggers, 0..1.
+    pub lt: f32,
+    pub rt: f32,
+    /// `PAD_*` bits.
+    pub buttons: u32,
+}
+
+pub const PAD_A: u32 = 1;
+pub const PAD_B: u32 = 2;
+pub const PAD_X: u32 = 4;
+pub const PAD_Y: u32 = 8;
+pub const PAD_LB: u32 = 16;
+pub const PAD_RB: u32 = 32;
+pub const PAD_BACK: u32 = 64;
+pub const PAD_START: u32 = 128;
+
+/// Held flight / camera actions (`+pitchup` ... bound to keys).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Actions {
+    pub pitch_up: bool,
+    pub pitch_down: bool,
+    pub roll_left: bool,
+    pub roll_right: bool,
+    pub yaw_left: bool,
+    pub yaw_right: bool,
+    pub throttle_up: bool,
+    pub throttle_down: bool,
+    pub brake: bool,
+}
+
+impl Actions {
+    /// Set the action named by a `+name` / `-name` command; false if unknown.
+    pub fn set(&mut self, name: &str, on: bool) -> bool {
+        let f = match name {
+            "pitchup" => &mut self.pitch_up,
+            "pitchdown" => &mut self.pitch_down,
+            "rollleft" => &mut self.roll_left,
+            "rollright" => &mut self.roll_right,
+            "yawleft" => &mut self.yaw_left,
+            "yawright" => &mut self.yaw_right,
+            "throttleup" => &mut self.throttle_up,
+            "throttledown" => &mut self.throttle_down,
+            "brake" => &mut self.brake,
+            _ => return false,
+        };
+        *f = on;
+        true
+    }
+}
+
+/// Photo mode: what to restore on leaving it.
+#[derive(Clone, Copy, Debug)]
+pub struct Photo {
+    pub cam: f64,
+    pub paused: bool,
+    pub panel: bool,
+}
+
+/// Flight data for the HUD.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FlightData {
+    pub speed: f64,
+    pub alt: f64,
+    pub climb: f64,
+    pub nz: f64,
+    pub alpha: f64,
+    pub throttle: f64,
+    pub mach: f64,
+    pub heading: f64,
+    pub pitch: f64,
+    pub bank: f64,
+    pub on_ground: bool,
+    pub stalled: bool,
+    pub smoke: bool,
+    /// The player is flying (free flight).
+    pub player: bool,
+    /// Velocity direction (world), for the flight-path marker.
+    pub vel_dir: V3,
+    pub nose: Frame,
+}
+
+#[derive(Default)]
+pub struct Game {
+    pub world: Option<World>,
+    world_key: Option<(usize, u32, usize, usize)>,
+    pub rig: Rig,
+    pub view: Option<View>,
+    pub actions: Actions,
+    /// Keys holding a `+` command, and the command.
+    pub held: Vec<(u32, String)>,
+    stick: (f64, f64, f64),
+    pub throttle: f64,
+    last_sim_ms: Option<f64>,
+    last_pointer: Option<(f32, f32)>,
+    pub photo: Option<Photo>,
+    classic_last: Option<V3>,
+    pad_prev: u32,
+    pub pad: Option<Pad>,
+    pub flight: FlightData,
+    /// Wall-clock seconds of the last frame (camera smoothing).
+    pub dt: f64,
+    mode_prev: Option<usize>,
+}
+
+/// Rough half-length of a model (camera distances).
+pub fn model_size(srf: &Srf) -> f64 {
+    srf.bbox
+        .iter()
+        .map(|p| libm::sqrt(p.x * p.x + p.y * p.y + p.z * p.z))
+        .fold(2.0, f64::max)
+        * 0.8
+}
+
+pub fn view_posatt(v: &View) -> PosAtt {
+    PosAtt {
+        p: v.pos.pt(),
+        a: v.att.angle(),
+    }
+}
+
+/// The world as scene parts for the GPU renderer.
+pub fn world_parts<'a>(w: &'a World, fb: &'a crate::flyby::FlyBy, view: &View) -> SceneParts<'a> {
+    let (models, field) = fb.models();
+    let (smoke, vapor) = fb.smoke_classes();
+    let mut aircraft = Vec::new();
+    let mut smokes = Vec::new();
+    for (i, p) in w.planes.iter().enumerate() {
+        if !(i == 0 && view.hide_target) {
+            if let Some(m) = models.get(p.model) {
+                aircraft.push((&**m, p.pos_att(w.alpha)));
+            }
+        }
+        smokes.push((smoke, &p.smoke, false));
+        smokes.push((vapor, &p.vapor, true));
+    }
+    let focus = w.focus().map(|p| p.pose(w.alpha).0).unwrap_or_default();
+    SceneParts {
+        field,
+        aircraft,
+        eye: view_posatt(view),
+        fov_tan: Some(libm::tan((view.fov * 0.5).to_radians())),
+        smokes,
+        time: w.time,
+        draw: fb.draw,
+        focus: focus.pt(),
+    }
+}
+
+impl Engine {
+    pub fn sim_mode(&self) -> usize {
+        self.get("sim_mode") as usize
+    }
+
+    /// Run a `+action` / `-action` command (false if not one).
+    pub(super) fn action_command(&mut self, cmd: &str) -> bool {
+        let (on, name) = match cmd.as_bytes().first() {
+            Some(b'+') => (true, &cmd[1..]),
+            Some(b'-') => (false, &cmd[1..]),
+            _ => return false,
+        };
+        self.game.actions.set(name, on)
+    }
+
+    /// Release every held `+` key (focus lost, menus opened).
+    pub(super) fn release_held(&mut self) {
+        for (_, cmd) in std::mem::take(&mut self.game.held) {
+            let minus = format!("-{}", &cmd[1..]);
+            self.exec(&minus);
+        }
+        self.game.actions = Actions::default();
+    }
+
+    /// Keys released this frame end their `+` commands.
+    pub(super) fn handle_key_ups(&mut self, input: &Input) {
+        if input.focus_lost {
+            self.release_held();
+            return;
+        }
+        for &vk in &input.keys_up {
+            if let Some(i) = self.game.held.iter().position(|(k, _)| *k == vk) {
+                let (_, cmd) = self.game.held.remove(i);
+                let minus = format!("-{}", &cmd[1..]);
+                self.exec(&minus);
+            }
+        }
+    }
+
+    /// A bound key went down: `+` commands are held until it goes up.
+    pub(super) fn press_bound(&mut self, vk: u32, cmd: &str) {
+        if cmd.starts_with('+') && !cmd.contains(';') {
+            if self.game.held.iter().any(|(k, _)| *k == vk) {
+                return; // auto-repeat
+            }
+            self.game.held.push((vk, cmd.to_string()));
+        }
+        self.in_bind = true;
+        self.exec(cmd);
+        self.in_bind = false;
+    }
+
+    /// Gamepad buttons (edges) and the photo-mode / menu shortcuts.
+    pub(super) fn handle_pad(&mut self, input: &Input) {
+        self.game.pad = input.pad;
+        let Some(pad) = input.pad else {
+            self.game.pad_prev = 0;
+            return;
+        };
+        let pressed = pad.buttons & !self.game.pad_prev;
+        self.game.pad_prev = pad.buttons;
+        if pressed & PAD_START != 0 {
+            self.exec("gamemenu");
+        }
+        if self.ui_modal() {
+            return;
+        }
+        if pressed & PAD_A != 0 {
+            self.exec("smoke");
+        }
+        if pressed & PAD_Y != 0 {
+            self.exec("incrementvar cam_mode 0 5 1");
+        }
+        if pressed & PAD_X != 0 {
+            self.exec("nextshow");
+        }
+        if pressed & PAD_BACK != 0 {
+            self.exec("photomode");
+        }
+    }
+
+    /// Menus, options or the console are up (flight input goes to them).
+    pub(super) fn ui_modal(&self) -> bool {
+        self.shell.menu_open || self.shell.options.is_some() || self.shell.console_open
+    }
+
+    /// (Re)build the world when the mode, seed, formation or aircraft
+    /// changes.
+    pub(super) fn sync_world(&mut self) {
+        let mode = self.sim_mode();
+        if self.game.mode_prev.unwrap_or(0) != mode {
+            {
+                // each mode has its natural camera
+                let cam = match mode {
+                    1 => "director",
+                    2 => "chase",
+                    _ => "tower",
+                };
+                self.set("cam_mode", cam);
+                if mode == 0 && self.game.mode_prev.is_some() {
+                    // the original show restarts (its clock has moved on)
+                    let seed = self.seed;
+                    self.new_flight(seed);
+                }
+                self.game.rig.reset();
+            }
+        }
+        self.game.mode_prev = Some(mode);
+        if mode == 0 {
+            self.game.world = None;
+            self.game.world_key = None;
+            return;
+        }
+        let key = (
+            mode,
+            self.seed,
+            self.get("sim_formation") as usize,
+            self.get("sim_aircraft") as usize,
+        );
+        if self.game.world_key == Some(key) && self.game.world.is_some() {
+            return;
+        }
+        let model = AIRCRAFT_CHOICES
+            .get(key.3)
+            .and_then(|n| crate::assets::AIRCRAFT.iter().position(|(m, _)| m == n))
+            .filter(|&m| m != HANGAR);
+        let wm = if mode == 2 {
+            WorldMode::FreeFlight
+        } else {
+            WorldMode::AirShow
+        };
+        let wingmen = if mode == 1 { key.2 } else { 0 };
+        let w = World::new(wm, self.seed as u64, model, wingmen);
+        self.game.throttle = w.input.throttle;
+        self.game.world = Some(w);
+        self.game.world_key = Some(key);
+        self.game.last_sim_ms = None;
+        self.game.rig.reset();
+    }
+
+    /// Stick, rudder and throttle from held keys and the gamepad.
+    fn controls(&mut self, dt: f64) -> Controls {
+        let a = self.game.actions;
+        let modal = self.ui_modal() || self.game.photo.is_some();
+        let free_cam = self.get("cam_mode") as usize == 4;
+        let key = |p: bool, n: bool| -> f64 {
+            if modal || free_cam {
+                0.0
+            } else {
+                (p as i32 - n as i32) as f64
+            }
+        };
+        let k = 1.0 - libm::exp(-dt * 7.0);
+        let (sp, sr, sy) = self.game.stick;
+        let mut pitch = sp + (key(a.pitch_up, a.pitch_down) - sp) * k;
+        let mut roll = sr + (key(a.roll_right, a.roll_left) - sr) * k;
+        let mut yaw = sy + (key(a.yaw_right, a.yaw_left) - sy) * k;
+        self.game.stick = (pitch, roll, yaw);
+        let mut thr = self.game.throttle;
+        if !modal {
+            thr += (a.throttle_up as i32 - a.throttle_down as i32) as f64 * 0.6 * dt;
+        }
+        let mut brake = a.brake && !modal;
+        if let (Some(p), false) = (self.game.pad, modal) {
+            let dz = self.get("joy_deadzone");
+            let axis = |v: f32| -> f64 {
+                let v = v as f64;
+                if v.abs() < dz {
+                    0.0
+                } else {
+                    v.signum() * (v.abs() - dz) / (1.0 - dz)
+                }
+            };
+            let inv = if self.on("joy_invert") { -1.0 } else { 1.0 };
+            let (px, py) = (axis(p.lx), axis(p.ly));
+            if px != 0.0 {
+                roll = px;
+            }
+            if py != 0.0 {
+                pitch = py * inv;
+            }
+            let rud = ((p.buttons & PAD_RB != 0) as i32 - (p.buttons & PAD_LB != 0) as i32) as f64;
+            if rud != 0.0 {
+                yaw = rud;
+            }
+            thr += (p.rt as f64 - p.lt as f64) * 0.7 * dt;
+            brake |= p.buttons & PAD_B != 0;
+        }
+        self.game.throttle = thr.clamp(0.0, 1.0);
+        Controls {
+            pitch,
+            roll,
+            yaw,
+            throttle: self.game.throttle,
+            brake,
+            g: None,
+        }
+    }
+
+    /// Camera input: mouse drag and wheel (outside the menus), the right
+    /// stick, and held keys for the free camera.
+    fn camera_input(&mut self, input: &Input, dt: f64) -> camera::Input {
+        let mut ci = camera::Input::default();
+        let modal = self.ui_modal();
+        let last = self.game.last_pointer.replace(input.pointer);
+        let sens = self.get("m_sensitivity");
+        if !modal && input.down && !input.pressed {
+            if let Some((lx, ly)) = last {
+                let (dx, dy) = ((input.pointer.0 - lx) as f64, (input.pointer.1 - ly) as f64);
+                let s = 0.0045 * sens / self.pixel_ratio.max(0.5) as f64;
+                ci.look = (dx * s, -dy * s);
+                ci.active |= dx != 0.0 || dy != 0.0;
+            }
+        }
+        if !modal && input.wheel != 0.0 {
+            ci.zoom = input.wheel as f64;
+            ci.active = true;
+        }
+        if let (Some(p), false) = (self.game.pad, modal) {
+            let r = 2.2 * dt * sens;
+            if p.rx.abs() > 0.15 || p.ry.abs() > 0.15 {
+                ci.look.0 += p.rx as f64 * r;
+                ci.look.1 -= p.ry as f64 * r;
+                ci.active = true;
+            }
+        }
+        if self.get("cam_mode") as usize == 4 && !modal {
+            let a = self.game.actions;
+            let ax = |p: bool, n: bool| (p as i32 - n as i32) as f64;
+            ci.travel = v3(
+                ax(a.roll_right, a.roll_left),
+                ax(a.yaw_right, a.yaw_left),
+                ax(a.pitch_down, a.pitch_up),
+            );
+            if let Some(p) = self.game.pad {
+                ci.travel.x += p.lx as f64;
+                ci.travel.z -= p.ly as f64;
+            }
+            ci.active |= ci.travel.len() > 0.0;
+        }
+        ci
+    }
+
+    /// The simulator's frame: advance the world, place the camera, draw
+    /// with the software renderer when the GPU is not used.  Returns false
+    /// in Classic mode (the ported show runs instead).
+    pub(super) fn game_frame(&mut self, input: &Input, wall_dt: f64, gpu: bool) -> bool {
+        self.game.dt = wall_dt;
+        let controls = self.controls(wall_dt);
+        let ci = self.camera_input(input, wall_dt);
+        let cam = CamMode::from_index(self.get("cam_mode") as usize);
+        let fov_override = self.get("cam_fov");
+        if self.game.world.is_none() {
+            self.classic_camera(cam, &ci, wall_dt, fov_override);
+            return false;
+        }
+        let sim_ms = self.sim.at((self.now)());
+        let dt = match self.game.last_sim_ms.replace(sim_ms) {
+            Some(prev) => ((sim_ms - prev) / 1000.0).max(0.0),
+            None => 0.0,
+        };
+        let w = self.game.world.as_mut().unwrap();
+        w.input = controls;
+        w.advance(dt);
+        for e in std::mem::take(&mut w.events) {
+            self.toast = Some((e.clone(), (self.now)()));
+            self.print(&e, Tone::Warn);
+        }
+        let w = self.game.world.as_ref().unwrap();
+        let Some(plane) = w.focus() else { return true };
+        let (pos, att) = plane.pose(w.alpha);
+        let (models, _) = self.fb.models();
+        let mut size = models.get(plane.model).map(|m| model_size(m)).unwrap_or(8.0);
+        // a formation is framed as a whole (the chase camera still sits
+        // behind the leader)
+        let mut center = pos;
+        if w.planes.len() > 1 && cam != CamMode::Chase && cam != CamMode::Cockpit {
+            let n = w.planes.len() as f64;
+            center = w.planes.iter().fold(V3::default(), |a, p| a + p.pose(w.alpha).0) * (1.0 / n);
+            let spread = w
+                .planes
+                .iter()
+                .map(|p| (p.pose(w.alpha).0 - center).len())
+                .fold(0.0, f64::max);
+            size = size.max(spread * 0.9);
+        }
+        let target = Target {
+            pos: center,
+            vel: plane.body.vel,
+            att,
+            size,
+        };
+        let mut view = self.game.rig.update(cam, &target, (CROWD, None), wall_dt, &ci);
+        if fov_override > 0.0 {
+            view.fov = fov_override;
+        }
+        self.game.view = Some(view);
+        self.game.flight = FlightData {
+            speed: plane.air.speed,
+            alt: plane.body.pos.y,
+            climb: plane.air.climb,
+            nz: plane.air.nz,
+            alpha: plane.air.alpha,
+            throttle: plane.body.spool,
+            mach: plane.air.mach,
+            heading: Frame::heading_deg(att.f),
+            pitch: att.pitch().to_degrees(),
+            bank: att.bank().to_degrees(),
+            on_ground: plane.body.on_ground,
+            stalled: plane.air.stalled,
+            smoke: plane.smoke_on,
+            player: matches!(plane.pilot, Pilot::Player),
+            vel_dir: plane.body.vel.norm(),
+            nose: att,
+        };
+        if !gpu {
+            let eye = view_posatt(&view);
+            let tan = libm::tan((view.fov * 0.5).to_radians());
+            let objects: Vec<(usize, PosAtt)> = w
+                .planes
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !(*i == 0 && view.hide_target))
+                .map(|(_, p)| (p.model, p.pos_att(w.alpha)))
+                .collect();
+            let trails: Vec<_> = w
+                .planes
+                .iter()
+                .flat_map(|p| [(&p.smoke, false), (&p.vapor, true)])
+                .collect();
+            let time = w.time;
+            self.fb.draw_external(&eye, tan, &objects, &trails, time);
+        }
+        true
+    }
+
+    /// Engine cameras over the original show (Classic mode).  The tower
+    /// camera is the original's own view, untouched.
+    fn classic_camera(&mut self, cam: CamMode, ci: &camera::Input, wall_dt: f64, fov_override: f64) {
+        let pose = self.fb.pose().map(|(pa, m)| (pa, model_size(m)));
+        let Some((pa, size)) = pose else {
+            self.fb.eye_override = None;
+            self.fb.fov_tan = None;
+            self.fb.hide_aircraft = false;
+            return;
+        };
+        let pos = V3::from_pt(&pa.p);
+        let att = Frame::from_angle(&pa.a);
+        let jumped = self.game.classic_last.map(|l| (l - pos).len() > 150.0).unwrap_or(true);
+        if jumped {
+            self.game.rig.reset();
+        }
+        self.game.classic_last = Some(pos);
+        self.game.flight = FlightData {
+            speed: 100.0,
+            alt: pos.y,
+            nz: 1.0,
+            throttle: 1.0,
+            mach: 100.0 / 340.0,
+            heading: Frame::heading_deg(att.f),
+            pitch: att.pitch().to_degrees(),
+            bank: att.bank().to_degrees(),
+            smoke: true,
+            vel_dir: att.f,
+            nose: att,
+            ..FlightData::default()
+        };
+        if cam == CamMode::Tower && fov_override <= 0.0 && self.game.photo.is_none() {
+            self.fb.eye_override = None;
+            self.fb.fov_tan = None;
+            self.fb.hide_aircraft = false;
+            let eye = self.fb.eye();
+            let mut v = View {
+                pos: V3::from_pt(&eye.p),
+                att: Frame::look(pos - V3::from_pt(&eye.p), v3(0.0, 1.0, 0.0)),
+                fov: (2.0 * libm::atan(1.41421356 / 4.0)).to_degrees(),
+                hide_target: false,
+            };
+            v.att.orthonormalize();
+            self.game.view = Some(v);
+            self.game.rig.last = Some(v);
+            return;
+        }
+        let target = Target {
+            pos,
+            vel: att.f * 100.0,
+            att,
+            size,
+        };
+        let tower = V3::from_pt(&self.fb.eye().p);
+        let mut view = self.game.rig.update(cam, &target, (tower, None), wall_dt, ci);
+        if fov_override > 0.0 {
+            view.fov = fov_override;
+        }
+        self.fb.eye_override = Some(view_posatt(&view));
+        self.fb.fov_tan = Some(libm::tan((view.fov * 0.5).to_radians()));
+        self.fb.hide_aircraft = view.hide_target;
+        self.game.view = Some(view);
+    }
+
+    /// Enter or leave photo mode.
+    pub(super) fn toggle_photo(&mut self) {
+        match self.game.photo.take() {
+            Some(p) => {
+                self.set_index_by_name("cam_mode", p.cam);
+                self.set_paused(p.paused);
+            }
+            None => {
+                let cam = self.get("cam_mode");
+                self.game.photo = Some(Photo {
+                    cam,
+                    paused: self.sim.paused,
+                    panel: true,
+                });
+                self.set_paused(true);
+                // orbit from wherever the camera is now
+                if let (Some(v), Some(t)) = (self.game.view, self.focus_point()) {
+                    let d = v.pos - t;
+                    let dist = d.len().clamp(4.0, 3000.0);
+                    self.game.rig.orbit_dist = dist;
+                    self.game.rig.orbit_yaw = libm::atan2(d.x, d.z);
+                    self.game.rig.orbit_pitch = libm::asin((d.y / dist).clamp(-1.0, 1.0));
+                }
+                if !matches!(cam as usize, 3 | 4) {
+                    self.set("cam_mode", "orbit");
+                }
+            }
+        }
+    }
+
+    /// What the camera follows.
+    pub fn focus_point(&self) -> Option<V3> {
+        match &self.game.world {
+            Some(w) => w.focus().map(|p| p.pose(w.alpha).0),
+            None => self.fb.pose().map(|(pa, _)| V3::from_pt(&pa.p)),
+        }
+    }
+
+    /// Where the followed aircraft is and what it is doing.
+    pub fn telemetry(&self) -> crate::flyby::Telemetry {
+        let Some(w) = &self.game.world else {
+            let mut t = self.fb.telemetry();
+            if let (Some(v), Some(p)) = (self.game.view, self.focus_point()) {
+                t.range = (p - v.pos).len();
+            }
+            return t;
+        };
+        let Some(p) = w.focus() else {
+            return self.fb.telemetry();
+        };
+        let (pos, att) = p.pose(w.alpha);
+        let signed = |d: f64| if d > 180.0 { d - 360.0 } else { d };
+        crate::flyby::Telemetry {
+            aircraft: p.name().to_string(),
+            maneuver: w.maneuver_name().to_string(),
+            position: pos.pt(),
+            heading: Frame::heading_deg(att.f),
+            pitch: signed(att.pitch().to_degrees()),
+            bank: signed(att.bank().to_degrees()),
+            range: self.game.view.map(|v| (pos - v.pos).len()).unwrap_or(0.0),
+            show_time: w.time,
+            smoke_nodes: p.smoke.n_pth,
+        }
+    }
+
+    pub fn photo_mode(&self) -> bool {
+        self.game.photo.is_some()
+    }
+
+    fn set_index_by_name(&mut self, name: &str, v: f64) {
+        if let Some(i) = self.cvar_index(name) {
+            self.set_index(i, v);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aircraft_choices_name_real_models() {
+        for n in &AIRCRAFT_CHOICES[1..] {
+            assert!(crate::assets::AIRCRAFT.iter().any(|(m, _)| m == n), "{n}");
+        }
+        assert_eq!(AIRCRAFT_CHOICES.len(), crate::assets::AIRCRAFT.len());
+    }
+}
