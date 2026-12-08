@@ -847,6 +847,15 @@ mod native {
             }
             let t1 = Instant::now();
             let Some(gpu) = gpu else { return };
+            if self.engine.take_reload_shaders() {
+                let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gpu/shaders");
+                match gpu.reload_shaders(&dir) {
+                    Ok(()) => self.engine.print("Shaders reloaded", flyby2::engine::Tone::Value),
+                    Err(e) => self
+                        .engine
+                        .print(&format!("r_reload_shaders: {e}"), flyby2::engine::Tone::Warn),
+                }
+            }
             let (w, h) = self.engine.size();
             match self.engine.gpu_scene() {
                 Some(scene) => {

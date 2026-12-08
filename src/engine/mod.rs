@@ -114,6 +114,8 @@ pub struct Engine {
     shell: Shell,
     quit: bool,
     config_dirty: bool,
+    /// `r_reload_shaders` asked the host to rebuild the GPU pipelines.
+    reload_shaders: bool,
     /// Whether the host can quit (native) — hides "Quit" on the web.
     pub can_quit: bool,
     ui_ms: f32,
@@ -175,6 +177,7 @@ impl Engine {
             shell: Shell::new(),
             quit: false,
             config_dirty: false,
+            reload_shaders: false,
             can_quit: true,
             ui_ms: 0.0,
             last_ui_frame: 0.0,
@@ -241,6 +244,12 @@ impl Engine {
     }
 
     /// The config file contents if settings changed since the last call.
+    /// Whether `r_reload_shaders` ran since the last call (the host owns
+    /// the GPU device and rebuilds the pipelines from `src/gpu/shaders`).
+    pub fn take_reload_shaders(&mut self) -> bool {
+        std::mem::take(&mut self.reload_shaders)
+    }
+
     pub fn take_config(&mut self) -> Option<String> {
         if !self.config_dirty {
             return None;
@@ -571,6 +580,13 @@ impl Engine {
                 }
             }
             "sim_loadmaneuvers" => self.load_maneuvers(arg(1)),
+            "r_reload_shaders" => {
+                if cfg!(target_arch = "wasm32") {
+                    self.print("r_reload_shaders: desktop builds only", Tone::Warn);
+                } else {
+                    self.reload_shaders = true;
+                }
+            }
             "newflight" => {
                 let seed = match a.get(1).and_then(|s| s.parse::<u32>().ok()) {
                     Some(s) => s,

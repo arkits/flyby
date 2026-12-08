@@ -1,0 +1,164 @@
+//! GPU renderer image tests: headless captures of fixed scenes compared
+//! with reference images (`tests/gpu_ref/*.ppm`) within a tolerance, since
+//! GPUs and drivers rasterise and filter slightly differently.  Machines
+//! without a GPU adapter skip these tests.
+//!
+//! `FLYBY_BLESS=1 cargo test --release --test gpu` rewrites the references
+//! (after a deliberate rendering change; look at them first).
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use flyby2::engine::Engine;
+use flyby2::gpu::Gpu;
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+const W: u32 = 320;
+const H: u32 = 180;
+
+fn gpu() -> Option<Gpu> {
+    match pollster::block_on(Gpu::new_headless(W, H)) {
+        Ok(g) => Some(g),
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            None
+        }
+    }
+}
+
+/// Run the engine headless for `frames` 1/60 s frames after `cmds` and
+/// capture the GPU's presented frame (0x00RRGGBB).
+fn shot(g: &mut Gpu, cmds: &str, frames: usize) -> Vec<u32> {
+    let t = Rc::new(Cell::new(0.0f64));
+    let clock = t.clone();
+    let mut e = Engine::new(W as usize, H as usize, 1, Box::new(move || clock.get()));
+    e.gpu_available = true;
+    e.set_menu(false);
+    e.exec("hud_hints 0; r_renderer gpu");
+    e.exec(cmds);
+    for _ in 0..frames {
+        t.set(t.get() + 1000.0 / 60.0);
+        e.frame(&Default::default());
+    }
+    let (w, h) = e.size();
+    let scene = e.gpu_scene().expect("the engine prepared a GPU scene");
+    g.capture_scene(scene, e.pixels(), w as u32, h as u32, &e.gpu_post())
+        .expect("capture")
+}
+
+fn ref_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/gpu_ref/{name}.ppm"))
+}
+
+fn write_ppm(path: &PathBuf, px: &[u32]) {
+    let mut data = format!("P6\n{W} {H}\n255\n").into_bytes();
+    for &p in px {
+        data.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, data).unwrap();
+}
+
+fn read_ppm(path: &PathBuf) -> Vec<u32> {
+    let data = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e} (bless with FLYBY_BLESS=1)", path.display()));
+    let header = format!("P6\n{W} {H}\n255\n");
+    assert!(
+        data.starts_with(header.as_bytes()),
+        "{}: unexpected header",
+        path.display()
+    );
+    data[header.len()..]
+        .chunks(3)
+        .map(|c| (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32)
+        .collect()
+}
+
+/// Compare with the reference: small average error, and only a sliver of
+/// pixels (edges, which drivers antialias differently) far off.
+fn check(name: &str, px: &[u32]) {
+    let path = ref_path(name);
+    if std::env::var_os("FLYBY_BLESS").is_some() {
+        write_ppm(&path, px);
+        return;
+    }
+    let want = read_ppm(&path);
+    assert_eq!(want.len(), px.len());
+    let ch = |p: u32, s: u32| ((p >> s) & 0xff) as i32;
+    let (mut sum, mut far) = (0u64, 0usize);
+    for (&a, &b) in px.iter().zip(&want) {
+        let d = [16, 8, 0].iter().map(|&s| (ch(a, s) - ch(b, s)).abs()).max().unwrap();
+        sum += d as u64;
+        if d > 48 {
+            far += 1;
+        }
+    }
+    let mean = sum as f64 / px.len() as f64;
+    let far_frac = far as f64 / px.len() as f64;
+    if mean > 3.0 || far_frac > 0.02 {
+        let got = std::env::temp_dir().join(format!("flyby-gpu-{name}.ppm"));
+        write_ppm(&got, px);
+        panic!(
+            "{name}: mean error {mean:.2}, {:.2}% pixels far off (got {})",
+            far_frac * 100.0,
+            got.display()
+        );
+    }
+}
+
+/// Basic sanity independent of the reference: sky above, ground below,
+/// and not a flat image.
+fn sane(px: &[u32]) {
+    let ch = |p: u32, s: u32| (p >> s) & 0xff;
+    let top = px[(W / 2) as usize];
+    assert!(ch(top, 0) > ch(top, 16), "sky is bluish: {top:06x}");
+    let distinct: std::collections::HashSet<u32> = px.iter().copied().collect();
+    assert!(distinct.len() > 200, "image has detail ({} colours)", distinct.len());
+}
+
+#[test]
+fn classic_show_matches_reference() {
+    let Some(mut g) = gpu() else { return };
+    let px = shot(&mut g, "", 150);
+    sane(&px);
+    check("classic", &px);
+}
+
+#[test]
+fn air_show_chase_matches_reference() {
+    let Some(mut g) = gpu() else { return };
+    let px = shot(&mut g, "sim_mode airshow; cam_mode chase", 120);
+    sane(&px);
+    check("airshow_chase", &px);
+}
+
+#[test]
+fn enhanced_flight_matches_reference() {
+    let Some(mut g) = gpu() else { return };
+    let px = shot(&mut g, "enhanced 1; sim_mode flight; cam_mode tower", 90);
+    sane(&px);
+    check("enhanced_flight", &px);
+}
+
+#[test]
+fn capture_is_deterministic() {
+    let Some(mut g) = gpu() else { return };
+    let a = shot(&mut g, "sim_mode flight; cam_mode chase", 60);
+    let b = shot(&mut g, "sim_mode flight; cam_mode chase", 60);
+    assert!(a == b, "two identical runs render the same pixels");
+}
+
+#[test]
+fn shader_reload_keeps_working_pipelines_on_error() {
+    let Some(mut g) = gpu() else { return };
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/gpu/shaders");
+    g.reload_shaders(&dir).expect("the shipped shaders compile");
+    // a broken copy is rejected and the previous pipelines stay
+    let bad = std::env::temp_dir().join(format!("flyby-bad-shaders-{}", std::process::id()));
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("scene.wgsl"), "fn broken( {").unwrap();
+    std::fs::copy(dir.join("post.wgsl"), bad.join("post.wgsl")).unwrap();
+    assert!(g.reload_shaders(&bad).is_err());
+    let _ = std::fs::remove_dir_all(&bad);
+    sane(&shot(&mut g, "", 30));
+}

@@ -90,6 +90,7 @@ const COMMAND_NAMES: &[&str] = &[
     "sim_maneuvers",
     "sim_maneuver",
     "sim_loadmaneuvers",
+    "r_reload_shaders",
 ];
 
 /// Human-readable name of a cvar (notifications).
