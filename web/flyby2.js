@@ -25,6 +25,8 @@
 //                   ?worker=0     run on the main thread (no web worker)
 //                   ?threads=0    single-threaded build even when the page is
 //                                 cross-origin isolated (scripts/serve-web.py)
+//                   ?mode=M       classic (default), airshow or flight
+//                   ?camera=C     tower, chase, cockpit, orbit, free, director
 //                   ?exec=CMDS    console commands to run at start
 //                   ?config=0     ignore (and do not save) stored settings
 //                   ?bench=SECS   log frame-rate statistics after SECS seconds
@@ -119,6 +121,40 @@ window.addEventListener("keydown", (e) => {
   send({ type: "key", vk: e.keyCode, text: e.key && e.key.length === 1 ? e.key : "" });
   if (swallow.has(e.keyCode)) e.preventDefault();
 });
+// Releases end held flight controls; so does leaving the page.
+window.addEventListener("keyup", (e) => send({ type: "keyup", vk: e.keyCode }));
+window.addEventListener("blur", () => send({ type: "blur" }));
+
+// Gamepads (W3C "standard" mapping).  Only the page can read them, so it
+// polls once per display frame and forwards changes to the engine.
+const PAD_BITS = [
+  [0, 1], // A
+  [1, 2], // B
+  [2, 4], // X
+  [3, 8], // Y
+  [4, 16], // LB
+  [5, 32], // RB
+  [8, 64], // Back
+  [9, 128], // Start
+];
+let lastPad = "";
+function pollPad() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  const gp = Array.from(pads || []).find((p) => p && p.connected && p.mapping === "standard");
+  let pad = null;
+  if (gp) {
+    let buttons = 0;
+    for (const [i, bit] of PAD_BITS) if (gp.buttons[i]?.pressed) buttons |= bit;
+    const ax = (i) => Math.round((gp.axes[i] || 0) * 100) / 100;
+    const bt = (i) => Math.round((gp.buttons[i]?.value || 0) * 100) / 100;
+    pad = { lx: ax(0), ly: ax(1), rx: ax(2), ry: ax(3), lt: bt(6), rt: bt(7), buttons };
+  }
+  const key = JSON.stringify(pad);
+  if (key !== lastPad) {
+    lastPad = key;
+    send({ type: "pad", pad });
+  }
+}
 
 function pointerMsg(e) {
   const r = canvas.getBoundingClientRect();
@@ -159,6 +195,7 @@ document.addEventListener("dblclick", (e) => {
 // Window size or devicePixelRatio (zoom, moving to another monitor).
 let [w, h] = screenSize();
 function watchSize() {
+  pollPad();
   const [nw, nh] = screenSize();
   if (nw !== w || nh !== h) {
     [w, h] = [nw, nh];

@@ -8,7 +8,8 @@
 // Messages to the page: {type: "ready", backend}, {type: "cursor", show},
 // {type: "tiff", bytes}, {type: "config", text}, {type: "fallback", reason},
 // {type: "bench", report} (?bench=SECS: frame statistics after SECS seconds).
-// Messages from the page: {type: "key", vk, text}, {type: "pointer", x, y},
+// Messages from the page: {type: "key", vk, text}, {type: "keyup", vk},
+// {type: "blur"}, {type: "pad", pad}, {type: "pointer", x, y},
 // {type: "button", down}, {type: "wheel", lines},
 // {type: "resize", width, height, ratio}.
 
@@ -78,6 +79,10 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
   const timeScale = Number(params.get("timescale"));
   if (timeScale > 0) app.set_timescale(timeScale);
   if (params.get("enhanced") === "1") app.exec("enhanced 1", true);
+  const mode = params.get("mode");
+  if (["classic", "airshow", "flight"].includes(mode)) app.exec("sim_mode " + mode, true);
+  const camera = params.get("camera");
+  if (["tower", "chase", "cockpit", "orbit", "free", "director"].includes(camera)) app.exec("cam_mode " + camera, true);
   const renderer = params.get("renderer");
   if (renderer === "gpu" || renderer === "software") app.exec("r_renderer " + renderer, true);
   if (params.get("exec")) app.exec(params.get("exec"), true);
@@ -153,6 +158,20 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
         case "key":
           app.key(m.vk);
           if (m.text) app.text(m.text);
+          break;
+        case "keyup":
+          app.key_up(m.vk);
+          break;
+        case "blur":
+          app.blur();
+          break;
+        case "pad":
+          if (m.pad) {
+            const p = m.pad;
+            app.pad(true, p.lx, p.ly, p.rx, p.ry, p.lt, p.rt, p.buttons);
+          } else {
+            app.pad(false, 0, 0, 0, 0, 0, 0, 0);
+          }
           break;
         case "pointer":
           app.pointer(m.x, m.y);

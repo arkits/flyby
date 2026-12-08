@@ -139,6 +139,31 @@ impl WebApp {
         self.input.keys.push(vk);
     }
 
+    /// A key release (ends held `+` commands such as `+pitchup`).
+    pub fn key_up(&mut self, vk: u32) {
+        self.input.keys_up.push(vk);
+    }
+
+    /// The page lost focus: release every held key.
+    pub fn blur(&mut self) {
+        self.input.focus_lost = true;
+    }
+
+    /// The first gamepad (W3C standard mapping), or none (`connected`
+    /// false).  Sticks -1..1, triggers 0..1, `buttons` the `PAD_*` bits.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pad(&mut self, connected: bool, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, buttons: u32) {
+        self.input.pad = connected.then_some(crate::engine::game::Pad {
+            lx,
+            ly,
+            rx,
+            ry,
+            lt,
+            rt,
+            buttons,
+        });
+    }
+
     /// Typed text.
     pub fn text(&mut self, s: &str) {
         self.input.text.push_str(s);
@@ -193,6 +218,7 @@ impl WebApp {
         let input = std::mem::take(&mut self.input);
         self.input.down = input.down;
         self.input.pointer = input.pointer;
+        self.input.pad = input.pad;
         self.engine.frame(&input);
         let (w, h) = self.engine.size();
         if let Some(g) = &mut self.gpu {
