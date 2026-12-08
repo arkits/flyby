@@ -50,3 +50,4 @@ FLYBY2
 .vercel
 .env*.local
 .superpowers/
+!tests/gpu_ref/*.ppm
