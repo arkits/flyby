@@ -31,6 +31,8 @@ struct Globals {
     horizon: [f32; 4],
     ground: [f32; 4],
     params: [f32; 4],
+    /// cloud cover, unused x3
+    extra: [f32; 4],
 }
 
 const OFFSCREEN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -129,6 +131,8 @@ pub struct SceneRenderer {
     dynamic: Dyn,
     smoke_buf: Dyn,
     srgb: bool,
+    /// The previous frame's clip-from-world and eye (motion blur).
+    prev_camera: Option<([[f32; 4]; 4], [f32; 3])>,
 }
 
 impl SceneRenderer {
@@ -443,6 +447,7 @@ impl SceneRenderer {
             dynamic: Dyn::new(device, "dynamic"),
             smoke_buf: Dyn::new(device, "smoke"),
             srgb,
+            prev_camera: None,
         }
     }
 
@@ -638,6 +643,7 @@ impl SceneRenderer {
                 if post.tonemap { 1.0 } else { 0.0 },
                 post.exposure,
             ],
+            extra: [post.clouds, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&gl));
 
@@ -787,7 +793,18 @@ impl SceneRenderer {
         }
 
         // post-process into the target
-        let u = super::BlitUniform::new(self.srgb, true, Some(post), size.1, false);
+        let mut u = super::BlitUniform::new(self.srgb, true, Some(post), size.1, false);
+        // motion blur reprojects through the previous frame's camera; a cut
+        // (or the first frame) has none
+        let eye = scene.eye;
+        let prev = match self.prev_camera {
+            Some((vp, pe)) if (0..3).map(|i| (eye[i] - pe[i]).powi(2)).sum::<f32>() < 400.0 * 400.0 => vp,
+            _ => scene.view_proj,
+        };
+        u.eye = [eye[0], eye[1], eye[2], 1.0];
+        u.inv_view_proj = scene.inv_view_proj;
+        u.prev_view_proj = prev;
+        self.prev_camera = Some((scene.view_proj, eye));
         queue.write_buffer(&self.post_uniform, 0, bytemuck::bytes_of(&u));
         if post.dof_focus > 0.0 || post.bloom > 0.0 {
             let fullscreen = |enc: &mut wgpu::CommandEncoder,

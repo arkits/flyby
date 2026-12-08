@@ -42,6 +42,13 @@ pub struct PostUniform {
     /// at this exposure.
     pub tonemap: bool,
     pub exposure: f32,
+    /// Camera motion blur: the shutter open for this fraction of a frame
+    /// (0 = off).  Pixels nearer than `motion_keep` metres (the tracked
+    /// aircraft; 0 = none) stay sharp, as in a panning shot.
+    pub motion_blur: f32,
+    pub motion_keep: f32,
+    /// Cloud cover 0..1 (0 = clear sky).
+    pub clouds: f32,
 }
 
 impl Default for PostUniform {
@@ -59,6 +66,9 @@ impl Default for PostUniform {
             dof_debug: false,
             tonemap: false,
             exposure: 1.0,
+            motion_blur: 0.0,
+            motion_keep: 0.0,
+            clouds: 0.0,
         }
     }
 }
@@ -77,6 +87,14 @@ pub(crate) struct BlitUniform {
     /// depth-of-field focus distance, blur radius, chromatic aberration,
     /// unused (scene only: the texture's alpha holds log depth)
     lens: [f32; 4],
+    // The post pass only (blit.wgsl declares the first four fields):
+    /// motion blur shutter, sharp distance, unused, unused
+    motion: [f32; 4],
+    /// camera position (world)
+    eye: [f32; 4],
+    /// world-from-clip of this frame, clip-from-world of the previous one
+    inv_view_proj: [[f32; 4]; 4],
+    prev_view_proj: [[f32; 4]; 4],
 }
 
 impl BlitUniform {
@@ -88,6 +106,10 @@ impl BlitUniform {
             post: [p.brightness, p.contrast, p.color_mode as f32, f(p.vignette)],
             post2: [f(p.scanlines), height as f32, p.bloom, 0.0],
             lens: [p.dof_focus, p.dof_radius, p.chroma, f(p.dof_debug)],
+            motion: [p.motion_blur, p.motion_keep, 0.0, 0.0],
+            eye: [0.0; 4],
+            inv_view_proj: [[0.0; 4]; 4],
+            prev_view_proj: [[0.0; 4]; 4],
         }
     }
 }
@@ -418,12 +440,7 @@ impl Gpu {
             });
             let uniform = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("blit"),
-                contents: bytemuck::bytes_of(&BlitUniform {
-                    flags: [0.0; 4],
-                    post: [1.0, 1.0, 0.0, 0.0],
-                    post2: [0.0; 4],
-                    lens: [0.0; 4],
-                }),
+                contents: bytemuck::bytes_of(&BlitUniform::new(false, false, None, 0, false)),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
             let view = tex.create_view(&Default::default());

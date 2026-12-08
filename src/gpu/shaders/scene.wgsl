@@ -8,6 +8,8 @@ struct Globals {
     ground: vec4<f32>,
     // fog distance, time, tone mapping on, exposure
     params: vec4<f32>,
+    // cloud cover, unused x3
+    extra: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 
@@ -219,6 +221,41 @@ fn vs_sky(@builtin(vertex_index) k: u32) -> SkyOut {
     return o;
 }
 
+// ---- clouds -----------------------------------------------------------------
+// A layer of fair-weather cumulus at CLOUD_BASE: fractal noise drifting with
+// the wind, thinned by `extra.x` (cover), lit from above with a bright rim
+// towards the sun, fading into the haze with distance.
+
+const CLOUD_BASE: f32 = 2400.0;
+
+fn fbm(p_in: vec2<f32>) -> f32 {
+    var p = p_in;
+    var s = 0.0;
+    var a = 0.5;
+    for (var k = 0; k < 5; k = k + 1) {
+        s = s + vnoise(p) * a;
+        p = mat2x2<f32>(1.6, 1.2, -1.2, 1.6) * p;
+        a = a * 0.5;
+    }
+    return s;
+}
+
+// (density 0..1, light 0..1) of the cloud layer along `dir`
+fn clouds(dir: vec3<f32>) -> vec2<f32> {
+    let cover = g.extra.x;
+    let eye = g.eye.xyz;
+    if (cover <= 0.0 || dir.y <= 0.004 || eye.y >= CLOUD_BASE) { return vec2(0.0); }
+    let t = (CLOUD_BASE - eye.y) / dir.y;
+    let p = (eye.xz + dir.xz * t) / 1500.0 + vec2(g.params.y * 0.004, g.params.y * 0.0017);
+    let n = fbm(p);
+    let thr = 0.78 - 0.4 * cover;
+    let dens = smoothstep(thr, thr + 0.22, n);
+    // thicker cores are darker underneath
+    let light = 1.0 - 0.45 * smoothstep(thr + 0.1, thr + 0.45, fbm(p * 1.9 + 7.3));
+    let fade = exp(-t / 26000.0) * smoothstep(0.004, 0.06, dir.y);
+    return vec2(dens * fade, light);
+}
+
 @fragment
 fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     let a = g.inv_view_proj * vec4(i.ndc, 0.0, 1.0);
@@ -226,13 +263,21 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     let dir = normalize(b.xyz / b.w - a.xyz / a.w);
     let up = clamp(dir.y, 0.0, 1.0);
     let sun = max(dot(dir, g.light.xyz), 0.0);
+    let cl = clouds(dir);
     if (hdr()) {
         var c = mix(horizon(), lin(g.sky.rgb) * 2.6, pow(smoothstep(0.0, 0.5, up), 0.55));
-        c = c + vec3(1.0, 0.95, 0.85) * (pow(sun, 20000.0) * 120.0 + pow(sun, 600.0) * 1.2 + pow(sun, 16.0) * 0.18);
+        // forward scattering: the haze brightens and warms towards the sun
+        c = c + vec3(1.0, 0.85, 0.65) * pow(sun, 6.0) * 0.5 * (1.0 - up);
+        let rim = 1.0 + pow(sun, 8.0) * 2.0;
+        let cloud = vec3(1.0, 0.98, 0.95) * 3.4 * (0.55 + 0.45 * cl.y) * rim;
+        c = mix(c, mix(cloud, horizon(), 0.25), cl.x);
+        c = c + vec3(1.0, 0.95, 0.85) * (pow(sun, 20000.0) * 120.0 * (1.0 - cl.x) + pow(sun, 600.0) * 1.2 + pow(sun, 16.0) * 0.18);
         return vec4(finish(c), 1.0);
     }
     var c = mix(g.horizon.rgb, g.sky.rgb * 0.92, pow(smoothstep(0.0, 0.5, up), 0.55));
-    c = c + vec3(1.0, 0.96, 0.85) * (pow(sun, 900.0) * 0.9 + pow(sun, 24.0) * 0.12);
+    let cloud = vec3(0.97, 0.97, 0.98) * (0.72 + 0.28 * cl.y);
+    c = mix(c, mix(cloud, g.horizon.rgb, 0.2), cl.x);
+    c = c + vec3(1.0, 0.96, 0.85) * (pow(sun, 900.0) * 0.9 * (1.0 - cl.x) + pow(sun, 24.0) * 0.12);
     return vec4(c, 1.0);
 }
 

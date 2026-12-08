@@ -180,6 +180,18 @@ pub fn registry() -> Vec<Cvar> {
             1.0,
             "Glow around bright highlights (GPU renderer)",
         ),
+        c(
+            "mat_motionblur",
+            Kind::Float(0.0, 1.0),
+            0.5,
+            "Camera motion blur: shutter open for this fraction of a frame; the tracked aircraft stay sharp (GPU renderer)",
+        ),
+        c(
+            "r_clouds",
+            Kind::Float(0.0, 1.0),
+            0.45,
+            "Cloud cover (GPU renderer)",
+        ),
         c("mat_vignette", Kind::Bool, 0.0, "Darken the frame edges"),
         c("mat_scanlines", Kind::Bool, 0.0, "CRT scanline effect"),
         c("fps_max", Kind::Int(0, 300), 0.0, "Frame rate limit (0 = display rate)"),

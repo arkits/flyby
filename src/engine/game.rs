@@ -132,6 +132,9 @@ pub struct Game {
     /// Wall-clock seconds of the last frame (camera smoothing).
     pub dt: f64,
     mode_prev: Option<usize>,
+    /// `cam_mode` at the last sync (an explicit camera choice wins over
+    /// the mode's default).
+    cam_seen: Option<f64>,
 }
 
 /// Rough half-length of a model (camera distances).
@@ -268,15 +271,19 @@ impl Engine {
     /// changes.
     pub(super) fn sync_world(&mut self) {
         let mode = self.sim_mode();
+        let cam_now = self.get("cam_mode");
         if self.game.mode_prev.unwrap_or(0) != mode {
             {
-                // each mode has its natural camera
+                // each mode has its natural camera, unless one was chosen
+                // along with the mode (`sim_mode flight; cam_mode cockpit`)
                 let cam = match mode {
                     1 => "director",
                     2 => "chase",
                     _ => "tower",
                 };
-                self.set("cam_mode", cam);
+                if self.game.cam_seen.unwrap_or(0.0) == cam_now {
+                    self.set("cam_mode", cam);
+                }
                 if mode == 0 && self.game.mode_prev.is_some() {
                     // the original show restarts (its clock has moved on)
                     let seed = self.seed;
@@ -286,6 +293,7 @@ impl Engine {
             }
         }
         self.game.mode_prev = Some(mode);
+        self.game.cam_seen = Some(self.get("cam_mode"));
         if mode == 0 {
             self.game.world = None;
             self.game.world_key = None;

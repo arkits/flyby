@@ -1,4 +1,14 @@
-struct U { flags: vec4<f32>, post: vec4<f32>, post2: vec4<f32>, lens: vec4<f32> };
+struct U {
+    flags: vec4<f32>,
+    post: vec4<f32>,
+    post2: vec4<f32>,
+    lens: vec4<f32>,
+    // shutter fraction, sharp distance (m), unused, unused
+    motion: vec4<f32>,
+    eye: vec4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    prev_view_proj: mat4x4<f32>,
+};
 // Bindings per pass (unused slots hold any texture the pass does not write):
 //   prep:   tex = resolved scene, dtex = depth code
 //   tile:   tex = half-res copy
@@ -224,10 +234,58 @@ fn dof_upsample(pos: vec2<f32>, a: f32) -> vec4<f32> {
     return acc / max(tot, 1e-6);
 }
 
+// ---- camera motion blur ------------------------------------------------------
+// Each pixel's world position (view ray x depth code) reprojected through
+// the previous frame's camera gives its screen motion; the colour is
+// averaged along it.  Points nearer than the sharp distance (the aircraft
+// the camera tracks) neither blur nor smear into the background.
+
+fn sharpness(a: f32) -> f32 {
+    if (u.motion.y <= 0.0) { return 1.0; }
+    return smoothstep(u.motion.y * 1.3, u.motion.y * 2.5, depth_of(a));
+}
+
+fn screen_motion(uv: vec2<f32>, a: f32) -> vec2<f32> {
+    let ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let n = u.inv_view_proj * vec4(ndc, 0.0, 1.0);
+    let f = u.inv_view_proj * vec4(ndc, 1.0, 1.0);
+    let dir = normalize(f.xyz / f.w - n.xyz / n.w);
+    let world = u.eye.xyz + dir * depth_of(a);
+    let pc = u.prev_view_proj * vec4(world, 1.0);
+    if (pc.w <= 0.0) { return vec2(0.0); }
+    let p = pc.xy / pc.w;
+    return uv - vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+}
+
+fn motion_blur(uv: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
+    let a = textureSampleLevel(dtex, smp, uv, 0.0).r;
+    let keep = sharpness(a);
+    if (keep <= 0.0) { return base; }
+    let dim = vec2<f32>(textureDimensions(tex));
+    var v = screen_motion(uv, a) * u.motion.x * keep;
+    let len_px = length(v * dim);
+    let max_px = 32.0 * dim.y / 720.0;
+    if (len_px < 0.75) { return base; }
+    if (len_px > max_px) { v = v * (max_px / len_px); }
+    var acc = base;
+    var tot = 1.0;
+    for (var i = 0; i < 12; i = i + 1) {
+        let t = (f32(i) + 0.5) / 12.0 - 0.5;
+        let tc = uv + v * t;
+        let w = sharpness(textureSampleLevel(dtex, smp, tc, 0.0).r);
+        acc = acc + textureSampleLevel(tex, smp, tc, 0.0).rgb * w;
+        tot = tot + w;
+    }
+    return acc / tot;
+}
+
 @fragment
 fn fs_final(in: VsOut) -> @location(0) vec4<f32> {
     let c = textureSampleLevel(tex, smp, in.uv, 0.0);
     var rgb = c.rgb;
+    if (u.motion.x > 0.0) {
+        rgb = motion_blur(in.uv, rgb);
+    }
     if (u.lens.x > 0.0) {
         let a = textureSampleLevel(dtex, smp, in.uv, 0.0).r;
         let scale = f32(textureDimensions(tex).y) / 720.0;

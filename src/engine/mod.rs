@@ -1121,7 +1121,8 @@ impl Engine {
             vignette: p.vignette,
             scanlines: p.scanlines,
             bloom: if self.on("mat_bloom") { 0.6 } else { 0.0 },
-            dof_focus: if self.on("mat_dof") && self.focus > 0.0 {
+            // (no depth of field from the cockpit: eyes refocus)
+            dof_focus: if self.on("mat_dof") && self.focus > 0.0 && !self.game.view.is_some_and(|v| v.hide_target) {
                 self.focus as f32
             } else {
                 0.0
@@ -1131,6 +1132,17 @@ impl Engine {
             dof_debug: self.on("mat_dof_debug"),
             tonemap: self.on("mat_tonemap"),
             exposure: self.get("mat_exposure") as f32,
+            motion_blur: self.get("mat_motionblur") as f32,
+            motion_keep: if self.focus > 0.0 && !self.game.view.is_some_and(|v| v.hide_target) {
+                self.focus as f32
+            } else {
+                0.0
+            },
+            clouds: if self.on("r_drawsky") {
+                self.get("r_clouds") as f32
+            } else {
+                0.0
+            },
         }
     }
 

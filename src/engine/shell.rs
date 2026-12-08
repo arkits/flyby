@@ -974,7 +974,7 @@ fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     check_row(ui, o, ir.x + 190.0, ir.y + 40.0, "CRT scanlines", "mat_scanlines");
     check_row(ui, o, ir.x + 380.0, ir.y + 40.0, "Bloom (GPU)", "mat_bloom");
 
-    let gl = Rect::new(r.x, g1.bottom() + 12.0, r.w, 150.0);
+    let gl = Rect::new(r.x, g1.bottom() + 10.0, r.w, 176.0);
     group(ui, gl, "Camera (GPU)");
     let il = Rect::new(gl.x + 16.0, gl.y + 24.0, gl.w - 32.0, gl.h);
     check_row(ui, o, il.x, il.y, "Depth of field (autofocus)", "mat_dof");
@@ -1003,6 +1003,24 @@ fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
         ui,
         o,
         il,
+        il.y + 120.0,
+        "Motion blur",
+        "mat_motionblur",
+        0.0,
+        1.0,
+        0.05,
+        &|v| {
+            if v <= 0.0 {
+                "Off".into()
+            } else {
+                format!("{:.0}\u{b0} shutter", v * 360.0)
+            }
+        },
+    );
+    slider_row(
+        ui,
+        o,
+        il,
         il.y + 28.0,
         "Aperture",
         "mat_dof_aperture",
@@ -1012,18 +1030,22 @@ fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
         &|v| format!("f/{:.1}", 5.6 / v),
     );
 
-    let g2 = Rect::new(r.x, gl.bottom() + 12.0, r.w, 90.0);
+    let g2 = Rect::new(r.x, gl.bottom() + 10.0, r.w, 92.0);
     group(ui, g2, "World detail");
-    let (x0, x1, y0) = (g2.x + 16.0, g2.x + 16.0 + 190.0, g2.y + 26.0);
+    let (x0, y0) = (g2.x + 16.0, g2.y + 26.0);
+    let col = ((g2.w - 32.0) / 4.0).floor();
     check_row(ui, o, x0, y0, "Sky and ground", "r_drawsky");
-    check_row(ui, o, x1, y0, "Airfield", "r_drawfield");
-    check_row(ui, o, x0, y0 + 30.0, "Ground grid", "r_drawgrid");
-    check_row(ui, o, x1, y0 + 30.0, "Aircraft", "r_drawaircraft");
-    hint(
-        ui,
-        r,
-        "Post-processing is applied to the presented frame, after the original renderer.",
-    );
+    check_row(ui, o, x0 + col, y0, "Airfield", "r_drawfield");
+    check_row(ui, o, x0 + 2.0 * col, y0, "Ground grid", "r_drawgrid");
+    check_row(ui, o, x0 + 3.0 * col, y0, "Aircraft", "r_drawaircraft");
+    let iw = Rect::new(g2.x + 16.0, g2.y, g2.w - 32.0, g2.h);
+    slider_row(ui, o, iw, y0 + 30.0, "Clouds (GPU)", "r_clouds", 0.0, 1.0, 0.05, &|v| {
+        if v <= 0.0 {
+            "Clear".into()
+        } else {
+            format!("{:.0}%", v * 100.0)
+        }
+    });
 }
 
 fn page_sim(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect, cmds: &mut Vec<String>) {
