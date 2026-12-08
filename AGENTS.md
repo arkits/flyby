@@ -66,7 +66,8 @@ The project has two layers with different rules:
 See the table in [`README.md`](./README.md).  Entry points: `src/flyby.rs`
 (program flow), `src/impulse/gfx.rs` (3D pipeline), `src/impulse/raster.rs`
 (screensaver 2D back end), `src/web.rs` (wasm exports), `src/main.rs`
-(native), `src/impulse/render.rs` (T key TIFF renderer).
+(native; the app is `src/native/`: `args.rs`, `keys.rs`, `host.rs` window
+and event loop, `drivers.rs` engine / raw program), `src/impulse/render.rs` (T key TIFF renderer).
 
 The engine shell (not part of the port) lives in `src/engine/` (cvars,
 commands (`commands.rs`), glTF model import (`model.rs`), binds, sim clock, game modes and cameras
@@ -88,9 +89,10 @@ The GPU renderer (`src/gpu/`) is also an engine addition (WGSL in
 tests in `tests/gpu.rs` against `tests/gpu_ref/`, rewritten with
 `FLYBY_BLESS=1` after a deliberate change): `scene.rs` turns
 `FlyBy::scene_parts()` into world-space vertex lists (CPU, unit-tested),
-`scene_renderer.rs` draws them with wgpu (`shadow.rs` cascaded shadow
-maps, `terrain.rs` the mountain clipmap mesh), `mod.rs` owns the device/surface,
-uploads and the UI-overlay composite.  It never changes simulation state;
+`scene_renderer/` draws them with wgpu (`targets.rs` render targets,
+`post.rs` the post-processing chain), `shadow.rs` the cascaded shadow
+maps, `terrain.rs` the mountain clipmap mesh, `mod.rs` owns the
+device/surface, uploads and the UI-overlay composite.  It never changes simulation state;
 the software renderer remains the reference.
 
 Threads: `src/par.rs` (`rows_mut`) is the only place work is spread over

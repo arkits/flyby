@@ -302,7 +302,8 @@ src/gpu/        wgpu renderer (shaders in src/gpu/shaders/*.wgsl;
                 r_reload_shaders reloads them in a desktop build)
 src/audio/      sound mix and the native synthesiser
 src/ui/         software painter, glyph cache, VGUI-style widgets
-src/main.rs, src/web.rs   native and wasm hosts
+src/main.rs, src/native/  native host (args, window and event loop, drivers)
+src/web.rs      wasm host
 web/            static browser host
 assets/         data extracted from FLYBY2 (+ original licence), manoeuvres, UI font
 tests/          asset loading, golden frames, GPU image tests (tests/gpu_ref)

@@ -3,13 +3,19 @@
 //! specular, fog), translucent smoke; multisampled, resolved, then
 //! post-processed into the target.
 
+mod dynbuf;
+mod post;
+mod targets;
+
 use std::rc::Rc;
 
 use super::scene::{FieldMesh, Scene, SmokeVertex, Vertex};
 use super::shadow::{self, Shadows};
 use super::PostUniform;
 
-pub(crate) const SCENE_WGSL: &str = include_str!("shaders/scene.wgsl");
+use dynbuf::Dyn;
+use targets::{globals_bind_group, post_bind_layout, Targets};
+pub(crate) const SCENE_WGSL: &str = include_str!("../shaders/scene.wgsl");
 
 /// Post-processing of the resolved scene.  Depth of field and bloom are
 /// gathers over a wide neighbourhood, so they run on reduced-resolution
@@ -19,7 +25,7 @@ pub(crate) const SCENE_WGSL: &str = include_str!("shaders/scene.wgsl");
 /// `fs_fx` (the bokeh, half resolution) gathers no further than any sample
 /// can reach; `fs_bloom` runs at quarter resolution; `fs_final` composites
 /// them over the full-resolution frame, keeping in-focus pixels sharp.
-pub(crate) const POST_WGSL: &str = include_str!("shaders/post.wgsl");
+pub(crate) const POST_WGSL: &str = include_str!("../shaders/post.wgsl");
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -48,73 +54,6 @@ type TerrainKey = (i64, i64, [u32; 3]);
 
 const OFFSCREEN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-
-struct Targets {
-    size: (u32, u32),
-    msaa: Option<wgpu::TextureView>,
-    depth: wgpu::TextureView,
-    resolve: wgpu::TextureView,
-    dcode: wgpu::TextureView,
-    dcode_depth: wgpu::TextureView,
-    /// Half resolution: colour + depth code, bokeh; per-tile blur maxima
-    /// (raw, dilated); quarter-resolution bloom.
-    half: wgpu::TextureView,
-    half_dof: wgpu::TextureView,
-    tiles: wgpu::TextureView,
-    tiles_dilated: wgpu::TextureView,
-    bloom: wgpu::TextureView,
-    prep_bind: wgpu::BindGroup,
-    tile_bind: wgpu::BindGroup,
-    dilate_bind: wgpu::BindGroup,
-    fx_bind: wgpu::BindGroup,
-    bloom_bind: wgpu::BindGroup,
-    post_bind: wgpu::BindGroup,
-}
-
-/// A vertex buffer that grows as needed.
-struct Dyn {
-    buf: wgpu::Buffer,
-    cap: u64,
-    usage_label: &'static str,
-}
-
-impl Dyn {
-    fn new(device: &wgpu::Device, label: &'static str) -> Self {
-        let cap = 64 * 1024;
-        Dyn {
-            buf: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: cap,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            cap,
-            usage_label: label,
-        }
-    }
-
-    fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8]) {
-        let need = (data.len() as u64).max(4).next_multiple_of(4);
-        if need > self.cap {
-            self.cap = need.next_power_of_two();
-            self.buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(self.usage_label),
-                size: self.cap,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
-        if !data.is_empty() {
-            if !data.len().is_multiple_of(4) {
-                let mut padded = data.to_vec();
-                padded.resize(need as usize, 0);
-                queue.write_buffer(&self.buf, 0, &padded);
-            } else {
-                queue.write_buffer(&self.buf, 0, data);
-            }
-        }
-    }
-}
 
 pub struct SceneRenderer {
     samples: u32,
@@ -498,126 +437,6 @@ impl SceneRenderer {
         self.samples
     }
 
-    fn targets(&mut self, device: &wgpu::Device, size: (u32, u32)) {
-        if self.targets.as_ref().map(|t| t.size) == Some(size) {
-            return;
-        }
-        let tex = |label: &str, format, samples, usage| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: size.0,
-                        height: size.1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: samples,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                })
-                .create_view(&Default::default())
-        };
-        let att = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let msaa = (self.samples > 1).then(|| tex("msaa", OFFSCREEN, self.samples, att));
-        let depth = tex("depth", DEPTH, self.samples, att);
-        let resolve = tex("resolve", OFFSCREEN, 1, att | wgpu::TextureUsages::TEXTURE_BINDING);
-        let dcode = tex("depth code", OFFSCREEN, 1, att | wgpu::TextureUsages::TEXTURE_BINDING);
-        let dcode_depth = tex("depth code z", DEPTH, 1, att);
-        let half_size = (size.0.div_ceil(2), size.1.div_ceil(2));
-        let small_tex = |label: &str, half_size: (u32, u32)| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: half_size.0,
-                        height: half_size.1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: OFFSCREEN,
-                    usage: att | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                })
-                .create_view(&Default::default())
-        };
-        let half = small_tex("half", half_size);
-        let half_dof = small_tex("half dof", half_size);
-        let tile_size = (half_size.0.div_ceil(16), half_size.1.div_ceil(16));
-        let tiles = small_tex("dof tiles", tile_size);
-        let tiles_dilated = small_tex("dof tiles dilated", tile_size);
-        let bloom = small_tex("bloom", (size.0.div_ceil(4), size.1.div_ceil(4)));
-        // a pass may not sample what it renders to: unused slots get a
-        // texture the pass does not write
-        let bind = |label: &str, views: [&wgpu::TextureView; 5]| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &self.post_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(views[0]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: self.post_uniform.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(views[1]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(views[2]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(views[3]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(views[4]),
-                    },
-                ],
-            })
-        };
-        let prep_bind = bind("post prep", [&resolve, &dcode, &dcode, &dcode, &dcode]);
-        let tile_bind = bind("post tile", [&half, &half, &half, &half, &half]);
-        let dilate_bind = bind("post dilate", [&tiles, &half, &half, &half, &half]);
-        let fx_bind = bind("post fx", [&half, &half, &tiles_dilated, &half, &half]);
-        let bloom_bind = bind("post bloom", [&half, &half, &half, &half, &half]);
-        let post_bind = bind("post", [&resolve, &dcode, &half_dof, &half, &bloom]);
-        self.targets = Some(Targets {
-            size,
-            msaa,
-            depth,
-            resolve,
-            dcode,
-            dcode_depth,
-            half,
-            half_dof,
-            tiles,
-            tiles_dilated,
-            bloom,
-            prep_bind,
-            tile_bind,
-            dilate_bind,
-            fx_bind,
-            bloom_bind,
-            post_bind,
-        });
-    }
-
     fn upload_field(&mut self, device: &wgpu::Device, f: &Rc<FieldMesh>) {
         if self.field.as_ref().map(|x| x.0) == Some(f.id) {
             return;
@@ -889,179 +708,6 @@ impl SceneRenderer {
             }
         }
 
-        // post-process into the target
-        let mut u = super::BlitUniform::new(self.srgb, true, Some(post), size.1, false);
-        // motion blur reprojects through the previous frame's camera; a cut
-        // (or the first frame) has none
-        let eye = scene.eye;
-        let prev = match self.prev_camera {
-            Some((vp, pe)) if (0..3).map(|i| (eye[i] - pe[i]).powi(2)).sum::<f32>() < 400.0 * 400.0 => vp,
-            _ => scene.view_proj,
-        };
-        u.eye = [eye[0], eye[1], eye[2], 1.0];
-        u.inv_view_proj = scene.inv_view_proj;
-        u.prev_view_proj = prev;
-        self.prev_camera = Some((scene.view_proj, eye));
-        queue.write_buffer(&self.post_uniform, 0, bytemuck::bytes_of(&u));
-        if post.dof_focus > 0.0 || post.bloom > 0.0 {
-            let fullscreen = |enc: &mut wgpu::CommandEncoder,
-                              timestamp_writes: Option<wgpu::RenderPassTimestampWrites>,
-                              label: &str,
-                              targets: &[&wgpu::TextureView],
-                              pipe: &wgpu::RenderPipeline,
-                              bind: &wgpu::BindGroup| {
-                let atts: Vec<Option<wgpu::RenderPassColorAttachment>> = targets
-                    .iter()
-                    .map(|v| {
-                        Some(wgpu::RenderPassColorAttachment {
-                            view: v,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })
-                    })
-                    .collect();
-                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some(label),
-                    color_attachments: &atts,
-                    timestamp_writes,
-                    ..Default::default()
-                });
-                pass.set_pipeline(pipe);
-                pass.set_bind_group(0, bind, &[]);
-                pass.draw(0..3, 0..1);
-            };
-            fullscreen(
-                enc,
-                timer.as_mut().and_then(|t| t.pass("prep")),
-                "post prep",
-                &[&t.half],
-                &self.post_prep,
-                &t.prep_bind,
-            );
-            if post.dof_focus > 0.0 {
-                fullscreen(
-                    enc,
-                    timer.as_mut().and_then(|t| t.pass("tile")),
-                    "post tile",
-                    &[&t.tiles],
-                    &self.post_tile,
-                    &t.tile_bind,
-                );
-                fullscreen(
-                    enc,
-                    timer.as_mut().and_then(|t| t.pass("dilate")),
-                    "post dilate",
-                    &[&t.tiles_dilated],
-                    &self.post_dilate,
-                    &t.dilate_bind,
-                );
-                fullscreen(
-                    enc,
-                    timer.as_mut().and_then(|t| t.pass("dof")),
-                    "post dof",
-                    &[&t.half_dof],
-                    &self.post_fx,
-                    &t.fx_bind,
-                );
-            }
-            if post.bloom > 0.0 {
-                fullscreen(
-                    enc,
-                    timer.as_mut().and_then(|t| t.pass("bloom")),
-                    "post bloom",
-                    &[&t.bloom],
-                    &self.post_bloom,
-                    &t.bloom_bind,
-                );
-            }
-        }
-        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("post"),
-            timestamp_writes: timer.as_mut().and_then(|t| t.pass("final")),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.post);
-        pass.set_bind_group(0, &t.post_bind, &[]);
-        pass.draw(0..3, 0..1);
+        self.post_process(queue, enc, target, size, scene, post, timer);
     }
-}
-
-fn globals_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    globals: &wgpu::Buffer,
-    shadows: &Shadows,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("globals"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&shadows.view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&shadows.sampler),
-            },
-        ],
-    })
-}
-
-/// Bind group layout of the post shader: scene, sampler, uniform, depth
-/// code and three auxiliary textures (see `POST_WGSL`).
-fn post_bind_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let tex = |binding| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("post"),
-        entries: &[
-            tex(0),
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            tex(3),
-            tex(4),
-            tex(5),
-            tex(6),
-        ],
-    })
 }
