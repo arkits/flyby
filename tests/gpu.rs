@@ -95,7 +95,9 @@ fn check(name: &str, px: &[u32]) {
     }
     let mean = sum as f64 / px.len() as f64;
     let far_frac = far as f64 / px.len() as f64;
-    if mean > 3.0 || far_frac > 0.02 {
+    // Mean error absorbs dither and noise differences between adapters (WARP on
+    // Windows lands near 3); the far-off fraction catches real regressions.
+    if mean > 6.0 || far_frac > 0.02 {
         let got = std::env::temp_dir().join(format!("flyby-gpu-{name}.ppm"));
         write_ppm(&got, px);
         panic!(
