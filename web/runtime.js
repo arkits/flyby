@@ -80,7 +80,7 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
   if (timeScale > 0) app.set_timescale(timeScale);
   if (params.get("enhanced") === "1") app.exec("enhanced 1", true);
   const mode = params.get("mode");
-  if (["classic", "airshow", "flight"].includes(mode)) app.exec("sim_mode " + mode, true);
+  if (["show", "classic", "airshow", "flight"].includes(mode)) app.exec("sim_mode " + mode, true);
   const camera = params.get("camera");
   if (["tower", "chase", "cockpit", "orbit", "free", "director"].includes(camera)) app.exec("cam_mode " + camera, true);
   const renderer = params.get("renderer");

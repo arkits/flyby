@@ -54,6 +54,7 @@ pub struct UiState {
     last_click: Option<(u64, f64)>,
     /// True when some widget was under the pointer this frame.
     pub over_ui: bool,
+    pub changing: bool,
 }
 
 impl UiState {
@@ -64,6 +65,7 @@ impl UiState {
         self.time += self.dt as f64;
         self.pick = None;
         self.over_ui = false;
+        self.changing = false;
         if let Some(p) = &self.popup {
             if ptr.pressed {
                 if p.rect.contains(ptr.pos) {
@@ -95,6 +97,7 @@ impl UiState {
         } else {
             *v = (*v - dt * speed).max(target);
         }
+        self.changing |= *v != target;
         *v
     }
 }
@@ -535,29 +538,25 @@ impl<'a> Ui<'a> {
         enabled: bool,
         focused: bool,
     ) -> (bool, bool) {
-        let w = self.c.measure(label, Face::Bold, size);
-        let lh = self.c.line_height(Face::Bold, size);
-        let r = Rect::new(x - 8.0, y - 3.0, w + 16.0, lh + 6.0);
+        let r = Rect::new(x - 9.0, y - 3.0, 256.0, 32.0);
         let (hover, clicked) = if enabled { self.interact(wid, r) } else { (false, false) };
-        let t = self.s.anim(wid, enabled && (hover || focused), 8.0);
-        let col = if enabled {
-            Rgba(200, 200, 200, 230).lerp(WHITE, t)
-        } else {
-            Rgba(120, 120, 120, 160)
-        };
+        let t = self.s.anim(wid, enabled && (hover || focused), 10.0);
         if t > 0.0 {
-            self.c.text_glow(
-                x,
-                y,
-                label,
-                Face::Bold,
-                size,
-                col,
-                Rgba(255, 255, 255, (34.0 * t) as u8),
-            );
-        } else {
-            self.c.text(x, y, label, Face::Bold, size, col);
+            self.c
+                .gradient_h(r, Rgba(60, 166, 151, (110.0 * t) as u8), Rgba(31, 83, 96, 0));
         }
+        self.c.fill(
+            Rect::new(r.x, y + 5.0, 3.0, 15.0),
+            DULL_WHITE.with_alpha(65).lerp(ORANGE, t),
+        );
+        self.c.text(
+            x + 8.0 + 6.0 * t,
+            y,
+            label,
+            Face::Bold,
+            size,
+            OFF_WHITE.lerp(HUD_YELLOW, t),
+        );
         (hover, clicked)
     }
 }

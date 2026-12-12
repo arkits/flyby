@@ -233,3 +233,33 @@ fn cloud_volume_is_visible_inside_and_from_above() {
         assert!(brighter > 500, "{height} m: only {brighter} lower pixels brightened");
     }
 }
+
+#[test]
+fn paused_background_survives_recomposition_and_reacts_to_world_settings() {
+    let Some((mut g, _lock)) = gpu() else { return };
+    let mut e = Engine::new(W as usize, H as usize, 1, Box::new(|| 0.0));
+    e.gpu_available = true;
+    e.exec("sim_mode flight; gamemenu; env_weather clear; env_time 12; env_day_minutes 0");
+    let mut capture = |engine: &mut Engine| {
+        engine.frame(&Default::default());
+        let scene = engine.gpu_scene().unwrap();
+        assert!(scene.frozen.is_some());
+        g.capture_scene(scene, engine.pixels(), W, H, &engine.gpu_post())
+            .unwrap()
+    };
+    let day = capture(&mut e);
+    assert!(day == capture(&mut e), "cached composite changed");
+    e.exec("env_time 0");
+    let night = capture(&mut e);
+    let brightness = |image: &[u32]| image.iter().map(|p| p & 255).sum::<u32>();
+    assert!(brightness(&night) < brightness(&day) / 2);
+    e.exec("env_weather rain; env_time 12");
+    let rain = capture(&mut e);
+    assert!(
+        day.iter()
+            .zip(&rain)
+            .filter(|(a, b)| (*a & 255u32).abs_diff(*b & 255u32) > 15)
+            .count()
+            > day.len() / 8
+    );
+}

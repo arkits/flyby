@@ -25,7 +25,7 @@
 //                   ?worker=0     run on the main thread (no web worker)
 //                   ?threads=0    single-threaded build even when the page is
 //                                 cross-origin isolated (scripts/serve-web.py)
-//                   ?mode=M       classic (default), airshow or flight
+//                   ?mode=M       show (default) or flight
 //                   ?camera=C     tower, chase, cockpit, orbit, free, director
 //                   ?exec=CMDS    console commands to run at start
 //                   ?config=0     ignore (and do not save) stored settings

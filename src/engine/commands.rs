@@ -5,6 +5,7 @@ use super::*;
 impl Engine {
     /// Run console commands (`;`/newline separated).
     pub fn exec(&mut self, text: &str) {
+        self.menu_cached = false;
         for cmd in cvar::split_commands(text) {
             let args = cvar::tokenize(&cmd);
             if !args.is_empty() {
@@ -72,6 +73,12 @@ impl Engine {
                     arg(3).parse::<f64>().unwrap_or(1.0),
                     arg(4).parse::<f64>().unwrap_or(1.0),
                 );
+                // Earlier saved F3 bindings cycled three entries.
+                let hi = if self.cvars[i].name == "sim_mode" {
+                    hi.min(1.0)
+                } else {
+                    hi
+                };
                 let mut v = self.cvars[i].value + step;
                 // Source wraps around at the ends.
                 if v > hi + 1e-9 {
@@ -156,7 +163,7 @@ impl Engine {
                 self.shell.menu_open = true;
                 let mut dialog = shell::OptionsDialog::new(self);
                 if let Ok(t) = arg(1).parse::<usize>() {
-                    dialog.tab = t.min(4);
+                    dialog.tab = t.min(5);
                 }
                 self.shell.options = Some(dialog);
             }
@@ -166,19 +173,16 @@ impl Engine {
             }
             "unpause" => self.set_paused(false),
             "nextshow" => {
-                let msg = match &mut self.game.world {
-                    Some(w) if w.mode == crate::sim::world::Mode::FreeFlight => {
+                self.sync_world();
+                let msg = if self.sim_mode() == 0 {
+                    self.next_display();
+                    self.sync_world();
+                    "Next display"
+                } else {
+                    if let Some(w) = &mut self.game.world {
                         w.respawn();
-                        "Respawned"
                     }
-                    Some(w) => {
-                        w.next_maneuver();
-                        "Next manoeuvre"
-                    }
-                    None => {
-                        self.fb.skip_show();
-                        "Next show"
-                    }
+                    "Respawned"
                 };
                 if self.in_bind {
                     self.toast = Some((msg.to_string(), (self.now)()));
@@ -228,6 +232,11 @@ impl Engine {
                 }
             }
             "sim_maneuver" => {
+                if self.sim_mode() == 0 {
+                    self.game.team = true;
+                    self.game.act_seconds = 0.0;
+                    self.sync_world();
+                }
                 let name = a[1..].join(" ");
                 let ok = match &mut self.game.world {
                     Some(w) if w.mode == crate::sim::world::Mode::AirShow => w.fly_maneuver(&name),
@@ -498,6 +507,11 @@ impl Engine {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string());
         #[cfg(target_arch = "wasm32")]
         let text: Result<String, String> = Err("no file access in the browser".into());
+        if text.is_ok() && self.sim_mode() == 0 {
+            self.game.team = true;
+            self.game.act_seconds = 0.0;
+            self.sync_world();
+        }
         let result = text.and_then(|t| match &mut self.game.world {
             Some(w) => w.load_maneuvers(&t),
             None => crate::sim::pilot::parse(&t).map(|m| m.len()),

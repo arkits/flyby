@@ -105,6 +105,16 @@ impl SceneRenderer {
                 );
             }
         }
+        self.composite(enc, target, timer);
+    }
+
+    pub(super) fn composite(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        timer: &mut Option<crate::gpu::timer::GpuTimer>,
+    ) {
+        let t = self.targets.as_ref().unwrap();
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("post"),
             timestamp_writes: timer.as_mut().and_then(|t| t.pass("final")),

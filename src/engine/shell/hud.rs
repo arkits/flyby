@@ -88,9 +88,16 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
                     let a = project_dir(ui, &v, d + right * (side * gap));
                     let b = project_dir(ui, &v, d + right * (side * half));
                     if let (Some(a), Some(b)) = (a, b) {
-                        ui.c.line(a, b, 1.6, if p < 0 { dim } else { green });
+                        let point = |t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                        let pieces = if p < 0 { 4 } else { 1 };
+                        for k in 0..pieces {
+                            let u = point(k as f32 / pieces as f32);
+                            let v = point((k as f32 + if p < 0 { 0.62 } else { 1.0 }) / pieces as f32);
+                            ui.c.line(u, v, 3.0, HUD_BG);
+                            ui.c.line(u, v, 1.4, green);
+                        }
                         if p != 0 && side > 0.0 {
-                            ui.c.text(b.0 + 4.0, b.1 - 6.0, &format!("{}", p.abs()), Face::Bold, 9.5, dim);
+                            ui.c.text(b.0 + 4.0, b.1 - 6.0, &format!("{p:+}"), Face::Mono, 12.0, green);
                         }
                     }
                 }
@@ -106,8 +113,8 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
                 let a0 = i as f32 / n as f32 * std::f32::consts::TAU;
                 let a1 = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
                 ui.c.line(
-                    (x + r * a0.cos(), y + r * a0.sin()),
-                    (x + r * a1.cos(), y + r * a1.sin()),
+                    (x + r * libm::cosf(a0), y + r * libm::sinf(a0)),
+                    (x + r * libm::cosf(a1), y + r * libm::sinf(a1)),
                     1.6,
                     green,
                 );
@@ -124,31 +131,99 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
             ui.c.line((x + 5.0, y + 5.0), (x + 12.0, y), 1.4, dim);
         }
     }
-    // airspeed (left) and altitude (right)
-    let y = h / 2.0 - 25.0;
-    hud_box(ui, 18.0, y, "KM/H", &format!("{:.0}", f.speed * 3.6), 120.0);
-    let alt = format!("{:.0}", f.alt.max(0.0));
-    let aw = ui.c.measure(&alt, Face::Bold, 30.0).max(60.0) + 60.0;
-    hud_box(ui, w - aw - 18.0, y, "ALT M", &alt, aw);
-    ui.c.text(
-        w - aw - 18.0 + 12.0,
-        y + 54.0,
-        &format!("VS {:+.0} m/s", f.climb),
-        Face::Bold,
-        9.5,
-        dim,
+    // Scales roll continuously past the fixed centre indices.
+    let glass = Rgba(2, 22, 30, 168);
+    let cy = h * 0.5;
+    for (left, value, increment, label, aux) in [
+        (true, f.speed * 3.6, 10.0, "KM/H", format!("M {:.2}", f.mach)),
+        (false, f.alt, 20.0, "ALT M", format!("{:+.0} M/S", f.climb)),
+    ] {
+        let x = if left { w * 0.085 } else { w * 0.915 };
+        let dir = if left { 1.0 } else { -1.0 };
+        let edge = x + dir * 37.0;
+        ui.c.fill(Rect::new(x - 38.0, cy - 139.0, 76.0, 278.0), glass);
+        ui.c.vline(edge, cy - 109.0, 218.0, dim);
+        let mark = value / increment;
+        for n in -6..=6 {
+            let k = mark.floor() as i32 + n;
+            let y = cy + (mark - k as f64) as f32 * 19.0;
+            if (y - cy).abs() > 109.0 || (k < 0 && left) {
+                continue;
+            }
+            let major = k % 5 == 0;
+            let len = if major { 14.0 } else { 7.0 };
+            ui.c.line((edge, y), (edge - dir * len, y), 1.3, green);
+            if major {
+                ui.text_centered(
+                    Rect::new(x - 32.0 - dir * 6.0, y - 10.0, 64.0, 20.0),
+                    &format!("{:.0}", k as f64 * increment),
+                    Face::Mono,
+                    14.0,
+                    green,
+                );
+            }
+        }
+        let index = Rect::new(x - 41.0, cy - 17.0, 82.0, 34.0);
+        ui.c.fill(index, Rgba(3, 24, 31, 245));
+        ui.c.outline(index, green);
+        ui.text_centered(index, &format!("{value:.0}"), Face::Mono, 24.0, WHITE);
+        for (offset, text) in [(-137.0, label), (113.0, aux.as_str())] {
+            ui.text_centered(
+                Rect::new(x - 38.0, cy + offset, 76.0, 24.0),
+                text,
+                Face::Mono,
+                14.0,
+                green,
+            );
+        }
+    }
+    let cx = w * 0.5;
+    ui.c.fill(Rect::new(cx - 159.0, 15.0, 318.0, 40.0), glass);
+    let heading = f.heading as f32;
+    for k in -6..=6 {
+        let deg = (heading / 5.0).floor() as i32 * 5 + k * 5;
+        let x = cx + (deg as f32 - heading) * 5.0;
+        if (x - cx).abs() > 145.0 {
+            continue;
+        }
+        ui.c.vline(x, 42.0, if deg % 10 == 0 { 10.0 } else { 5.0 }, green);
+        if deg % 10 == 0 {
+            ui.text_centered(
+                Rect::new(x - 19.0, 18.0, 38.0, 23.0),
+                &format!("{:03}", deg.rem_euclid(360)),
+                Face::Mono,
+                14.0,
+                green,
+            );
+        }
+    }
+    let hdg = Rect::new(cx - 26.0, 15.0, 52.0, 40.0);
+    ui.c.fill(hdg, Rgba(3, 24, 31, 255));
+    ui.c.outline(hdg, green);
+    ui.text_centered(
+        hdg,
+        &format!("{:03}", (heading.round() as i32).rem_euclid(360)),
+        Face::Mono,
+        23.0,
+        WHITE,
     );
-    // heading (top)
-    let hdg = format!("{:03.0}", f.heading.round() % 360.0);
-    let hw = ui.c.measure(&hdg, Face::Bold, 22.0) + 24.0;
-    ui.c.fill_round(Rect::new((w - hw) / 2.0, 14.0, hw, 34.0), 6.0, HUD_BG);
-    ui.c.text_glow((w - hw) / 2.0 + 12.0, 18.0, &hdg, Face::Bold, 22.0, green, HUD_GLOW);
-    // throttle, g, angle of attack (bottom left)
-    let by = h - 50.0 - 18.0 - if e.on("hud_telemetry") { 64.0 } else { 0.0 };
-    let mut x = 18.0;
-    x += hud_box(ui, x, by, "THR", &format!("{:.0}%", f.throttle * 100.0), 104.0) + 12.0;
-    x += hud_box(ui, x, by, "G", &format!("{:.1}", f.nz), 90.0) + 12.0;
-    hud_box(ui, x, by, "AOA", &format!("{:.0}", f.alpha.to_degrees()), 96.0);
+    let by = h - 68.0 - if e.on("hud_telemetry") { 64.0 } else { 0.0 };
+    let strip = Rect::new(18.0, by + 16.0, 360.0, 34.0);
+    ui.c.fill(strip, glass);
+    ui.c.hline(strip.x, strip.y, strip.w * f.throttle as f32, green);
+    ui.text_centered(
+        strip,
+        &format!(
+            "THR {:3.0}%    G {:+.1}    AOA {:+.1}    {}",
+            f.throttle * 100.0,
+            f.nz,
+            f.alpha.to_degrees(),
+            e.environment.clock()
+        ),
+        Face::Mono,
+        16.0,
+        green,
+    );
     // warnings
     let blink = (now / 300.0) as i64 % 2 == 0;
     let mut warn = Vec::new();
@@ -341,7 +416,7 @@ pub(super) fn draw_hints(ui: &mut Ui, e: &Engine) {
         items.push(("`".into(), "Console"));
     }
     let list: &[(&str, &str)] = match e.sim_mode() {
-        2 => &[
+        1 => &[
             ("+pitchdown", "Fly"),
             ("+throttleup", "Throttle"),
             ("smoke", "Smoke"),
@@ -349,20 +424,13 @@ pub(super) fn draw_hints(ui: &mut Ui, e: &Engine) {
             ("photomode", "Photo"),
             ("nextshow", "Respawn"),
         ],
-        1 => &[
-            ("incrementvar cam_mode 0 5 1", "Camera"),
-            ("photomode", "Photo"),
-            ("nextshow", "Next"),
-            ("pause", "Pause"),
-            ("incrementvar sim_mode 0 2 1", "Mode"),
-        ],
         _ => &[
             ("incrementvar cl_showfps 0 2 1", "FPS"),
             ("incrementvar smoke_style 0 3 1", "Smoke"),
             ("incrementvar cam_mode 0 5 1", "Camera"),
             ("pause", "Pause"),
             ("nextshow", "Next"),
-            ("incrementvar sim_mode 0 2 1", "Mode"),
+            ("incrementvar sim_mode 0 1 1", "Mode"),
         ],
     };
     for (cmd, what) in list {

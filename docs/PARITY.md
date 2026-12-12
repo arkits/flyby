@@ -85,24 +85,26 @@ and is kept outside the ported code:
 * The wasm build enables SIMD (`simd128`); auto-vectorisation does not
   reassociate floating point, and the software frames were checked
   byte-identical to the native build.
-* Game modes (`sim_mode`): the default, `classic`, runs `FlyBy::frame`
-  unchanged.  `airshow` and `flight` replace the show with the simulator
-  (`src/sim`: fixed 120 Hz flight model, AI pilots, formations); the port
-  only supplies models, the field and its drawing code there
-  (`FlyBy::draw_external` draws the simulator's aircraft and trails with
-  the original software renderer).  Nothing in `src/sim` writes the port's
-  state.
-* Flight and air show use a separate ground grid setting (`sim_grid`,
-  off by default). Classic retains `r_drawgrid`. The GPU simulator uses
-  a lower sun, aerial haze, cloud shadows, procedural farmland and asphalt,
-  and decorative tree lines without collision geometry. It rounds short
+* The engine combines the original solo routines and simulator formations
+  in `sim_mode show`. It changes acts every 45 simulation seconds or on N.
+  Legacy `classic` and `airshow` values choose the opening act. The port's
+  original loop and raw reference path remain separate from this scheduling.
+  Free flight and team displays use the 120 Hz simulator and draw through
+  `FlyBy::draw_external` on software.
+* The menu stops the simulation clock independently of manual pause. It
+  retains the background and skips unchanged overlays. The engine uses
+  Rajdhani and Share Tech Mono for menus and instruments.
+* Both modes use `r_drawgrid` (off by default, legacy alias `sim_grid`)
+  and the same GPU material, lighting and lens settings. They share
+  dynamic sun and moon lighting, aerial haze, cloud shadows, procedural farmland and asphalt,
+  and decorative tree lines without collision geometry. The GPU rounds short
   smooth edges on aircraft within 150 m. Tone mapping adds sky reflections
   and treats saturated blue panels as glazing. Live simulator views use
   less lens blur than photo mode.
 * Swift and Meridian are simulator-only meshes with T4BLUE and T400
   flight parameters respectively. They use the existing ground-contact
   state to show wheels. The software draw temporarily borrows the matching
-  aircraft slot and restores it afterward. Random selection and Classic
+  aircraft slot and restores it afterward. Random selection and solo displays
   keep the original roster. The simulator runway start now uses the main
   runway centreline at x = 92.81 m near the south threshold.
 * The GPU simulator keeps both runway pictures and replaces the field's
@@ -110,13 +112,15 @@ and is kept outside the ported code:
   lights are scenery only. Grass, asphalt and concrete use embedded
   photographic textures with mipmaps. Cloud density is sampled through a
   2,400–3,340 m layer up to 31 km from the camera, including views looking
-  down through the layer. Classic retains its original flat cloud shader.
+  down through the layer. Options → World controls the GPU sky, cloud
+  density, fog and rain. Day length and weather use scaled simulation time.
+  Atmospheric effects do not change physics or the software reference.
 * Flight controls use a radial gamepad dead zone with a progressive stick
   response. Keyboard axes and gamepad rudder buttons ease into a turn and
   return to neutral faster on release. Simulator audio layers a low fan tone
   with the turbine and adjusts the noise spectrum with engine spool in both
   the native synthesiser and WebAudio.
-* Cameras in Classic mode: `cam_mode tower` (the default) is the
+* Cameras during solo displays: `cam_mode tower` (the default) is the
   original's eye, untouched.  Other cameras set `FlyBy::eye_override`
   (and `fov_tan`, `hide_aircraft` for the cockpit); `DrawScreen` still
   computes the original eye first, so the simulation and `rand()` sequence

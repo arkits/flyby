@@ -5,11 +5,9 @@ Soji Yamakawa (CaptainYS), built on his *Blue Impulse* 3D library and *Aurora*
 helpers.  One code base runs in the browser (WebAssembly + canvas) and as a
 native desktop app on macOS, Linux and Windows.
 
-The app is the **screensaver** (`flyby2_s.scr`) running inside a game engine
-and flight simulator styled after Source's VGUI (Half-Life 2 era).  The
-original show is kept as **Classic** mode; around it the engine adds an
-**air show** of AI-flown formations, **free flight** for you, cameras,
-photo mode and sound (see [Game modes](#game-modes)):
+The engine combines the original screensaver routines and AI formations
+in one **Air Show**. In **Free Flight** you take the controls. Both modes
+share cameras, photo mode, sound and graphics settings.
 
 * two renderers: a **GPU renderer** (`wgpu`: WebGPU or WebGL2 in the
   browser, Metal / Vulkan / DX12 natively) with a depth buffer, 4× MSAA,
@@ -26,8 +24,8 @@ photo mode and sound (see [Game modes](#game-modes)):
   reference and the fallback (`r_renderer software`, `?renderer=software`,
   R key);
 
-* a **main menu** over the live flight (Esc), an **options dialog** with
-  Video / Effects / Simulation / HUD / Keyboard tabs, and a **developer
+* a **pause menu** over a cached view of the flight (Esc), an **options dialog** with
+  Video / Effects / Simulation / HUD / Keyboard / World tabs, and a **developer
   console** (`` ` ``) with completion and history;
 * **quick settings** on the main menu: sound on / off and the graphics
   preset in one click each.  `gfx_preset original` (F7 toggles) is the
@@ -51,21 +49,31 @@ photo mode and sound (see [Game modes](#game-modes)):
   standalone app's **T** key, which renders the scene with its z-buffered,
   per-pixel-lit renderer to a 640×480 TIFF;
 * **overlays**: FPS counter, a performance graph (frame time split into
-  simulation + 3D, post-processing and UI), HL2-style telemetry HUD and key
+  simulation + 3D, post-processing and UI), a heading ribbon, speed and altitude tapes, a pitch ladder and key
   hints.
 
-In Classic mode with the software renderer the 3D frame is still exactly the
-original renderer's: overlays are drawn on the presented copy, and with the
-menu closed the presented frame is the shipped screensaver's.
+The original software renderer remains available. The engine draws overlays
+on a separate copy of the frame.
+
+### Weather and local time
+
+Open **Options → World** to choose dynamic weather, clear skies, scattered
+clouds, overcast, rain or fog. A full day takes 24 simulation minutes by
+default. Set Minutes per day to Hold to stop the sun while weather changes.
+Try `env_time 18; env_day_minutes 0; env_weather scattered` for sunset.
+The GPU renderer simulates lighting, visibility, clouds and rain. The
+weather is visual and does not affect flight dynamics. The menu holds
+both clocks and preserves any manual pause. The cloud slider scales coverage
+in all modes.
 
 ### Default keys
 
 | Key | Action | Key | Action |
 | --- | --- | --- | --- |
 | Esc | main menu | `` ` `` | developer console |
-| F3 | game mode (classic / air show / flight) | V | camera |
+| F3 | Air Show / Free Flight | V | camera |
 | O | photo mode | P | pause |
-| N | next show / manoeuvre, respawn | F5 | new flight |
+| N | next display or respawn | F5 | new flight |
 | ↑ ↓ ← → or W S A D | stick (pitch, roll) | Q / E | rudder |
 | Shift / Z (PgUp / PgDn) | throttle | B | brakes / airbrake |
 | Space | smoke on/off (your aircraft) | R | GPU / software renderer |
@@ -93,18 +101,15 @@ sources compiled on the same machine (see [Parity](#parity)).
 `sim_mode` (F3, the main menu, Options › Simulation, `?mode=` on the web)
 picks what flies:
 
-* **classic** — the original screensaver show, unchanged (the default).
-* **airshow** — a display team (`sim_formation`: solo to six-ship, rigid
-  slots) flown by AI pilots through manoeuvres picked at random: loops,
-  rolls, Cuban eights, Immelmanns, split-S, knife-edge passes, max-rate
-  turns.  Between manoeuvres the leader repositions to the display line in
-  front of the crowd.  N skips to the next manoeuvre.
-* **flight** — you fly (`sim_aircraft`, or random), with wingmen if
-  `sim_formation` > 1.  Arrow keys or WASD are the stick, Q/E the rudder,
+* **show** (default) alternates between the original solo routines and
+  AI formation displays every 45 simulation seconds. N skips to the next
+  display. Choose the team size with `sim_formation`. Old `classic` and
+  `airshow` commands start the same mode with solo or team flying first.
+* **flight** — you fly the selected aircraft (`sim_aircraft`, or random).  Arrow keys or WASD are the stick, Q/E the rudder,
   Shift/Z the throttle, B the brakes, Space the smoke.  `runway` starts on
-  the runway, `respawn` (N) after a crash.  A gamepad works too: left stick
+  the runway and N respawns after a crash.  A gamepad works too: left stick
   = stick, triggers = throttle down/up, bumpers = rudder, right stick =
-  look, A = smoke, B = brakes, Y = camera, X = respawn (next manoeuvre in
+  look, A = smoke, B = brakes, Y = camera, X = respawn (next display in
   the air show), Back = photo mode, Start = menu.
 
 Choose **Swift** (a compact display jet) or **Meridian** (a longer-span
@@ -188,7 +193,7 @@ fullscreen.  Settings are kept in `localStorage`.  URL options: `?seed=N` or
 `?seed=time` (default 1, as shipped), `?smoke=ribbon|solid|wire|trail`,
 `?timescale=X`, `?menu=0` (start flying), `?exec=cmd;cmd` (console commands),
 `?config=0` (ignore stored settings), `?enhanced=1` (enhanced mode),
-`?mode=classic|airshow|flight`, `?camera=tower|chase|cockpit|orbit|free|director`.  The
+`?mode=show|flight`, `?camera=tower|chase|cockpit|orbit|free|director`.  The
 canvas is sized in device pixels, so on high-DPI screens the 3D view renders
 at the display's native resolution.
 
@@ -335,7 +340,9 @@ docs/PARITY.md  parity notes and known deviations
 The original FLYBY2 sources and data are Copyright 2022 Soji Yamakawa and
 distributed under the BSD 3-Clause licence reproduced in
 [`assets/LICENSE-FLYBY2`](assets/LICENSE-FLYBY2).  This port is offered under
-the same terms.  The UI font is a Latin subset of Wine's Tahoma replacement
+the same terms. The menus and instruments use [Rajdhani](assets/fonts/rajdhani/OFL.txt)
+and [Share Tech Mono](assets/fonts/sharetechmono/OFL.txt), both under the
+SIL Open Font License. The fallback face is a Latin subset of Wine's Tahoma replacement
 (LGPL 2.1, [`assets/fonts/LICENSE-WineTahoma`](assets/fonts/LICENSE-WineTahoma)),
 a metric-compatible stand-in for Microsoft Tahoma, which cannot be
 redistributed.

@@ -8,7 +8,7 @@ struct Globals {
     ground: vec4<f32>,
     // fog distance, time, tone mapping on, exposure
     params: vec4<f32>,
-    // cloud cover, simulator, unused x2
+    // cloud cover, simulator, daylight, rainfall
     extra: vec4<f32>,
     // light clip-from-world of each shadow cascade
     shadow_vp: array<mat4x4<f32>, 3>,
@@ -76,6 +76,12 @@ fn density(world: vec3<f32>) -> f32 {
            smoothstep(0.0,0.19,shape - (0.76 - 0.47*g.extra.x) - 0.32*(1.0-profile)) * profile;
 }
 
+fn illumination() -> vec3<f32> {
+    let night = select(vec3(0.13,0.20,0.34),vec3(0.052,0.089,0.17),hdr());
+    let warm = vec3(1.0,0.58,0.34)*g.light.w;
+    return mix(night,vec3(1.0),g.extra.z)*(1.0-0.52*g.sky.w) + warm*0.25;
+}
+
 // Integrate extinction and single scattering only along the segment visible
 // between the eye and a surface. The same slab is visible from above and below.
 fn cloud_layer(background: vec3<f32>, dir: vec3<f32>, distance_limit: f32) -> vec3<f32> {
@@ -104,7 +110,7 @@ fn cloud_layer(background: vec3<f32>, dir: vec3<f32>, distance_limit: f32) -> ve
             let lit = ambient + vec3(2.55,2.41,2.23)*light*(1.0+rim*1.8);
             let radiance = select(vec3(0.59,0.66,0.75) + 0.32*light,lit,hdr());
             let fade = smoothstep(3000.0,26000.0,t);
-            scatter += transmission * alpha * mix(radiance,horizon(),fade);
+            scatter += transmission * alpha * mix(radiance*illumination(),horizon(),fade);
             transmission *= 1.0-alpha;
             if (transmission < 0.015) { break; }
         }
@@ -117,7 +123,7 @@ fn fog(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     if (simulator()) {
         // A denser boundary layer near the valley floor.
         let low = exp(-max(0.0, world.y + g.eye.y) / 3600.0);
-        let haze = mix(c, horizon(), 1.0 - exp(-d * (0.23 + 0.47 * low + d * 0.84)));
+        let haze = mix(c*illumination(), horizon(), 1.0 - exp(-d * (0.23 + 0.47 * low + d * 0.84)));
         if (max(g.eye.y,world.y) <= CLOUD_BASE) { return haze; }
         return cloud_layer(haze, normalize(world-g.eye.xyz),distance(world,g.eye.xyz));
     }
@@ -298,7 +304,7 @@ fn shade(base_in: vec3<f32>, mat: f32, n_in: vec3<f32>, world: vec3<f32>) -> vec
     var base = base_in;
     let m = u32(mat + 0.5);
     var n = normalize(n_in);
-    if (m == 3u) { base = asphalt(base, world); n = vec3(0.0, 1.0, 0.0); }
+    if (m == 3u) { base = asphalt(base, world)*(1.0-g.extra.w*0.42); n = vec3(0.0, 1.0, 0.0); }
     else if (m == 4u) { base = concrete(base, world, n); }
     else if (m == 5u) { base = terrain(base, world); }
     let v = normalize(g.eye.xyz - world);
@@ -359,21 +365,39 @@ fn shade(base_in: vec3<f32>, mat: f32, n_in: vec3<f32>, world: vec3<f32>) -> vec
     return c;
 }
 
+// Short slanted rain streaks close to the camera, below the cloud base.
+fn rain(c: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+    if (g.extra.w<=0.0 || g.eye.y>CLOUD_BASE) {return c;}
+    let column=(px.x+0.19*px.y)/9.0;
+    let phase=hash(vec2(floor(column),13.0));
+    let uv = vec2(column,px.y/58.0-g.params.y*(10.0+phase*4.0)+phase);
+    let seed=hash(floor(uv));
+    let f=fract(uv);
+    let line=(1.0-smoothstep(0.0,0.11,abs(f.x-seed))) * max(0.0,1.0-abs(f.y-0.5)*4.5);
+    return c+vec3(0.09,0.11,0.13)*line*g.extra.w*(0.2+0.8*g.extra.z)*smoothstep(0.25,0.4,seed);
+}
+
 @fragment
 fn fs_mesh(i: VOut) -> @location(0) vec4<f32> {
+    if (i.color.a == 6.0) {
+        // Emissive runway and tower fixtures are attenuated by air, independent of sunlight.
+        let d = distance(i.world,g.eye.xyz)/g.params.x;
+        let lamp = select(i.color.rgb,lin(i.color.rgb)*(4.0+8.0*(1.0-g.extra.z)),hdr());
+        return vec4(finish(mix(horizon(),lamp,exp(-d*(1.0+d)))),depth_code(i.world));
+    }
     let c = shade(i.color.rgb, i.color.a, i.normal, i.world);
-    return vec4(finish(fog(c, i.world)), depth_code(i.world));
+    return vec4(rain(finish(fog(c, i.world)),i.clip.xy), depth_code(i.world));
 }
 
 @fragment
 fn fs_ground(i: VOut) -> @location(0) vec4<f32> {
     if (hdr()) {
         let c = shade(g.ground.rgb, 5.0, vec3(0.0, 1.0, 0.0), i.world);
-        return vec4(finish(fog(c, i.world)), depth_code(i.world));
+        return vec4(rain(finish(fog(c, i.world)),i.clip.xy), depth_code(i.world));
     }
     let sh = mix(0.55, 1.0, shadow(i.world, vec3(0.0, 1.0, 0.0)));
     let c = terrain(g.ground.rgb, i.world) * (0.32 + 0.68 * max(g.light.y, 0.0) * 0.5 + 0.34) * sh;
-    return vec4(fog(c, i.world), depth_code(i.world));
+    return vec4(rain(fog(c, i.world),i.clip.xy), depth_code(i.world));
 }
 
 // The mountains: lit like the ground plane they rise from (identical where
@@ -383,12 +407,12 @@ fn fs_terrain(i: VOut) -> @location(0) vec4<f32> {
     let n = normalize(i.normal);
     if (hdr()) {
         let c = shade(i.color.rgb, 5.0, n, i.world);
-        return vec4(finish(fog(c, i.world)), depth_code(i.world));
+        return vec4(rain(finish(fog(c, i.world)),i.clip.xy), depth_code(i.world));
     }
     let sh = mix(0.55, 1.0, shadow(i.world, n));
     let lit = 0.32 + 0.34 + 0.68 * 0.5 * max(dot(n, g.light.xyz), 0.0);
     let c = terrain(i.color.rgb, i.world) * lit * sh;
-    return vec4(fog(c, i.world), depth_code(i.world));
+    return vec4(rain(fog(c, i.world),i.clip.xy), depth_code(i.world));
 }
 
 @fragment
@@ -452,6 +476,15 @@ fn clouds(dir: vec3<f32>) -> vec2<f32> {
     return vec2(dens * fade, light);
 }
 
+// A fixed celestial sphere, occluded by the cloud integration below.
+fn atmosphere(c: vec3<f32>, dir: vec3<f32>, sun:f32) -> vec3<f32> {
+    let cell = dir.xz / (dir.y+1.2) * 510.0;
+    let star = smoothstep(0.996,1.0,hash(floor(cell))) * (1.0-smoothstep(0.0,0.35,length(fract(cell)-0.5)));
+    let moon = smoothstep(0.99994,0.99997,sun) + 0.09*pow(sun,1800.0);
+    let night = (1.0-g.extra.z)*(1.0-g.sky.w)*smoothstep(0.0,0.18,dir.y);
+    return c + vec3(0.78,0.87,1.0)*night*(star+moon);
+}
+
 @fragment
 fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     let a = g.inv_view_proj * vec4(i.ndc, 0.0, 1.0);
@@ -467,20 +500,20 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
             c = mix(horizon(), lin(g.sky.rgb) * 2.35, 1.0 - exp(-up * 5.5));
         }
         // forward scattering: the haze brightens and warms towards the sun
-        c = c + vec3(1.0, 0.85, 0.65) * pow(sun, 6.0) * 0.5 * (1.0 - up);
+        c = c + g.extra.z*(1.0-g.sky.w)*vec3(1.0, 0.85, 0.65) * pow(sun, 6.0) * 0.5 * (1.0 - up);
         let rim = 1.0 + pow(sun, 8.0) * 2.0;
         let cloud = vec3(1.0, 0.98, 0.95) * 3.4 * (0.55 + 0.45 * cl.y) * rim;
         if (!simulator()) { c = mix(c, mix(cloud, horizon(), 0.25), cl.x); }
-        c = c + vec3(1.0, 0.95, 0.85) * (pow(sun, 20000.0) * 120.0 * (1.0 - cl.x) + pow(sun, 600.0) * 1.2 + pow(sun, 16.0) * 0.18);
-        if (simulator()) { c = cloud_layer(c,dir,31000.0); }
-        return vec4(finish(c), 1.0);
+        c = c + g.extra.z*(1.0-g.sky.w)*vec3(1.0, 0.95, 0.85) * (pow(sun, 20000.0) * 120.0 * (1.0 - cl.x) + pow(sun, 600.0) * 1.2 + pow(sun, 16.0) * 0.18);
+        if (simulator()) { c = cloud_layer(atmosphere(c,dir,sun),dir,31000.0); }
+        return vec4(rain(finish(c),i.pos.xy), 1.0);
     }
     var c = mix(g.horizon.rgb, g.sky.rgb * 0.92, pow(smoothstep(0.0, 0.5, up), 0.55));
     let cloud = vec3(0.97, 0.97, 0.98) * (0.72 + 0.28 * cl.y);
     c = mix(c, mix(cloud, g.horizon.rgb, 0.2), cl.x);
-    c = c + vec3(1.0, 0.96, 0.85) * (pow(sun, 900.0) * 0.9 * (1.0 - cl.x) + pow(sun, 24.0) * 0.12);
-    if (simulator()) { c = cloud_layer(c,dir,31000.0); }
-    return vec4(c, 1.0);
+    c = c + g.extra.z*(1.0-g.sky.w)*vec3(1.0, 0.96, 0.85) * (pow(sun, 900.0) * 0.9 * (1.0 - cl.x) + pow(sun, 24.0) * 0.12);
+    if (simulator()) { c = cloud_layer(atmosphere(c,dir,sun),dir,31000.0); }
+    return vec4(rain(c,i.pos.xy), 1.0);
 }
 
 struct SIn {

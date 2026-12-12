@@ -235,18 +235,7 @@ pub(super) fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     let col = ((g2.w - 32.0) / 4.0).floor();
     check_row(ui, o, x0, y0, "Sky and ground", "r_drawsky");
     check_row(ui, o, x0 + col, y0, "Airfield", "r_drawfield");
-    check_row(
-        ui,
-        o,
-        x0 + 2.0 * col,
-        y0,
-        "Ground grid",
-        if o.get("sim_mode") == 0.0 {
-            "r_drawgrid"
-        } else {
-            "sim_grid"
-        },
-    );
+    check_row(ui, o, x0 + 2.0 * col, y0, "Ground grid", "r_drawgrid");
     check_row(ui, o, x0 + 3.0 * col, y0, "Aircraft", "r_drawaircraft");
     check_row(ui, o, x0, y0 + 26.0, "Shadows (GPU)", "r_shadows");
     check_row(ui, o, x0 + col, y0 + 26.0, "Mountains (GPU)", "sim_terrain");
@@ -307,7 +296,7 @@ pub(super) fn page_sim(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect, 
         o,
         r.x,
         y,
-        "High-resolution clock (classic show: smoother motion)",
+        "High-resolution clock for solo routines",
         "host_hires_clock",
     );
     y += 34.0;
@@ -324,11 +313,7 @@ pub(super) fn page_sim(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect, 
     );
     let by = y + 22.0;
     let mut bx = r.x;
-    let next = match e.sim_mode() {
-        1 => "Next manoeuvre",
-        2 => "Respawn",
-        _ => "Next show",
-    };
+    let next = if e.sim_mode() == 1 { "Respawn" } else { "Next display" };
     if ui.button(id("sim-next"), Rect::new(bx, by, 128.0, 26.0), next, true) {
         cmds.push("nextshow".into());
     }
@@ -342,7 +327,7 @@ pub(super) fn page_sim(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect, 
         cmds.push("pause".into());
     }
     bx += 104.0;
-    if e.sim_mode() == 2 && ui.button(id("sim-runway"), Rect::new(bx, by, 110.0, 26.0), "Runway start", true) {
+    if e.sim_mode() == 1 && ui.button(id("sim-runway"), Rect::new(bx, by, 110.0, 26.0), "Runway start", true) {
         cmds.push("runway".into());
     }
 }
@@ -467,4 +452,89 @@ pub(super) fn page_keyboard(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     ) {
         o.binds = Binds::defaults();
     }
+}
+
+pub(super) fn page_world(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
+    // Select a quarter hour on a 24-hour strip. The colours indicate daylight,
+    // independent of the weather profile selected below.
+    let bar = Rect::new(r.x + 12.0, r.y + 33.0, r.w - 24.0, 56.0);
+    ui.c.text(bar.x, r.y, "LOCAL TIME   /   24 H", Face::Mono, 14.0, HUD_YELLOW);
+    let key = id("day-strip");
+    ui.interact(key, bar);
+    if ui.s.active == Some(key) {
+        let fraction = ((ui.s.ptr.pos.0 - bar.x) / bar.w).clamp(0.0, 1.0);
+        o.set("env_time", (fraction as f64 * 96.0).round() * 0.25);
+    }
+    let stops = [
+        (0.0, Rgba::rgb(8, 15, 40)),
+        (4.5, Rgba::rgb(42, 55, 98)),
+        (6.0, Rgba::rgb(248, 153, 99)),
+        (8.0, Rgba::rgb(126, 187, 219)),
+        (12.0, Rgba::rgb(57, 138, 194)),
+        (16.0, Rgba::rgb(126, 187, 219)),
+        (18.0, Rgba::rgb(248, 136, 77)),
+        (19.5, Rgba::rgb(55, 57, 105)),
+        (24.0, Rgba::rgb(8, 15, 40)),
+    ];
+    let at = |hour: f32| bar.x + bar.w * hour / 24.0;
+    for pair in stops.windows(2) {
+        let [(a, l), (b, r)] = pair else { unreachable!() };
+        ui.c.gradient_h(Rect::new(at(*a), bar.y, at(*b) - at(*a), bar.h), *l, *r);
+    }
+    for hour in 0..=24 {
+        let x = at(hour as f32);
+        let major = hour % 6 == 0;
+        let len = if major { 13.0 } else { 6.0 };
+        ui.c.vline(x, bar.bottom() - len, len, WHITE);
+        if major {
+            ui.text_centered(
+                Rect::new(x - 14.0, bar.bottom() + 5.0, 28.0, 20.0),
+                &format!("{hour:02}"),
+                Face::Mono,
+                14.0,
+                OFF_WHITE,
+            );
+        }
+    }
+    let x = at(o.get("env_time") as f32);
+    ui.c.fill(Rect::new(x - 1.0, bar.y, 2.0, bar.h), WHITE);
+    ui.c.fill_poly(
+        &[(x - 6.0, bar.y - 6.0), (x + 6.0, bar.y - 6.0), (x, bar.y + 3.0)],
+        WHITE,
+    );
+    let y = r.y + 146.0;
+    combo_row(
+        ui,
+        o,
+        r,
+        y,
+        "Weather",
+        "env_weather",
+        &["Dynamic", "Clear", "Scattered", "Overcast", "Rain", "Fog"],
+    );
+    slider_row(ui, o, r, y + 40.0, "Start time", "env_time", 0.0, 24.0, 0.25, &|v| {
+        format!("{:02}:{:02}", v as i32 % 24, (v.fract() * 60.0) as i32)
+    });
+    slider_row(
+        ui,
+        o,
+        r,
+        y + 80.0,
+        "Minutes per day",
+        "env_day_minutes",
+        0.0,
+        120.0,
+        1.0,
+        &|v| if v == 0.0 { "Hold".into() } else { format!("{v:.0}") },
+    );
+    hint(
+        ui,
+        Rect::new(r.x, y + 132.0, r.w, 25.0),
+        "Dynamic weather changes cloud cover, rain and visibility over time.",
+    );
+    hint(
+        ui,
+        Rect::new(r.x, y + 158.0, r.w, 25.0),
+        "Set day length to Hold to freeze the sun. Atmospheric effects require the GPU renderer.",
+    );
 }

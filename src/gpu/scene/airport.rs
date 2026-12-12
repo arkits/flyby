@@ -7,7 +7,7 @@ const STEEL: Paint = [0.23, 0.27, 0.30, MAT_MATTE];
 const GLASS: Paint = [0.09, 0.22, 0.29, MAT_METAL];
 const WHITE: Paint = [0.89, 0.86, 0.79, MAT_MATTE];
 const AMBER: Paint = [0.97, 0.56, 0.07, MAT_MATTE];
-const LAMP: Paint = [1.0, 0.94, 0.77, MAT_UNLIT];
+const LAMP: Paint = [1.0, 0.94, 0.77, MAT_LAMP];
 
 fn quad(out: &mut Vec<Vertex>, corners: [[f32; 3]; 4], normal: [f32; 3], color: Paint) {
     out.extend([0, 1, 2, 0, 2, 3].map(|i| Vertex {
@@ -101,7 +101,7 @@ pub(super) fn build(m: &mut FieldMesh, field: &Field) {
         (52., 20., 5., GLASS),
         (55., 24., 1.2, STEEL),
         (60., 0.55, 10., WHITE),
-        (65., 0.9, 0.9, [1., 0.05, 0.02, MAT_UNLIT]),
+        (65., 0.9, 0.9, [1., 0.05, 0.02, MAT_LAMP]),
     ] {
         block(out, [-145., y, -59.], [w, h, w], c);
     }
@@ -124,11 +124,7 @@ pub(super) fn build(m: &mut FieldMesh, field: &Field) {
                 }) {
                     continue;
                 }
-                let lamp = if i.abs() == 25 {
-                    [0.1, 1., 0.44, MAT_UNLIT]
-                } else {
-                    LAMP
-                };
+                let lamp = if i.abs() == 25 { [0.1, 1., 0.44, MAT_LAMP] } else { LAMP };
                 block(out, p3(&p), [0.68, 0.56, 0.68], lamp);
             }
         }

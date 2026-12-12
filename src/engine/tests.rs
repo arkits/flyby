@@ -55,8 +55,8 @@ fn menu_keyboard_navigation() {
     let (mut e, t) = engine(640, 480);
     e.set_menu(true);
     step(&mut e, &t, &Input::default());
-    // The first Down selects Resume; four more (past Air Show, Free
-    // Flight and New Flight) reach Options.
+    // The first Down selects Resume; four more (past Free Flight,
+    // Next Display and New Flight) reach Options.
     step(&mut e, &t, &keys(&[0x28, 0x28, 0x28, 0x28, 0x28, 0x0D]));
     assert!(e.shell.options.is_some());
     step(&mut e, &t, &keys(&[cvar::VK_ESCAPE]));
@@ -233,11 +233,7 @@ fn downsample_2x_matches_generic_box_filter() {
 fn autofocus_tracks_the_aircraft() {
     let (mut e, t) = engine(320, 240);
     e.gpu_available = true; // the engine only builds the scene
-    let range = |e: &Engine| {
-        let p = e.fb.scene_parts().unwrap();
-        let d = crate::impulse::types::sub(&p.focus, &p.eye.p);
-        libm::sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
-    };
+    let range = |e: &Engine| e.telemetry().range;
     for _ in 0..120 {
         step(&mut e, &t, &Input::default());
     }
@@ -381,4 +377,87 @@ fn simulator_jets_keep_original_slots_and_spawn_on_the_runway() {
         assert!((pos.x - center.x).abs() < 0.01 && (pos.z - center.z).abs() < 1500.);
         assert!(original.iter().zip(e.fb.models().0).all(|(a, b)| Rc::ptr_eq(a, b)));
     }
+}
+
+#[test]
+fn shared_display_graphics_and_legacy_bindings() {
+    let (mut e, t) = engine(640, 360);
+    e.gpu_available = true;
+    e.exec("sim_mode show; r_drawgrid 1; mat_dof 1; mat_bloom 1");
+    step(&mut e, &t, &Input::default());
+    let post = e.gpu_post();
+    assert!(e.game.world.is_none());
+    for (cmd, team) in [
+        ("", true),
+        ("nextshow", false),
+        ("incrementvar sim_mode 0 2 1", true),
+        ("incrementvar sim_mode 0 2 1", false),
+    ] {
+        if cmd.is_empty() {
+            t.set(t.get() + 45000.0);
+        } else {
+            e.exec(cmd);
+        }
+        step(&mut e, &t, &Input::default());
+        assert_eq!(e.game.world.is_some(), team);
+        let scene = e.gpu_scene().unwrap();
+        assert!(scene.simulator && !scene.grid.is_empty());
+        assert_eq!(post.bloom, e.gpu_post().bloom);
+        assert_eq!(post.dof_radius, e.gpu_post().dof_radius);
+    }
+    assert_eq!(e.sim_mode(), 0);
+}
+
+#[test]
+fn paused_menu_reuses_background_and_keeps_manual_pause() {
+    let (mut e, t) = engine(640, 360);
+    e.gpu_available = true;
+    e.exec("sim_mode flight; hud_hints 0");
+    step(&mut e, &t, &Input::default());
+    e.set_menu(true);
+    for _ in 0..30 {
+        step(&mut e, &t, &Input::default());
+    }
+    let key = e.gpu_scene().unwrap().frozen.clone().unwrap();
+    let now = e.telemetry().show_time;
+    let seconds = e.environment.sample.seconds;
+    t.set(t.get() + 120000.0);
+    step(&mut e, &t, &Input::default());
+    assert_eq!(e.overlay_dirty(), Some([0; 4]));
+    step(
+        &mut e,
+        &t,
+        &Input {
+            pointer: (120.0, 300.0),
+            ..Input::default()
+        },
+    );
+    assert!(Rc::ptr_eq(&key, e.gpu_scene().unwrap().frozen.as_ref().unwrap()));
+    assert_eq!(e.telemetry().show_time, now);
+    assert_eq!(e.environment.sample.seconds, seconds);
+    e.exec("env_weather rain");
+    step(&mut e, &t, &Input::default());
+    assert_eq!(e.gpu_scene().unwrap().weather.rain, 1.0);
+    e.exec("pause; resume");
+    step(&mut e, &t, &Input::default());
+    assert!(e.paused());
+    assert!(e.gpu_scene().unwrap().frozen.is_none());
+    e.exec("unpause");
+    step(&mut e, &t, &Input::default());
+    assert!(e.telemetry().show_time > now && e.telemetry().show_time < now + 0.1);
+}
+
+#[test]
+fn world_clock_wraps_holds_and_weather_moves_independently() {
+    let mut env = environment::Environment::default();
+    env.update(0.0, 12.0, 1.0, 0);
+    let day = env.sample;
+    env.update(30000.0, 12.0, 1.0, 0);
+    assert_eq!(env.clock(), "00:00");
+    assert!(day.day > env.sample.day && day.cover != env.sample.cover);
+    env.update(31000.0, 12.0, 0.0, 5);
+    assert_eq!(env.clock(), "00:00");
+    assert_eq!(env.sample.mist, 1.0);
+    env.update(32000.0, 18.0, 0.0, 1);
+    assert!(env.sample.dusk > 0.9 && env.sample.cover == 0.0);
 }

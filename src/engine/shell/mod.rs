@@ -1,7 +1,4 @@
-//! The game shell drawn over the flight: the Half-Life 2 style main menu,
-//! the VGUI options dialog (Video / Effects / Simulation / HUD / Keyboard),
-//! the developer console and the HUD overlays (FPS counter, performance
-//! graph, telemetry, notifications).
+//! Flight deck menu, settings, command console and instrument overlays.
 
 mod hud;
 mod options;
@@ -28,10 +25,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("key_listboundkeys", "List key bindings"),
     ("pause / unpause", "Freeze the simulation clock"),
     ("nextshow", "Next show / manoeuvre (free flight: respawn)"),
-    (
-        "sim_mode classic|airshow|flight",
-        "The original show, an AI air show, or fly yourself",
-    ),
+    ("sim_mode show|flight", "Solo and team displays, or fly yourself"),
     ("cam_mode <camera>", "tower, chase, cockpit, orbit, free, director"),
     ("photomode", "Pause and frame a shot (orbit camera, lens settings)"),
     ("smoke", "Smoke on / off (free flight)"),
@@ -173,11 +167,7 @@ const FILTER_NAMES: &[&str] = &["Nearest (sharp pixels)", "Bilinear (smooth)"];
 const COLOR_NAMES: &[&str] = &["Normal", "Monochrome", "Sepia", "Night vision", "Amber CRT"];
 const SMOKE_NAMES: &[&str] = &["Ribbon (as shipped)", "Solid", "Wire", "Trail"];
 const FPS_NAMES: &[&str] = &["Off", "FPS", "FPS + frame times"];
-const MODE_NAMES: &[&str] = &[
-    "Classic show (the original)",
-    "Air show (AI display team)",
-    "Free flight (you fly)",
-];
+const MODE_NAMES: &[&str] = &["Air show", "Free flight (you fly)"];
 const CAM_NAMES: &[&str] = &["Tower", "Chase", "Cockpit", "Orbit", "Free camera", "Director"];
 const FORMATION_NAMES: &[&str] = &["Solo", "Pair", "Vic of three", "Diamond", "Five-ship", "Six-ship"];
 const PERF_NAMES: &[&str] = &["Off", "Compact", "Detailed"];
@@ -439,7 +429,7 @@ pub struct Shell {
     pub options: Option<OptionsDialog>,
     pub console_open: bool,
     pub console: Console,
-    started: bool,
+    pub(super) started: bool,
     last_tab: usize,
     hints_from: Option<f64>,
     /// A line submitted with the console's Submit button.
@@ -454,7 +444,7 @@ enum MenuAction {
     Resume,
     AirShow,
     FreeFlight,
-    Classic,
+    Advance,
     NewFlight,
     Options,
     Console,
@@ -561,7 +551,7 @@ impl Shell {
             draw_perf(ui, e);
         }
 
-        if menu_t > 0.0 {
+        if menu_t > 0.0 && self.options.is_none() {
             ui.c.opacity = menu_t;
             self.draw_main_menu(ui, e, cmds);
             ui.c.opacity = 1.0;
@@ -576,40 +566,54 @@ impl Shell {
 
     fn draw_main_menu(&mut self, ui: &mut Ui, e: &Engine, cmds: &mut Vec<String>) {
         let (w, h) = ui.c.size();
-        // Darken the left of the screen so the menu reads over the flight.
-        ui.c.gradient_h(Rect::new(0.0, 0.0, w * 0.62, h), Rgba(0, 0, 0, 190), Rgba(0, 0, 0, 0));
-        ui.c.gradient_v(
-            Rect::new(0.0, h * 0.7, w, h * 0.3),
-            Rgba(0, 0, 0, 0),
-            Rgba(0, 0, 0, 110),
+        let x = (w * 0.065).clamp(30.0, 94.0);
+        let panel = x + 272.0;
+        ui.c.fill(Rect::new(0.0, 0.0, panel, h), Rgba(4, 16, 28, 222));
+        ui.c.vline(panel, 0.0, h, Rgba(152, 236, 230, 120));
+        let top = (h * 0.14).max(18.0);
+        let status = if self.started {
+            "SIMULATION PAUSED"
+        } else {
+            "FLIGHT SIMULATOR"
+        };
+        ui.c.text(x, top, status, Face::Mono, 14.0, HUD_YELLOW);
+        let lw = ui.c.text(x - 3.0, top + 11.0, "FLYBY", Face::Bold, 76.0, WHITE);
+        ui.c.text(x + lw + 3.0, top + 11.0, "2", Face::Bold, 76.0, ORANGE);
+        ui.c.hline(x, top + 101.0, 224.0, BEVEL_LIGHT);
+        for i in 0..4 {
+            let sx = x + 184.0 + i as f32 * 10.0;
+            ui.c.line((sx, top + 106.0), (sx + 6.0, top + 96.0), 3.0, HUD_YELLOW);
+        }
+        ui.c.text(
+            x,
+            top + 115.0,
+            &format!(
+                "{}  /  {}",
+                e.environment.clock(),
+                e.cvars[e.cvar_index("env_weather").unwrap()].display().to_uppercase()
+            ),
+            Face::Mono,
+            14.0,
+            OFF_WHITE,
         );
-
-        let x = (w * 0.075).max(28.0);
-        let mut y = (h * 0.24).max(30.0);
-        // Logo
-        let big = (h * 0.11).clamp(40.0, 76.0);
-        let lw =
-            ui.c.text_glow(x, y, "FLYBY", Face::Bold, big, WHITE, Rgba(255, 255, 255, 26));
-        ui.c.text(x + lw + 4.0, y - big * 0.04, "2", Face::Bold, big * 0.52, ORANGE);
-        y += ui.c.line_height(Face::Bold, big);
-
-        // Menu entries
-        let mut y = (h * 0.52).max(y + 50.0);
-        let step = 36.0;
+        let mut y = top + 160.0;
+        let step = ((h - y - 22.0) / 8.5).clamp(32.0, 41.0);
         let size = FONT_MENU;
         let modal = self.options.is_none() && !self.console_open;
-        let resume = if self.started { "RESUME FLIGHT" } else { "START FLIGHT" };
-        let mut items: Vec<(MenuAction, &str)> = vec![(MenuAction::Resume, resume)];
         let mode = e.sim_mode();
-        for (m, action, label) in [
-            (1, MenuAction::AirShow, "AIR SHOW"),
-            (2, MenuAction::FreeFlight, "FREE FLIGHT"),
-            (0, MenuAction::Classic, "CLASSIC SHOW"),
-        ] {
-            if m != mode {
-                items.push((action, label));
-            }
+        let resume = match (self.started, mode) {
+            (true, 0) => "RESUME SHOW",
+            (true, _) => "RESUME FLIGHT",
+            (false, 0) => "START AIR SHOW",
+            _ => "START FLIGHT",
+        };
+        let mut items = vec![(MenuAction::Resume, resume)];
+        if mode == 0 {
+            items.push((MenuAction::FreeFlight, "FREE FLIGHT"));
+        } else {
+            items.push((MenuAction::AirShow, "AIR SHOW"));
         }
+        items.push((MenuAction::Advance, if mode == 0 { "NEXT DISPLAY" } else { "RESPAWN" }));
         items.push((MenuAction::NewFlight, "NEW FLIGHT"));
         items.push((MenuAction::Options, "OPTIONS"));
         if e.on("con_enable") {
@@ -642,12 +646,16 @@ impl Shell {
                         self.started = true;
                         cmds.push("newflight; resume".into());
                     }
-                    MenuAction::AirShow | MenuAction::FreeFlight | MenuAction::Classic => {
+                    MenuAction::Advance => {
                         self.started = true;
-                        let m = match action {
-                            MenuAction::AirShow => "airshow",
-                            MenuAction::FreeFlight => "flight",
-                            _ => "classic",
+                        cmds.push("nextshow; resume".into());
+                    }
+                    MenuAction::AirShow | MenuAction::FreeFlight => {
+                        self.started = true;
+                        let m = if action == MenuAction::AirShow {
+                            "show"
+                        } else {
+                            "flight"
                         };
                         cmds.push(format!("sim_mode {m}; resume"));
                         self.hints_from = Some(f64::MIN);
@@ -674,7 +682,7 @@ impl Shell {
             .unwrap_or("");
         let foot = format!("{mode}   ·   seed {}   ·   {}   ·   {}", e.seed, t.aircraft, t.maneuver);
         let fw = ui.c.measure(&foot, Face::Regular, FONT_SMALL);
-        ui.text(w - fw - 16.0, h - 24.0, &foot, FONT_SMALL, Rgba(200, 200, 200, 140));
+        ui.text(w - fw - 16.0, h - 24.0, &foot, FONT_SMALL, OFF_WHITE);
     }
 
     /// The quick settings panel in the main menu's bottom-right corner:
@@ -687,7 +695,8 @@ impl Shell {
         if r.x < min_x || r.y < 8.0 {
             return;
         }
-        ui.c.fill_round(r, 7.0, Rgba(20, 20, 20, 170));
+        ui.c.fill(r, Rgba(5, 19, 31, 225));
+        ui.c.hline(r.x, r.y, r.w, HUD_YELLOW);
         ui.c.fill_round(Rect::new(r.x, r.y + 10.0, 3.0, 18.0), 1.5, ORANGE);
         ui.bold(r.x + 14.0, r.y + 11.0, "QUICK SETTINGS", FONT_TITLE, WHITE);
 
@@ -746,7 +755,7 @@ impl Shell {
             Some(_) if e.gpu_available => "GPU: shadows, clouds, bloom, depth of field",
             Some(_) => "2x supersampling, 32-bit colour",
         };
-        ui.text(cx, y, note, FONT_SMALL, DULL_WHITE);
+        ui.text(lx, y, note, FONT_SMALL, DULL_WHITE);
     }
 
     fn draw_options(&mut self, ui: &mut Ui, e: &Engine, cmds: &mut Vec<String>) {
@@ -760,7 +769,7 @@ impl Shell {
         o.rect = Some(r);
 
         // page + tabs
-        let tabs = ["Video", "Effects", "Simulation", "HUD", "Keyboard"];
+        let tabs = ["Video", "Effects", "Simulation", "HUD", "Keyboard", "World"];
         let page = Rect::new(r.x + 12.0, r.y + 38.0 + 26.0, r.w - 24.0, r.h - 38.0 - 26.0 - 50.0);
         ui.c.fill(page, PAGE_BG);
         ui.c.bevel(page, BEVEL_LIGHT.with_alpha(140), BEVEL_DARK);
@@ -773,6 +782,7 @@ impl Shell {
             1 => page_effects(ui, &mut o, inner),
             2 => page_sim(ui, &mut o, e, inner, cmds),
             3 => page_hud(ui, &mut o, inner),
+            5 => page_world(ui, &mut o, inner),
             _ => page_keyboard(ui, &mut o, page.inset(12.0)),
         }
 

@@ -1,5 +1,5 @@
-//! The simulator side of the engine: game modes (`sim_mode`: the original
-//! show, an AI air show, free flight), the world and its clock, cameras
+//! The simulator side of the engine: game modes (alternating displays
+//! and free flight), the world and its clock, cameras
 //! (`cam_mode`), flight controls from held keys and gamepads, photo mode,
 //! and the data the flight HUD shows.
 
@@ -12,7 +12,7 @@ use crate::sim::fdm::Controls;
 use crate::sim::math::{v3, Frame, V3};
 use crate::sim::world::{Mode as WorldMode, Pilot, World, HANGAR};
 
-pub const SIM_MODES: &[&str] = &["classic", "airshow", "flight"];
+pub const SIM_MODES: &[&str] = &["show", "flight"];
 /// `sim_aircraft` choices: "random", then every model but the hangar.
 pub const AIRCRAFT_CHOICES: &[&str] = &[
     "random", "A6", "ANGELS", "AV8B", "EA6B", "F1", "F117A", "F14SPRD", "F14SWBK", "F15", "F16", "F18", "F86BLUE",
@@ -115,6 +115,9 @@ pub struct FlightData {
 
 #[derive(Default)]
 pub struct Game {
+    pub(super) team: bool,
+    pub(super) act_seconds: f64,
+    pub(super) display_number: u32,
     pub(super) jet: Option<super::jets::Jet>,
     pub world: Option<World>,
     world_key: Option<(usize, u32, usize, usize)>,
@@ -292,10 +295,22 @@ impl Engine {
         self.shell.menu_open || self.shell.options.is_some() || self.shell.console_open
     }
 
+    pub(super) fn next_display(&mut self) {
+        if self.game.team {
+            self.game.display_number = self.game.display_number.wrapping_add(1);
+        }
+        self.game.team = !self.game.team;
+        self.game.act_seconds = 0.0;
+    }
+
     /// (Re)build the world when the mode, seed, formation or aircraft
     /// changes.
     pub(super) fn sync_world(&mut self) {
-        let mode = self.sim_mode();
+        let mode = if self.sim_mode() == 1 {
+            2
+        } else {
+            usize::from(self.game.team)
+        };
         let cam_now = self.get("cam_mode");
         if self.game.mode_prev.unwrap_or(0) != mode {
             {
@@ -306,13 +321,13 @@ impl Engine {
                     2 => "chase",
                     _ => "tower",
                 };
-                if self.game.cam_seen.unwrap_or(0.0) == cam_now {
+                let change_act = mode != 2 && matches!(self.game.mode_prev, Some(0 | 1));
+                if !change_act && self.game.cam_seen.unwrap_or(0.0) == cam_now {
                     self.set("cam_mode", cam);
                 }
                 if mode == 0 && self.game.mode_prev.is_some() {
                     // the original show restarts (its clock has moved on)
-                    let seed = self.seed;
-                    self.new_flight(seed);
+                    self.fb.skip_show();
                 }
                 self.game.rig.reset();
             }
@@ -351,7 +366,12 @@ impl Engine {
             WorldMode::AirShow
         };
         let wingmen = if mode == 1 { key.2 } else { 0 };
-        let mut w = World::new(wm, self.seed as u64, model, wingmen);
+        let seed = if mode == 1 {
+            self.seed.wrapping_add(self.game.display_number)
+        } else {
+            self.seed
+        };
+        let mut w = World::new(wm, seed as u64, model, wingmen);
         w.terrain = terrain;
         self.game.throttle = w.input.throttle;
         self.game.world = Some(w);
@@ -467,7 +487,7 @@ impl Engine {
     /// This frame's sound: every aircraft heard from the camera.
     pub(super) fn update_audio(&mut self, wall_dt: f64) {
         use crate::audio::{mix, Emitter, Listener};
-        let master = if self.get("snd_enable") != 0.0 && !self.paused() {
+        let master = if self.get("snd_enable") != 0.0 && !self.paused() && !self.sim.menu_paused {
             self.get("snd_volume") as f32
         } else {
             0.0

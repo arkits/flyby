@@ -12,6 +12,7 @@
 
 mod commands;
 pub mod cvar;
+mod environment;
 pub mod game;
 mod jets;
 pub mod metrics;
@@ -57,11 +58,12 @@ struct SimClock {
     base_sim: f64,
     speed: f64,
     paused: bool,
+    menu_paused: bool,
 }
 
 impl SimClock {
     fn at(&self, wall: f64) -> f64 {
-        if self.paused {
+        if self.paused || self.menu_paused {
             self.base_sim
         } else {
             self.base_sim + (wall - self.base_wall) * self.speed
@@ -156,7 +158,10 @@ pub struct Engine {
     out: Vec<u32>,
     post: Post,
     pub metrics: Metrics,
-    fonts: Fonts,
+    fonts: Option<Fonts>,
+    menu_cached: bool,
+    menu_background: Vec<u32>,
+    environment: environment::Environment,
     ui: UiState,
     shell: Shell,
     quit: bool,
@@ -222,7 +227,10 @@ impl Engine {
             out: Vec::new(),
             post: Post::default(),
             metrics: Metrics::default(),
-            fonts: Fonts::new(),
+            fonts: Some(Fonts::new()),
+            menu_cached: false,
+            menu_background: Vec::new(),
+            environment: Default::default(),
             ui: UiState::default(),
             shell: Shell::new(),
             quit: false,
@@ -258,12 +266,16 @@ impl Engine {
     /* ---------- host API ---------- */
 
     pub fn resize(&mut self, width: usize, height: usize) {
+        self.menu_cached = false;
         self.screen = (width.max(1), height.max(1));
     }
 
     /// The display's device-pixel ratio (`devicePixelRatio`, winit's
     /// `scale_factor`); the UI is sized in logical pixels from it.
     pub fn set_pixel_ratio(&mut self, r: f32) {
+        if r != self.pixel_ratio {
+            self.menu_cached = false;
+        }
         self.pixel_ratio = if r.is_finite() { r.clamp(0.5, 8.0) } else { 1.0 };
     }
 
@@ -328,6 +340,11 @@ impl Engine {
     /* ---------- cvars ---------- */
 
     fn cvar_index(&self, name: &str) -> Option<usize> {
+        let name = if name.eq_ignore_ascii_case("sim_grid") {
+            "r_drawgrid"
+        } else {
+            name
+        };
         self.cvars.iter().position(|c| c.name.eq_ignore_ascii_case(name))
     }
 
@@ -341,6 +358,20 @@ impl Engine {
 
     /// Set a cvar from text; returns false if the name or value is invalid.
     pub fn set(&mut self, name: &str, value: &str) -> bool {
+        let value = if name.eq_ignore_ascii_case("sim_mode") {
+            match value.to_ascii_lowercase().as_str() {
+                "classic" | "airshow" => {
+                    self.game.team = value.eq_ignore_ascii_case("airshow");
+                    self.game.act_seconds = 0.0;
+                    self.menu_cached = false;
+                    "show"
+                }
+                "2" => "flight",
+                _ => value,
+            }
+        } else {
+            value
+        };
         // `auto` was a resolution-scale value in earlier configs.
         let value = if name.eq_ignore_ascii_case("mat_resolution_scale") && value.trim() == "auto" {
             "100"
@@ -360,6 +391,10 @@ impl Engine {
 
     fn set_index(&mut self, i: usize, v: f64) {
         if self.cvars[i].value != v {
+            self.menu_cached = false;
+            if self.cvars[i].name == "sim_mode" {
+                self.game.act_seconds = 0.0;
+            }
             self.cvars[i].value = v;
             self.config_dirty = true;
             if self.in_bind {
@@ -418,6 +453,8 @@ impl Engine {
         fb.set_time_scale(1.0);
         self.fb = fb;
         self.seed = seed;
+        self.game.display_number = 0;
+        self.game.act_seconds = 0.0;
         self.field_mesh = None;
         // The new FlyBy measures time from clock 0 on its first frame;
         // restart the simulation clock so the first show starts cleanly.
@@ -483,7 +520,7 @@ impl Engine {
         self.fb.draw = DrawFlags {
             sky: self.on("r_drawsky"),
             field: self.on("r_drawfield"),
-            grid: self.on(if self.sim_mode() == 0 { "r_drawgrid" } else { "sim_grid" }),
+            grid: self.on("r_drawgrid"),
             aircraft: self.on("r_drawaircraft"),
             smoke: self.on("r_drawsmoke"),
             vapor: self.on("r_drawvapor"),
@@ -512,7 +549,12 @@ impl Engine {
         let base = self.pixel_ratio.min(fit).max(0.5 * self.pixel_ratio);
         let user = self.get("ui_scale") as f32;
         let user = if user > 0.0 { user } else { 1.0 };
-        (base * user).max(0.25)
+        // Keep every menu entry reachable even on small displays or with large type.
+        if self.shell.menu_open || self.shell.options.is_some() {
+            (base * user).min(fit).max(0.1)
+        } else {
+            (base * user).max(0.25)
+        }
     }
 
     fn handle_keys(&mut self, input: &Input) {
@@ -575,15 +617,61 @@ impl Engine {
         self.handle_key_ups(input);
         self.handle_keys(input);
         self.handle_pad(input);
+        let menu = self.shell.menu_open || self.shell.options.is_some();
+        if !menu {
+            self.shell.started = true;
+        }
+        if menu != self.sim.menu_paused {
+            self.sim.rebase(t0);
+            self.sim.menu_paused = menu;
+            self.menu_cached = false;
+        }
+        let gpu = self.gpu_mode();
+        let reuse = menu && self.menu_cached && gpu == self.scene.is_some();
+        if reuse
+            && !self.ui.changing
+            && !self.shell.console_open
+            && self.shell.options.is_none()
+            && !self.on("cl_showfps")
+            && !self.on("cl_showperf")
+            && !input.down
+            && !input.pressed
+            && !input.released
+            && input.wheel == 0.0
+            && input.keys.is_empty()
+            && input.text.is_empty()
+            && self.ui.ptr.pos == (input.pointer.0 / self.ui_scale(), input.pointer.1 / self.ui_scale())
+        {
+            self.overlay_dirty = Some([0; 4]);
+            self.metrics.push(
+                Sample {
+                    frame_ms,
+                    ..Default::default()
+                },
+                t0,
+            );
+            return &self.out;
+        }
+        let dt = self.environment.update(
+            self.sim.at(t0),
+            self.get("env_time"),
+            self.get("env_day_minutes"),
+            self.get("env_weather") as usize,
+        );
+        if self.sim_mode() == 0 {
+            self.game.act_seconds += dt;
+            if self.game.act_seconds >= 45.0 {
+                self.next_display();
+            }
+        }
         self.apply();
         self.sync_world();
-        let gpu = self.gpu_mode();
         self.fb.draw_raster = !gpu;
 
         // simulation + 3D render: the simulator's world, or the original
         // show (Classic mode)
         let wall_dt = (frame_ms as f64 / 1000.0).clamp(0.0, 0.25);
-        if !self.game_frame(input, wall_dt, gpu) {
+        if !reuse && !self.game_frame(input, wall_dt, gpu) {
             let Engine { fb, sim, now, .. } = self;
             let mut clock = ClockAdapter { sim, now: &mut **now };
             fb.frame(&mut clock);
@@ -616,70 +704,74 @@ impl Engine {
                     self.overlay_prev = None;
                 }
             }
-            let terrain = self.terrain_on();
-            let Engine {
-                fb,
-                game,
-                field_mesh,
-                field_gen,
-                ..
-            } = self;
-            let parts = match (&game.world, &game.view) {
-                (Some(w), Some(v)) => Some(game::world_parts(w, fb, v, game.jet.as_ref())),
-                (Some(_), None) => None,
-                (None, _) => fb.scene_parts(),
-            };
-            let mut focus_range = None;
-            self.scene = parts.map(|parts| {
-                let field = match (&*field_mesh, parts.field) {
-                    (Some(m), Some(_)) if m.simulator == game.world.is_some() => Some(m.clone()),
-                    (_, Some(f)) => {
-                        *field_gen += 1;
-                        let m = std::rc::Rc::new(crate::gpu::scene::build_field(f, *field_gen, game.world.is_some()));
-                        *field_mesh = Some(m.clone());
-                        Some(m)
+            if !reuse {
+                let terrain = self.terrain_on();
+                let Engine {
+                    fb,
+                    game,
+                    field_mesh,
+                    field_gen,
+                    ..
+                } = self;
+                let parts = match (&game.world, &game.view) {
+                    (Some(w), Some(v)) => Some(game::world_parts(w, fb, v, game.jet.as_ref())),
+                    (Some(_), None) => None,
+                    (None, _) => fb.scene_parts(),
+                };
+                let mut focus_range = None;
+                self.scene = parts.map(|parts| {
+                    let field = match (&*field_mesh, parts.field) {
+                        (Some(m), Some(_)) if m.simulator => Some(m.clone()),
+                        (_, Some(f)) => {
+                            *field_gen += 1;
+                            let m = std::rc::Rc::new(crate::gpu::scene::build_field(f, *field_gen, true));
+                            *field_mesh = Some(m.clone());
+                            Some(m)
+                        }
+                        _ => None,
+                    };
+                    let d = crate::impulse::types::sub(&parts.focus, &parts.eye.p);
+                    let mut r = libm::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                    if game.view.is_some_and(|v| v.hide_target) {
+                        r = 2000.0; // cockpit: focus on the world outside
                     }
-                    _ => None,
-                };
-                let d = crate::impulse::types::sub(&parts.focus, &parts.eye.p);
-                let mut r = libm::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-                if game.view.is_some_and(|v| v.hide_target) {
-                    r = 2000.0; // cockpit: focus on the world outside
+                    focus_range = Some((r, parts.time));
+                    let mut s = crate::gpu::scene::build(&parts, field, sw as f64, sh as f64, 0.9, true);
+                    s.weather = self.environment.sample;
+                    s.frozen = menu.then(|| std::rc::Rc::new(()));
+                    s.terrain = terrain;
+                    if terrain {
+                        // clearer air: the mountains, not haze, make the horizon
+                        s.fog_dist = 20000.0;
+                    }
+                    s
+                });
+                // autofocus on the aircraft, with a little lag like a real lens
+                if let Some((range, time)) = focus_range {
+                    let manual = self.get("mat_dof_focus");
+                    let target = if manual > 0.0 { manual } else { range.max(3.0) };
+                    let parts_time = time;
+                    // wall time, or simulation time when it runs faster
+                    let sim_dt = (parts_time - self.focus_time).max(0.0);
+                    // (at least a 60 Hz frame, so focus settles even when the
+                    // clock stalls: pause, skipped shows, throttled pages)
+                    let dt = (frame_ms as f64 / 1000.0).max(sim_dt).clamp(1.0 / 60.0, 1.0);
+                    let k = 1.0 - libm::exp(-dt * self.get("mat_dof_speed"));
+                    // a new show is a new shot: refocus at once
+                    let new_shot = parts_time < self.focus_time || manual > 0.0;
+                    self.focus_time = parts_time;
+                    self.focus = if self.focus <= 0.0 || new_shot {
+                        target
+                    } else {
+                        self.focus + (target - self.focus) * k
+                    };
                 }
-                focus_range = Some((r, parts.time));
-                let mut s = crate::gpu::scene::build(&parts, field, sw as f64, sh as f64, 0.9, game.world.is_some());
-                s.terrain = terrain;
-                if terrain {
-                    // clearer air: the mountains, not haze, make the horizon
-                    s.fog_dist = 20000.0;
-                }
-                s
-            });
-            // autofocus on the aircraft, with a little lag like a real lens
-            if let Some((range, time)) = focus_range {
-                let manual = self.get("mat_dof_focus");
-                let target = if manual > 0.0 { manual } else { range.max(3.0) };
-                let parts_time = time;
-                // wall time, or simulation time when it runs faster
-                let sim_dt = (parts_time - self.focus_time).max(0.0);
-                // (at least a 60 Hz frame, so focus settles even when the
-                // clock stalls: pause, skipped shows, throttled pages)
-                let dt = (frame_ms as f64 / 1000.0).max(sim_dt).clamp(1.0 / 60.0, 1.0);
-                let k = 1.0 - libm::exp(-dt * self.get("mat_dof_speed"));
-                // a new show is a new shot: refocus at once
-                let new_shot = parts_time < self.focus_time || manual > 0.0;
-                self.focus_time = parts_time;
-                self.focus = if self.focus <= 0.0 || new_shot {
-                    target
-                } else {
-                    self.focus + (target - self.focus) * k
-                };
             }
         } else {
             self.scene = None;
             self.overlay_prev = None;
         }
-        if !gpu {
+        if !gpu && !reuse {
             let r = &self.fb.gfx.r;
             let bilinear = self.get("mat_filter") as usize == 1;
             if k > 1 {
@@ -698,7 +790,14 @@ impl Engine {
         }
         let params = self.post_params();
         if !gpu {
-            self.post.apply(&mut self.out, sw, sh, &params);
+            if reuse {
+                self.out.copy_from_slice(&self.menu_background);
+            } else {
+                self.post.apply(&mut self.out, sw, sh, &params);
+                if menu {
+                    self.menu_background.clone_from(&self.out);
+                }
+            }
         }
         let t2 = (self.now)();
 
@@ -712,6 +811,7 @@ impl Engine {
             t2,
         );
 
+        self.menu_cached = menu;
         // UI
         let scale = self.ui_scale();
         let ptr = Pointer {
@@ -731,8 +831,9 @@ impl Engine {
         let mut cmds = Vec::new();
         {
             let mut out = std::mem::take(&mut self.out);
-            let mut fonts = std::mem::take(&mut self.fonts);
+            let mut fonts = self.fonts.take().unwrap();
             let mut ui_state = std::mem::take(&mut self.ui);
+            let was_options = self.shell.options.is_some();
             let mut sh_state = std::mem::take(&mut self.shell);
             {
                 let canvas = Canvas::new(&mut out, sw as i32, sh as i32, scale, &mut fonts);
@@ -755,8 +856,11 @@ impl Engine {
             }
             ui_state.end();
             self.out = out;
-            self.fonts = fonts;
+            self.fonts = Some(fonts);
             self.ui = ui_state;
+            if was_options && sh_state.options.is_none() {
+                self.menu_cached = false;
+            }
             self.shell = sh_state;
         }
         if let Some(line) = self.shell.pending_submit.take() {
@@ -846,13 +950,7 @@ impl Engine {
             scanlines: p.scanlines,
             // White liveries and runway paint occupy much more of a simulator
             // view than point highlights. Preserve the gradients on both.
-            bloom: if !self.on("mat_bloom") {
-                0.0
-            } else if self.game.world.is_some() {
-                0.12
-            } else {
-                0.6
-            },
+            bloom: if !self.on("mat_bloom") { 0.0 } else { 0.12 },
             // (no depth of field from the cockpit: eyes refocus)
             dof_focus: if self.on("mat_dof") && self.focus > 0.0 && !self.game.view.is_some_and(|v| v.hide_target) {
                 self.focus as f32
@@ -860,11 +958,7 @@ impl Engine {
                 0.0
             },
             // Keep distant landmarks legible while hand-flying.
-            dof_radius: if self.game.world.is_some() && self.game.photo.is_none() {
-                1.25
-            } else {
-                9.0
-            } * self.get("mat_dof_aperture") as f32,
+            dof_radius: if self.game.photo.is_none() { 1.25 } else { 9.0 } * self.get("mat_dof_aperture") as f32,
             chroma: if self.on("mat_chromatic") { 1.0 } else { 0.0 },
             dof_debug: self.on("mat_dof_debug"),
             tonemap: self.on("mat_tonemap"),

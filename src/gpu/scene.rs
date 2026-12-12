@@ -31,6 +31,7 @@ pub const MAT_MARKING: f32 = 3.0;
 pub const MAT_BUILDING: f32 = 4.0;
 /// Terrain: the ground's noise.
 pub const MAT_TERRAIN: f32 = 5.0;
+pub const MAT_LAMP: f32 = 6.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -65,7 +66,21 @@ pub struct FieldMesh {
     pub decal_lines: Vec<Vertex>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Weather {
+    pub seconds: f32,
+    pub light: [f32; 3],
+    pub day: f32,
+    pub dusk: f32,
+    pub cover: f32,
+    pub rain: f32,
+    pub mist: f32,
+}
+
 pub struct Scene {
+    pub weather: Weather,
+    /// Shared only while an unchanged menu background is on screen.
+    pub frozen: Option<Rc<()>>,
     pub field: Option<Rc<FieldMesh>>,
     pub aircraft: Vec<Vertex>,
     pub shadow: Vec<Vertex>,
@@ -711,6 +726,14 @@ pub fn build(
     let (vp, e) = camera(&parts.eye, w, h, parts.fov_tan);
     let (gnd, sky) = parts.field.map(|f| f.ground_sky()).unwrap_or((BI_BLACK, BI_BLACK));
     Scene {
+        frozen: None,
+        weather: Weather {
+            seconds: parts.time as f32,
+            day: 1.0,
+            light: [0.74, 0.51, 0.44],
+            cover: 1.0,
+            ..Default::default()
+        },
         field: if draw.field { field } else { None },
         aircraft,
         shadow,

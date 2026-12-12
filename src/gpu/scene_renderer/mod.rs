@@ -39,7 +39,7 @@ struct Globals {
     horizon: [f32; 4],
     ground: [f32; 4],
     params: [f32; 4],
-    /// cloud cover, unused x3
+    /// cloud cover, simulator, daylight, rainfall
     extra: [f32; 4],
     /// Light clip-from-world of each shadow cascade.
     shadow_vp: [[[f32; 4]; 4]; shadow::CASCADES],
@@ -81,6 +81,7 @@ pub struct SceneRenderer {
     post_layout: wgpu::BindGroupLayout,
     post_uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    frozen: Option<(std::rc::Rc<()>, PostUniform)>,
     targets: Option<Targets>,
     field: Option<(u64, wgpu::Buffer, u32, u32, u32)>,
     terrain: wgpu::RenderPipeline,
@@ -446,6 +447,7 @@ impl SceneRenderer {
             post_layout,
             post_uniform,
             sampler,
+            frozen: None,
             targets: None,
             field: None,
             terrain,
@@ -499,6 +501,16 @@ impl SceneRenderer {
         post: &PostUniform,
         timer: &mut Option<super::timer::GpuTimer>,
     ) {
+        if let (Some(key), Some((previous, settings))) = (&scene.frozen, &self.frozen) {
+            if std::rc::Rc::ptr_eq(key, previous)
+                && settings == post
+                && self.targets.as_ref().is_some_and(|t| t.size == size)
+            {
+                self.composite(enc, target, timer);
+                return;
+            }
+        }
+        self.frozen = scene.frozen.clone().map(|key| (key, *post));
         self.targets(device, size);
         if let Some(f) = &scene.field {
             self.upload_field(device, f);
@@ -543,29 +555,29 @@ impl SceneRenderer {
             );
         }
         // globals
-        let l = if scene.simulator {
-            [0.74f32, 0.51, 0.44]
-        } else {
-            [0.32, 0.88, 0.36]
-        };
+        let weather = scene.weather;
+        let l = weather.light;
         let ln = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
-        let horizon = if scene.simulator {
-            [0.80, 0.85, 0.90]
-        } else {
-            [
-                scene.sky[0] + (1.0 - scene.sky[0]) * 0.42,
-                scene.sky[1] + (1.0 - scene.sky[1]) * 0.40,
-                scene.sky[2] + (1.0 - scene.sky[2]) * 0.30,
-            ]
-        };
+        let blend =
+            |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t) };
+        let sky = blend(
+            [0.025, 0.048, 0.11],
+            blend(scene.sky, [0.48, 0.54, 0.61], weather.mist),
+            weather.day,
+        );
+        let horizon = blend(
+            blend([0.095, 0.14, 0.22], [0.80, 0.85, 0.90], weather.day),
+            [0.97, 0.49, 0.235],
+            weather.dusk * (1.0 - weather.mist),
+        );
         let light = [l[0] / ln, l[1] / ln, l[2] / ln];
         let (shadow_vp, texel) = shadow::fit(&scene.inv_view_proj, scene.eye, light);
         let gl = Globals {
             view_proj: scene.view_proj,
             inv_view_proj: scene.inv_view_proj,
             eye: [scene.eye[0], scene.eye[1], scene.eye[2], 1.0],
-            light: [l[0] / ln, l[1] / ln, l[2] / ln, 0.0],
-            sky: [scene.sky[0], scene.sky[1], scene.sky[2], 1.0],
+            light: [light[0], light[1], light[2], weather.dusk],
+            sky: [sky[0], sky[1], sky[2], weather.mist],
             horizon: if scene.draw_sky {
                 [horizon[0], horizon[1], horizon[2], 1.0]
             } else {
@@ -573,12 +585,17 @@ impl SceneRenderer {
             },
             ground: [scene.ground[0], scene.ground[1], scene.ground[2], 1.0],
             params: [
-                scene.fog_dist.max(1.0),
-                scene.time,
+                scene.fog_dist.max(1.0) / (1.0 + 23.0 * weather.mist * weather.mist),
+                weather.seconds,
                 if post.tonemap { 1.0 } else { 0.0 },
                 post.exposure,
             ],
-            extra: [post.clouds, scene.simulator as u8 as f32, 0.0, 0.0],
+            extra: [
+                (post.clouds * weather.cover).min(1.0),
+                scene.simulator as u8 as f32,
+                weather.day,
+                weather.rain,
+            ],
             shadow_vp,
             shadow: [
                 if post.shadows { 1.0 } else { 0.0 },
