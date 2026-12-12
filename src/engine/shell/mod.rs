@@ -58,6 +58,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "enhanced [0|1]",
         "2x supersampling + 32-bit colour + hi-res clock (toggle)",
     ),
+    (
+        "gfx_preset original|improved|toggle",
+        "Graphics preset: the original look or the improved one",
+    ),
     ("render_tiff", "Render the scene to a 640x480 TIFF (the T key)"),
     ("status", "Flight and renderer status"),
     ("gamemenu / options / resume", "Open or close the menus"),
@@ -85,6 +89,7 @@ const COMMAND_NAMES: &[&str] = &[
     "nextshow",
     "newflight",
     "enhanced",
+    "gfx_preset",
     "render_tiff",
     "screenshot",
     "status",
@@ -155,6 +160,8 @@ pub fn cvar_label(name: &str) -> &'static str {
         "joy_deadzone" => "Stick dead zone",
         "joy_invert" => "Invert pitch",
         "hud_flight" => "Flight HUD",
+        "snd_enable" => "Sound",
+        "snd_volume" => "Volume",
         _ => "Setting",
     }
 }
@@ -654,6 +661,8 @@ impl Shell {
             y += step;
         }
 
+        self.draw_quick_settings(ui, e, x + 330.0, modal, cmds);
+
         // Footer
         let t = e.telemetry();
         let mode = MODE_NAMES
@@ -666,6 +675,78 @@ impl Shell {
         let foot = format!("{mode}   ·   seed {}   ·   {}   ·   {}", e.seed, t.aircraft, t.maneuver);
         let fw = ui.c.measure(&foot, Face::Regular, FONT_SMALL);
         ui.text(w - fw - 16.0, h - 24.0, &foot, FONT_SMALL, Rgba(200, 200, 200, 140));
+    }
+
+    /// The quick settings panel in the main menu's bottom-right corner:
+    /// sound on / off and the graphics preset, one click each.  Skipped when
+    /// the window is too narrow to keep it clear of the menu (`min_x`).
+    fn draw_quick_settings(&mut self, ui: &mut Ui, e: &Engine, min_x: f32, enabled: bool, cmds: &mut Vec<String>) {
+        let (w, h) = ui.c.size();
+        let (pw, ph) = (300.0, 124.0);
+        let r = Rect::new((w - pw - 24.0).round(), (h - ph - 52.0).round(), pw, ph);
+        if r.x < min_x || r.y < 8.0 {
+            return;
+        }
+        ui.c.fill_round(r, 7.0, Rgba(20, 20, 20, 170));
+        ui.c.fill_round(Rect::new(r.x, r.y + 10.0, 3.0, 18.0), 1.5, ORANGE);
+        ui.bold(r.x + 14.0, r.y + 11.0, "QUICK SETTINGS", FONT_TITLE, WHITE);
+
+        let lx = r.x + 14.0;
+        let cx = r.x + 92.0;
+        let cw = r.right() - 14.0 - cx;
+        let mut y = r.y + 42.0;
+
+        ui.text_in(
+            Rect::new(lx, y, 70.0, 26.0),
+            0.0,
+            "Sound",
+            Face::Regular,
+            FONT_NORMAL,
+            OFF_WHITE,
+        );
+        let snd = if e.on("snd_enable") { 0 } else { 1 };
+        if let Some(i) = ui.segmented(
+            id("qs-sound"),
+            Rect::new(cx, y, cw, 26.0),
+            &["On", "Off"],
+            Some(snd),
+            enabled,
+        ) {
+            if i != snd {
+                cmds.push(format!("snd_enable {}", if i == 0 { 1 } else { 0 }));
+            }
+        }
+        y += 36.0;
+
+        ui.text_in(
+            Rect::new(lx, y, 70.0, 26.0),
+            0.0,
+            "Graphics",
+            Face::Regular,
+            FONT_NORMAL,
+            OFF_WHITE,
+        );
+        let preset = e.gfx_preset();
+        if let Some(i) = ui.segmented(
+            id("qs-gfx"),
+            Rect::new(cx, y, cw, 26.0),
+            &["Original", "Improved"],
+            preset,
+            enabled,
+        ) {
+            if Some(i) != preset {
+                let name = crate::engine::GFX_PRESETS[i].0;
+                cmds.push(format!("gfx_preset {name}"));
+            }
+        }
+        y += 30.0;
+        let note = match preset {
+            None => "Custom mix (see Options)",
+            Some(0) => "Software renderer, 16-bit, as shipped",
+            Some(_) if e.gpu_available => "GPU: shadows, clouds, bloom, depth of field",
+            Some(_) => "2x supersampling, 32-bit colour",
+        };
+        ui.text(cx, y, note, FONT_SMALL, DULL_WHITE);
     }
 
     fn draw_options(&mut self, ui: &mut Ui, e: &Engine, cmds: &mut Vec<String>) {

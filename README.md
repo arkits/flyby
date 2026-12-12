@@ -29,6 +29,12 @@ photo mode and sound (see [Game modes](#game-modes)):
 * a **main menu** over the live flight (Esc), an **options dialog** with
   Video / Effects / Simulation / HUD / Keyboard tabs, and a **developer
   console** (`` ` ``) with completion and history;
+* **quick settings** on the main menu: sound on / off and the graphics
+  preset in one click each.  `gfx_preset original` (F7 toggles) is the
+  shipped look: software renderer, 16-bit colour, millisecond clock, no
+  post effects; `gfx_preset improved` is the GPU renderer with its effects
+  (shadows, clouds, bloom, depth of field, motion blur), or 2×
+  supersampling and 32-bit colour where there is no GPU;
 * every option is a **console variable** (`cl_showfps 1`, `smoke_style wire`,
   `host_timescale 2`, …), keys are **bindable** (`bind K "toggle
   r_drawsmoke"`), and settings persist as a config file of commands;
@@ -68,7 +74,8 @@ menu closed the presented frame is the shipped screensaver's.
 | H | telemetry HUD | C / 1–4 | smoke style |
 | K | smoke on/off (drawing) | J | vapour trails |
 | − / = / Backspace | slower / faster / normal speed | M | colour grading |
-| L | scanlines | | |
+| L | scanlines | U | sound on/off |
+| F7 | graphics: original / improved | | |
 
 All of these are rebindable on Options › Keyboard or with `bind`.  The standalone programs (`FLYBY2.exe` and its OpenGL build
 `FLYBY2GL.exe`) are ported in full as well and verified against the

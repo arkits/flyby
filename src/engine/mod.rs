@@ -88,6 +88,50 @@ impl Clock for ClockAdapter<'_> {
     }
 }
 
+/// Graphics presets for the quick settings and `gfx_preset`: the settings
+/// each one writes.  "original" is the shipped look (software renderer,
+/// 16-bit colour, millisecond clock, no post effects); "improved" is the
+/// GPU renderer with its effects at their defaults, plus 2x supersampling
+/// and 32-bit colour for the software renderer (used where no GPU is
+/// available).  The default settings match "improved" where a GPU is.
+pub const GFX_PRESETS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "original",
+        &[
+            ("r_renderer", "software"),
+            ("mat_resolution_scale", "100"),
+            ("mat_supersample", "off"),
+            ("mat_truecolor", "0"),
+            ("host_hires_clock", "0"),
+            ("mat_colormode", "normal"),
+            ("mat_vignette", "0"),
+            ("mat_scanlines", "0"),
+            ("mat_brightness", "1"),
+            ("mat_contrast", "1"),
+        ],
+    ),
+    (
+        "improved",
+        &[
+            ("r_renderer", "gpu"),
+            ("mat_resolution_scale", "100"),
+            ("mat_supersample", "2x"),
+            ("mat_truecolor", "1"),
+            ("mat_colormode", "normal"),
+            ("mat_vignette", "0"),
+            ("mat_scanlines", "0"),
+            ("mat_brightness", "1"),
+            ("mat_contrast", "1"),
+            ("mat_tonemap", "1"),
+            ("mat_bloom", "1"),
+            ("mat_dof", "1"),
+            ("mat_motionblur", "0.5"),
+            ("r_shadows", "1"),
+            ("r_clouds", "0.45"),
+        ],
+    ),
+];
+
 /// Console line colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -752,6 +796,27 @@ impl Engine {
     /// True when the GPU back end draws the 3D scene this frame.
     pub fn gpu_mode(&self) -> bool {
         self.gpu_available && self.get("r_renderer") as usize == 0
+    }
+
+    /// The graphics preset the current settings match (an index into
+    /// [`GFX_PRESETS`]), or `None` for a custom mix.  `r_renderer` only
+    /// counts where a GPU is available, and the software renderer's own
+    /// settings not while the GPU one draws.
+    pub fn gfx_preset(&self) -> Option<usize> {
+        const SOFTWARE_ONLY: &[&str] = &["mat_resolution_scale", "mat_supersample", "mat_truecolor"];
+        GFX_PRESETS.iter().position(|(_, vals)| {
+            let gpu = self.gpu_available && vals.iter().any(|(n, v)| *n == "r_renderer" && *v == "gpu");
+            vals.iter().all(|(name, v)| {
+                if *name == "r_renderer" && !self.gpu_available {
+                    return true;
+                }
+                if gpu && SOFTWARE_ONLY.contains(name) {
+                    return true;
+                }
+                let Some(i) = self.cvar_index(name) else { return false };
+                self.cvars[i].parse(v) == Some(self.cvars[i].value)
+            })
+        })
     }
 
     /// The scene for the GPU back end (GPU mode, once a show is running).

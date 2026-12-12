@@ -357,6 +357,41 @@ impl Engine {
                     self.toast = Some((msg, (self.now)()));
                 }
             }
+            "gfx_preset" => {
+                let names: Vec<&str> = GFX_PRESETS.iter().map(|(n, _)| *n).collect();
+                let current = self.gfx_preset();
+                let target = match arg(1).to_ascii_lowercase().as_str() {
+                    "" => {
+                        let now = current.map_or("custom", |i| names[i]);
+                        self.print(
+                            &format!("gfx_preset is \"{now}\" [{}|toggle]", names.join("|")),
+                            Tone::Value,
+                        );
+                        None
+                    }
+                    // From a custom mix, toggle goes to "improved".
+                    "toggle" => Some(if current == Some(1) { 0 } else { 1 }),
+                    n => match names.iter().position(|p| *p == n) {
+                        Some(i) => Some(i),
+                        None => {
+                            self.print(&format!("gfx_preset: unknown preset '{n}'"), Tone::Warn);
+                            None
+                        }
+                    },
+                };
+                if let Some(i) = target {
+                    let (name, vals) = GFX_PRESETS[i];
+                    for (cvar, v) in vals {
+                        self.set(cvar, v);
+                    }
+                    let label = if name == "original" { "Original" } else { "Improved" };
+                    if self.in_bind {
+                        self.toast = Some((format!("Graphics: {label}"), (self.now)()));
+                    } else {
+                        self.print(&format!("Graphics preset: {label}"), Tone::Value);
+                    }
+                }
+            }
             // Retired setting (the engine always uses the screensaver's
             // back end); ignore it in old config files.
             "mat_renderer" => {}

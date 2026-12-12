@@ -472,6 +472,8 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("Cycle colour mode", "incrementvar mat_colormode 0 4 1", "M"),
     ("Toggle scanlines", "toggle mat_scanlines", "L"),
     ("Toggle enhanced mode", "enhanced", "F6"),
+    ("Graphics: original / improved", "gfx_preset toggle", "F7"),
+    ("Sound on / off", "toggle snd_enable", "U"),
     ("Toggle GPU / software renderer", "incrementvar r_renderer 0 1 1", "R"),
     ("Cycle game mode", "incrementvar sim_mode 0 2 1", "F3"),
     ("Cycle camera", "incrementvar cam_mode 0 5 1", "V"),

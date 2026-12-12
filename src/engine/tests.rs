@@ -312,3 +312,55 @@ fn imported_models_replace_aircraft_until_reset() {
     e.load_model("junk.glb", b"junk", &|_| None, Some("F16"));
     assert_eq!(e.fb.models().0[f16].p.len(), built_in);
 }
+
+#[test]
+fn graphics_presets() {
+    let (mut e, _t) = engine(320, 240);
+    // Without a GPU the defaults are the original look.
+    assert_eq!(e.gfx_preset(), Some(0));
+    e.gpu_available = true;
+    // With one, the defaults are the improved look.
+    assert_eq!(e.gfx_preset(), Some(1));
+    e.exec("gfx_preset original");
+    assert_eq!(e.gfx_preset(), Some(0));
+    assert_eq!(e.get("r_renderer"), 1.0);
+    e.exec("gfx_preset toggle");
+    assert_eq!(e.gfx_preset(), Some(1));
+    assert_eq!(
+        (e.get("r_renderer"), e.get("mat_supersample"), e.get("mat_truecolor")),
+        (0.0, 1.0, 1.0)
+    );
+    e.exec("mat_scanlines 1");
+    assert_eq!(e.gfx_preset(), None);
+    e.exec("gfx_preset toggle");
+    assert_eq!(e.gfx_preset(), Some(1), "toggle from a custom mix goes to improved");
+}
+
+#[test]
+fn quick_settings_in_the_main_menu() {
+    let (mut e, t) = engine(1024, 768);
+    e.gpu_available = true;
+    e.set_menu(true);
+    let click = |e: &mut Engine, x: f32, y: f32| {
+        for (pressed, released, down) in [(false, false, false), (true, false, true), (false, true, false)] {
+            let i = Input {
+                pointer: (x, y),
+                pressed,
+                released,
+                down,
+                ..Input::default()
+            };
+            step(e, &t, &i);
+        }
+    };
+    // Panel at (700, 592) 300x124: Sound row at y 634, Graphics at 670;
+    // the buttons span x 792..986, two to a row.
+    click(&mut e, 940.0, 646.0);
+    assert_eq!(e.get("snd_enable"), 0.0);
+    click(&mut e, 840.0, 646.0);
+    assert_eq!(e.get("snd_enable"), 1.0);
+    click(&mut e, 840.0, 682.0);
+    assert_eq!(e.gfx_preset(), Some(0));
+    click(&mut e, 940.0, 682.0);
+    assert_eq!(e.gfx_preset(), Some(1));
+}

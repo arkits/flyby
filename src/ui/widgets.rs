@@ -241,6 +241,46 @@ impl<'a> Ui<'a> {
         clicked
     }
 
+    /// A row of joined buttons, one per item, with `sel` (if any) shown
+    /// pressed in the selection colour.  Returns the item clicked.
+    pub fn segmented(&mut self, wid: u64, r: Rect, items: &[&str], sel: Option<usize>, enabled: bool) -> Option<usize> {
+        let n = items.len().max(1) as f32;
+        let mut out = None;
+        for (i, label) in items.iter().enumerate() {
+            let x0 = (r.x + r.w * i as f32 / n).round();
+            let x1 = (r.x + r.w * (i + 1) as f32 / n).round();
+            let b = Rect::new(x0, r.y, x1 - x0, r.h);
+            let bid = wid.wrapping_add(i as u64 + 1);
+            let (hover, clicked) = if enabled { self.interact(bid, b) } else { (false, false) };
+            let t = self.s.anim(bid, hover, 10.0);
+            let on = sel == Some(i);
+            let bg = if on {
+                SELECTION.lerp(ORANGE, t * 0.35)
+            } else {
+                CONTROL_BG.lerp(CONTROL_HOVER, t)
+            };
+            self.c.fill(b, bg);
+            if on {
+                self.c.bevel(b, BEVEL_DARK, BEVEL_LIGHT.with_alpha(120));
+            } else {
+                self.c.bevel(b, BEVEL_LIGHT, BEVEL_DARK);
+            }
+            let col = if !enabled {
+                DISABLED
+            } else if on {
+                WHITE
+            } else {
+                OFF_WHITE.lerp(WHITE, t)
+            };
+            let face = if on { Face::Bold } else { Face::Regular };
+            self.text_centered(b, label, face, FONT_NORMAL, col);
+            if clicked {
+                out = Some(i);
+            }
+        }
+        out
+    }
+
     pub fn checkbox(&mut self, wid: u64, x: f32, y: f32, label: &str, v: &mut bool) -> bool {
         let lw = self.c.measure(label, Face::Regular, FONT_NORMAL);
         let full = Rect::new(x, y, 20.0 + lw, 16.0);
