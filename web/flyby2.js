@@ -112,6 +112,12 @@ const sound = {
       const roarGain = ctx.createGain();
       roarGain.gain.value = 0.6;
       const osc = ctx.createOscillator();
+      const fan = ctx.createOscillator();
+      const fanGain = ctx.createGain();
+      fanGain.gain.value = 0;
+      const harmonics = ctx.createPeriodicWave(new Float32Array(3), new Float32Array([0, 1, 0.3]));
+      fan.setPeriodicWave(harmonics);
+
       const whine = ctx.createGain();
       whine.gain.value = 0;
       const gain = ctx.createGain();
@@ -119,27 +125,34 @@ const sound = {
       const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain();
       src.connect(lp).connect(lpGain).connect(gain);
       src.connect(roar).connect(roarGain).connect(gain);
+      fan.connect(fanGain).connect(gain);
       osc.connect(whine).connect(gain);
       gain.connect(pan).connect(this.master);
       src.start(0, Math.random() * 2);
       osc.start();
-      this.voices.push({ lp, roar, osc, whine, gain, pan });
+      fan.start();
+      this.voices.push({ lp, lpGain, roar, roarGain, fan, fanGain, osc, whine, gain, pan });
     }
   },
-  // v: [master, then 7 voices (wind first) of gain, pitch, pan, cutoff, whine, rpm]
+  // v: [master, then 7 voices (wind first) of gain, pitch, pan, cutoff, whine, rpm, then simulator flag]
   set(v) {
     if (!this.ctx || this.ctx.state !== "running") return;
     const t = this.ctx.currentTime;
     const k = 0.04;
     this.master.gain.setTargetAtTime(v[0], t, k);
+    const sim = v[1 + 6 * this.voices.length] === 1;
     this.voices.forEach((s, i) => {
       const o = 1 + i * 6;
       const [gain, pitch, pan, cutoff, whine, rpm] = v.slice(o, o + 6);
       s.gain.gain.setTargetAtTime(gain, t, k);
       s.lp.frequency.setTargetAtTime(Math.min(cutoff * pitch, 18000), t, k);
-      s.roar.frequency.setTargetAtTime(90 * pitch, t, k);
-      s.whine.gain.setTargetAtTime(whine * 0.12, t, k);
-      s.osc.frequency.setTargetAtTime((600 + 2400 * rpm) * pitch, t, k);
+      s.lpGain.gain.setTargetAtTime(sim ? 1.35 : 1.6, t, k);
+      s.roar.frequency.setTargetAtTime((sim ? 65 + 65 * rpm : 90) * pitch, t, k);
+      s.roarGain.gain.setTargetAtTime(sim ? 0.6 + 0.8 * rpm : 0.6, t, k);
+      s.fan.frequency.setTargetAtTime((78 + 144 * rpm) * pitch, t, k);
+      s.fanGain.gain.setTargetAtTime(sim && whine > 0 ? 0.038 + 0.055 * rpm : 0, t, k);
+      s.whine.gain.setTargetAtTime(whine * (sim ? 0.09 : 0.12), t, k);
+      s.osc.frequency.setTargetAtTime((sim ? 490 + 1780 * rpm : 600 + 2400 * rpm) * pitch, t, k);
       if (s.pan.pan) s.pan.pan.setTargetAtTime(pan, t, k);
     });
   },

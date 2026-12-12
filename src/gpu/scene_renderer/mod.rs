@@ -505,13 +505,21 @@ impl SceneRenderer {
             self.globals_bind = globals_bind_group(device, &self.globals_layout, &self.globals, &self.shadows);
         }
         // globals
-        let l = [0.32f32, 0.88, 0.36];
+        let l = if scene.simulator {
+            [0.74f32, 0.51, 0.44]
+        } else {
+            [0.32, 0.88, 0.36]
+        };
         let ln = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
-        let horizon = [
-            scene.sky[0] + (1.0 - scene.sky[0]) * 0.42,
-            scene.sky[1] + (1.0 - scene.sky[1]) * 0.40,
-            scene.sky[2] + (1.0 - scene.sky[2]) * 0.30,
-        ];
+        let horizon = if scene.simulator {
+            [0.80, 0.85, 0.90]
+        } else {
+            [
+                scene.sky[0] + (1.0 - scene.sky[0]) * 0.42,
+                scene.sky[1] + (1.0 - scene.sky[1]) * 0.40,
+                scene.sky[2] + (1.0 - scene.sky[2]) * 0.30,
+            ]
+        };
         let light = [l[0] / ln, l[1] / ln, l[2] / ln];
         let (shadow_vp, texel) = shadow::fit(&scene.inv_view_proj, scene.eye, light);
         let gl = Globals {
@@ -532,7 +540,7 @@ impl SceneRenderer {
                 if post.tonemap { 1.0 } else { 0.0 },
                 post.exposure,
             ],
-            extra: [post.clouds, 0.0, 0.0, 0.0],
+            extra: [post.clouds, scene.simulator as u8 as f32, 0.0, 0.0],
             shadow_vp,
             shadow: [
                 if post.shadows { 1.0 } else { 0.0 },

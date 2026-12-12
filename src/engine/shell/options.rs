@@ -235,7 +235,18 @@ pub(super) fn page_effects(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     let col = ((g2.w - 32.0) / 4.0).floor();
     check_row(ui, o, x0, y0, "Sky and ground", "r_drawsky");
     check_row(ui, o, x0 + col, y0, "Airfield", "r_drawfield");
-    check_row(ui, o, x0 + 2.0 * col, y0, "Ground grid", "r_drawgrid");
+    check_row(
+        ui,
+        o,
+        x0 + 2.0 * col,
+        y0,
+        "Ground grid",
+        if o.get("sim_mode") == 0.0 {
+            "r_drawgrid"
+        } else {
+            "sim_grid"
+        },
+    );
     check_row(ui, o, x0 + 3.0 * col, y0, "Aircraft", "r_drawaircraft");
     check_row(ui, o, x0, y0 + 26.0, "Shadows (GPU)", "r_shadows");
     check_row(ui, o, x0 + col, y0 + 26.0, "Mountains (GPU)", "sim_terrain");

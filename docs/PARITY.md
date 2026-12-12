@@ -92,6 +92,18 @@ and is kept outside the ported code:
   (`FlyBy::draw_external` draws the simulator's aircraft and trails with
   the original software renderer).  Nothing in `src/sim` writes the port's
   state.
+* Flight and air show use a separate ground grid setting (`sim_grid`,
+  off by default). Classic retains `r_drawgrid`. The GPU simulator uses
+  a lower sun, aerial haze, cloud shadows, procedural farmland and asphalt,
+  and decorative tree lines without collision geometry. It rounds short
+  smooth edges on aircraft within 150 m. Tone mapping adds sky reflections
+  and treats saturated blue panels as glazing. Live simulator views use
+  less lens blur than photo mode.
+* Flight controls use a radial gamepad dead zone with a progressive stick
+  response. Keyboard axes and gamepad rudder buttons ease into a turn and
+  return to neutral faster on release. Simulator audio layers a low fan tone
+  with the turbine and adjusts the noise spectrum with engine spool in both
+  the native synthesiser and WebAudio.
 * Cameras in Classic mode: `cam_mode tower` (the default) is the
   original's eye, untouched.  Other cameras set `FlyBy::eye_override`
   (and `fov_tan`, `hide_aircraft` for the cockpit); `DrawScreen` still

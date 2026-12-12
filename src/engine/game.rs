@@ -183,6 +183,23 @@ pub fn world_parts<'a>(w: &'a World, fb: &'a crate::flyby::FlyBy, view: &View) -
     }
 }
 
+// Preserve direction across the dead zone and soften small corrections
+// without losing full deflection at the rim.
+fn flight_stick(x: f64, y: f64, dead: f64) -> (f64, f64) {
+    let radius = libm::sqrt(x * x + y * y);
+    if radius <= dead {
+        return (0.0, 0.0);
+    }
+    let t = (radius.min(1.0) - dead) / (1.0 - dead);
+    let gain = t * (0.55 + 0.45 * t * t) / radius;
+    (x * gain, y * gain)
+}
+
+fn key_axis(value: f64, target: f64, dt: f64) -> f64 {
+    let speed = if target == 0.0 { 14.0 } else { 6.0 };
+    value + (target - value) * (1.0 - libm::exp(-dt * speed))
+}
+
 impl Engine {
     pub fn sim_mode(&self) -> usize {
         self.get("sim_mode") as usize
@@ -345,11 +362,21 @@ impl Engine {
                 (p as i32 - n as i32) as f64
             }
         };
-        let k = 1.0 - libm::exp(-dt * 7.0);
         let (sp, sr, sy) = self.game.stick;
-        let mut pitch = sp + (key(a.pitch_up, a.pitch_down) - sp) * k;
-        let mut roll = sr + (key(a.roll_right, a.roll_left) - sr) * k;
-        let mut yaw = sy + (key(a.yaw_right, a.yaw_left) - sy) * k;
+        let mut pitch = key_axis(sp, key(a.pitch_up, a.pitch_down), dt);
+        let mut roll = key_axis(sr, key(a.roll_right, a.roll_left), dt);
+        let rudder = self.game.pad.filter(|_| !modal).map_or(0.0, |p| {
+            ((p.buttons & PAD_RB != 0) as i32 - (p.buttons & PAD_LB != 0) as i32) as f64
+        });
+        let yaw = key_axis(
+            sy,
+            if rudder != 0.0 {
+                rudder
+            } else {
+                key(a.yaw_right, a.yaw_left)
+            },
+            dt,
+        );
         self.game.stick = (pitch, roll, yaw);
         let mut thr = self.game.throttle;
         if !modal {
@@ -358,25 +385,13 @@ impl Engine {
         let mut brake = a.brake && !modal;
         if let (Some(p), false) = (self.game.pad, modal) {
             let dz = self.get("joy_deadzone");
-            let axis = |v: f32| -> f64 {
-                let v = v as f64;
-                if v.abs() < dz {
-                    0.0
-                } else {
-                    v.signum() * (v.abs() - dz) / (1.0 - dz)
-                }
-            };
             let inv = if self.on("joy_invert") { -1.0 } else { 1.0 };
-            let (px, py) = (axis(p.lx), axis(p.ly));
+            let (px, py) = flight_stick(p.lx as f64, p.ly as f64, dz);
             if px != 0.0 {
                 roll = px;
             }
             if py != 0.0 {
                 pitch = py * inv;
-            }
-            let rud = ((p.buttons & PAD_RB != 0) as i32 - (p.buttons & PAD_LB != 0) as i32) as f64;
-            if rud != 0.0 {
-                yaw = rud;
             }
             thr += (p.rt as f64 - p.lt as f64) * 0.7 * dt;
             brake |= p.buttons & PAD_B != 0;
@@ -502,7 +517,7 @@ impl Engine {
             vel: *vel.last().unwrap(),
             att: ear_att,
         };
-        self.audio = mix(&ear, &emitters, master);
+        self.audio = mix(&ear, &emitters, master, self.game.world.is_some());
     }
 
     pub(super) fn game_frame(&mut self, input: &Input, wall_dt: f64, gpu: bool) -> bool {
@@ -744,6 +759,17 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stick_preserves_diagonals_and_softens_center() {
+        assert_eq!(flight_stick(0.05, 0.05, 0.12), (0.0, 0.0));
+        assert_eq!(flight_stick(-1.0, 0.0, 0.12), (-1.0, 0.0));
+        let (x, y) = flight_stick(0.6, 0.8, 0.12);
+        assert!((x - 0.6).abs() + (y - 0.8).abs() < 1e-9);
+        assert!(flight_stick(0.5, 0.0, 0.0).0 < 0.4);
+        let tap = key_axis(0.0, 1.0, 0.1);
+        assert!(key_axis(tap, 0.0, 0.1) < tap * 0.3);
+    }
 
     #[test]
     fn aircraft_choices_name_real_models() {

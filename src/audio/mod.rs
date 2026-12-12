@@ -45,16 +45,18 @@ pub struct Mix {
     pub voices: [Voice; VOICES],
     pub wind: Voice,
     pub master: f32,
+    pub simulator: bool,
 }
 
 impl Mix {
-    /// `[master, wind (6), voices (6 each)]` for the page's WebAudio graph.
+    /// `[master, wind (6), voices (6 each), simulator flag]` for the page's WebAudio graph.
     pub fn to_array(&self) -> Vec<f32> {
-        let mut out = Vec::with_capacity(1 + VOICE_FLOATS * (VOICES + 1));
+        let mut out = Vec::with_capacity(2 + VOICE_FLOATS * (VOICES + 1));
         out.push(self.master);
         for v in std::iter::once(&self.wind).chain(self.voices.iter()) {
             out.extend_from_slice(&[v.gain, v.pitch, v.pan, v.cutoff, v.whine, v.rpm]);
         }
+        out.push(self.simulator as u8 as f32);
         out
     }
 }
@@ -81,11 +83,12 @@ pub struct Listener {
 }
 
 /// The mix for a listener and a set of emitters.
-pub fn mix(ear: &Listener, emitters: &[Emitter], master: f32) -> Mix {
-    let mut voices: Vec<Voice> = emitters.iter().map(|e| voice(ear, e)).collect();
+pub fn mix(ear: &Listener, emitters: &[Emitter], master: f32, simulator: bool) -> Mix {
+    let mut voices: Vec<Voice> = emitters.iter().map(|e| voice(ear, e, simulator)).collect();
     voices.sort_by(|a, b| b.gain.total_cmp(&a.gain));
     let mut out = Mix {
         master,
+        simulator,
         ..Mix::default()
     };
     for (slot, v) in out.voices.iter_mut().zip(voices) {
@@ -105,7 +108,7 @@ pub fn mix(ear: &Listener, emitters: &[Emitter], master: f32) -> Mix {
     out
 }
 
-fn voice(ear: &Listener, e: &Emitter) -> Voice {
+fn voice(ear: &Listener, e: &Emitter, simulator: bool) -> Voice {
     let rpm = e.power.clamp(0.0, 1.0);
     let loud = 0.35 + 0.65 * rpm;
     if e.inside {
@@ -113,7 +116,7 @@ fn voice(ear: &Listener, e: &Emitter) -> Voice {
             gain: (0.22 * loud) as f32,
             pitch: 1.0,
             pan: 0.0,
-            cutoff: 700.0,
+            cutoff: (350.0 + 540.0 * rpm) as f32,
             whine: 0.5,
             rpm: rpm as f32,
         };
@@ -131,7 +134,7 @@ fn voice(ear: &Listener, e: &Emitter) -> Voice {
     let atten = 60.0 / (60.0 + dist);
     let gain = loud * directivity * atten;
     // air absorbs the highs with distance
-    let cutoff = 180.0 + 7500.0 * (500.0 / (500.0 + dist));
+    let cutoff = 180.0 + if simulator { 2300.0 + 5200.0 * rpm * rpm } else { 7500.0 } * (500.0 / (500.0 + dist));
     let whine = 0.6 * (250.0 / (250.0 + dist)) * (0.5 + 0.5 * (-behind).max(0.0));
     let pan = ear.att.r.dot(d * (1.0 / dist));
     Voice {
@@ -189,6 +192,7 @@ struct VoiceState {
     lp2: f32,
     roar: f32,
     phase: f32,
+    fan: f32,
 }
 
 impl Synth {
@@ -240,14 +244,32 @@ impl Synth {
                     let a = (two_pi * fc / rate).min(1.0);
                     st.lp1 += a * (wn - st.lp1);
                     st.lp2 += a * (st.lp1 - st.lp2);
-                    let ra = (two_pi * 90.0 * v.pitch / rate).min(1.0);
+                    let sim = target.simulator;
+                    let roar_hz = if sim { 65.0 + 65.0 * v.rpm } else { 90.0 };
+                    let ra = (two_pi * roar_hz * v.pitch / rate).min(1.0);
                     st.roar += ra * (wn - st.roar);
-                    let mut s = st.lp2 * 1.6 + st.roar * 3.0;
+                    let mut s = if sim {
+                        st.lp2 * 1.35 + st.roar * (2.4 + 1.6 * v.rpm)
+                    } else {
+                        st.lp2 * 1.6 + st.roar * 3.0
+                    };
                     if v.whine > 0.0 {
-                        let hz = (600.0 + 2400.0 * v.rpm) * v.pitch;
+                        // Fan and compressor turn at different rates. Both
+                        // follow spool and Doppler, leaving wind unpitched.
+                        if sim {
+                            let fan_hz = (78.0 + 144.0 * v.rpm) * v.pitch;
+                            st.fan = (st.fan + fan_hz / rate).fract();
+                            let fan = libm::sinf(two_pi * st.fan) + 0.32 * libm::sinf(2.0 * two_pi * st.fan);
+                            s += fan * (0.038 + 0.055 * v.rpm);
+                        }
+                        let hz = if sim {
+                            490.0 + 1780.0 * v.rpm
+                        } else {
+                            600.0 + 2400.0 * v.rpm
+                        } * v.pitch;
                         st.phase = (st.phase + hz / rate).fract();
                         let w = libm::sinf(two_pi * st.phase) + 0.3 * libm::sinf(2.0 * two_pi * st.phase);
-                        s += w * v.whine * 0.12;
+                        s += w * v.whine * if sim { 0.09 } else { 0.12 };
                     }
                     s *= v.gain;
                     let p = (v.pan.clamp(-1.0, 1.0) + 1.0) * 0.5;
@@ -313,16 +335,16 @@ mod tests {
 
     #[test]
     fn doppler_rises_on_approach_and_falls_after() {
-        let toward = mix(&ear(), &[jet(v3(0.0, 0.0, 500.0), v3(0.0, 0.0, -200.0))], 1.0);
-        let away = mix(&ear(), &[jet(v3(0.0, 0.0, -500.0), v3(0.0, 0.0, -200.0))], 1.0);
+        let toward = mix(&ear(), &[jet(v3(0.0, 0.0, 500.0), v3(0.0, 0.0, -200.0))], 1.0, true);
+        let away = mix(&ear(), &[jet(v3(0.0, 0.0, -500.0), v3(0.0, 0.0, -200.0))], 1.0, true);
         assert!(toward.voices[0].pitch > 1.5, "{:?}", toward.voices[0]);
         assert!(away.voices[0].pitch < 0.7, "{:?}", away.voices[0]);
     }
 
     #[test]
     fn distance_attenuates_and_pans() {
-        let near = mix(&ear(), &[jet(v3(50.0, 0.0, 0.0), v3(0.0, 0.0, 1.0))], 1.0);
-        let far = mix(&ear(), &[jet(v3(-3000.0, 0.0, 0.0), v3(0.0, 0.0, 1.0))], 1.0);
+        let near = mix(&ear(), &[jet(v3(50.0, 0.0, 0.0), v3(0.0, 0.0, 1.0))], 1.0, true);
+        let far = mix(&ear(), &[jet(v3(-3000.0, 0.0, 0.0), v3(0.0, 0.0, 1.0))], 1.0, true);
         assert!(near.voices[0].gain > 5.0 * far.voices[0].gain);
         assert!(near.voices[0].pan > 0.9 && far.voices[0].pan < -0.9);
         assert!(near.voices[0].cutoff > far.voices[0].cutoff);
@@ -333,17 +355,30 @@ mod tests {
         let jets: Vec<Emitter> = (0..10)
             .map(|i| jet(v3(0.0, 0.0, 100.0 * (i + 1) as f64), v3(1.0, 0.0, 0.0)))
             .collect();
-        let m = mix(&ear(), &jets, 1.0);
+        let m = mix(&ear(), &jets, 1.0, true);
         assert!(m.voices.windows(2).all(|w| w[0].gain >= w[1].gain));
         assert_eq!(m.wind.gain, 0.0);
         let mut fast = ear();
         fast.vel = v3(0.0, 0.0, 250.0);
-        assert!(mix(&fast, &[], 1.0).wind.gain > 0.2);
+        assert!(mix(&fast, &[], 1.0, true).wind.gain > 0.2);
+    }
+
+    #[test]
+    fn simulator_spool_changes_spectrum_and_web_mix() {
+        let mut engine = jet(v3(0.0, 0.0, 50.0), v3(0.0, 0.0, 1.0));
+        let full = mix(&ear(), &[engine], 1.0, true);
+        engine.power = 0.0;
+        let idle = mix(&ear(), &[engine], 1.0, true);
+        assert!(idle.voices[0].cutoff < full.voices[0].cutoff * 0.5);
+        assert_eq!(full.to_array().last(), Some(&1.0));
+        let classic = mix(&ear(), &[engine], 1.0, false);
+        assert_eq!(classic.to_array().last(), Some(&0.0));
+        assert_eq!(classic.voices[0].cutoff, full.voices[0].cutoff);
     }
 
     #[test]
     fn synth_renders_bounded_sound() {
-        let m = mix(&ear(), &[jet(v3(30.0, 0.0, 30.0), v3(0.0, 0.0, -200.0))], 1.0);
+        let m = mix(&ear(), &[jet(v3(30.0, 0.0, 30.0), v3(0.0, 0.0, -200.0))], 1.0, true);
         let mut s = Synth::new(48000.0);
         let mut buf = vec![0.0f32; 48000];
         s.render(&m, &mut buf, 2);

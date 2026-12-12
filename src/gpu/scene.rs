@@ -53,6 +53,7 @@ pub struct SmokeVertex {
 /// Field geometry, built once per field.
 #[derive(Default)]
 pub struct FieldMesh {
+    pub simulator: bool,
     pub id: u64,
     /// Buildings, terrain, upright pictures (depth tested).
     pub opaque: Vec<Vertex>,
@@ -77,6 +78,7 @@ pub struct Scene {
     pub draw_sky: bool,
     /// Draw the mountains around the field (`sim::terrain`).
     pub terrain: bool,
+    pub simulator: bool,
     /// Distance at which fog is ~63% (0 = no fog).
     pub fog_dist: f32,
     pub time: f32,
@@ -109,6 +111,29 @@ fn cross(a: &Point, b: &Point) -> Point {
 
 /// Append an SRF model at `pos` as world-space triangles.
 pub fn push_srf(out: &mut Vec<Vertex>, srf: &Srf, pos: &PosAtt, material: f32) {
+    mesh_srf(out, srf, pos, material, false);
+}
+
+// Project an edge midpoint onto both endpoint tangent planes. Use the
+// same displacement from either face so the silhouette stays watertight.
+fn rounded_midpoint(a: Vertex, b: Vertex, round: bool) -> Vertex {
+    let mut m = a;
+    let edge: [f32; 3] = std::array::from_fn(|i| b.pos[i] - a.pos[i]);
+    let dot = |x: [f32; 3], y: [f32; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    let bend = round && dot(a.normal, b.normal) > 0.25 && dot(edge, edge) < 6.25;
+    let da = dot(edge, a.normal);
+    let db = dot(edge, b.normal);
+    for i in 0..3 {
+        m.pos[i] = (a.pos[i] + b.pos[i]) * 0.5;
+        if bend {
+            m.pos[i] += (db * b.normal[i] - da * a.normal[i]) * 0.125;
+        }
+        m.normal[i] = (a.normal[i] + b.normal[i]) * 0.5;
+    }
+    m
+}
+
+fn mesh_srf(out: &mut Vec<Vertex>, srf: &Srf, pos: &PosAtt, material: f32, refine: bool) {
     let axs = make_axis(pos);
     let wp: Vec<Point> = srf.v.iter().map(|v| conv_l2g(&v.p, &axs)).collect();
     let wn: Vec<Point> = srf.v.iter().map(|v| rot_l2g(&v.n, &pos.a)).collect();
@@ -131,9 +156,16 @@ pub fn push_srf(out: &mut Vec<Vertex>, srf: &Srf, pos: &PosAtt, material: f32) {
             }
         };
         for k in 1..plg.vt.len() - 1 {
-            out.push(vert(0));
-            out.push(vert(k));
-            out.push(vert(k + 1));
+            let [a, b, c] = [vert(0), vert(k), vert(k + 1)];
+            let [ra, rb, rc] = [0, k, k + 1].map(|j| srf.v[plg.vt[j]].r);
+            if refine && (ra as u8 + rb as u8 + rc as u8 >= 2) {
+                let ab = rounded_midpoint(a, b, ra && rb);
+                let bc = rounded_midpoint(b, c, rb && rc);
+                let ca = rounded_midpoint(c, a, rc && ra);
+                out.extend([a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]);
+            } else {
+                out.extend([a, b, c]);
+            }
         }
     }
 }
@@ -312,13 +344,59 @@ fn push_field(m: &mut FieldMesh, fld: &Field, pos: &PosAtt) {
 }
 
 /// Build the field mesh (once per field).
-pub fn build_field(fld: &Field, id: u64) -> FieldMesh {
+pub fn build_field(fld: &Field, id: u64, simulator: bool) -> FieldMesh {
     let mut m = FieldMesh {
         id,
+        simulator,
         ..Default::default()
     };
     push_field(&mut m, fld, &BI_ORG_PA);
+    if simulator {
+        shelterbelts(&mut m.opaque);
+    }
     m
+}
+
+// Small stands on the flat perimeter. Build once with the field so the
+// crowns cast real shadows and don't move with the camera or simulation RNG.
+fn shelterbelts(out: &mut Vec<Vertex>) {
+    let mut seed = 417u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as f32 / 16777216.0
+    };
+    for side in [-1.0, 1.0] {
+        for end in [-1.0, 1.0] {
+            for _ in 0..16 {
+                let cx = side * (410.0 + 1820.0 * random());
+                let cz = end * (970.0 + 1700.0 * random());
+                for j in 0..32 {
+                    let x = cx + 36.0 * random();
+                    let z = cz + j as f32 * 6.0 + 12.0 * random();
+                    let h = 8.0 + 13.0 * random();
+                    let radius = h * (0.23 + 0.17 * random());
+                    let tint = random();
+                    let color = [0.09 + 0.10 * tint, 0.17 + 0.10 * tint, 0.085 + 0.025 * tint, MAT_MATTE];
+                    let tip = Vertex {
+                        pos: [x, h, z],
+                        normal: [0.0, 1.0, 0.0],
+                        color,
+                    };
+                    let ring =
+                        [(1.0, 0.0), (0.31, 0.95), (-0.81, 0.59), (-0.81, -0.59), (0.31, -0.95)].map(|(dx, dz)| {
+                            Vertex {
+                                pos: [x + radius * dx, 0.0, z + radius * dz],
+                                normal: [dx, 0.32, dz],
+                                color,
+                            }
+                        });
+                    for i in 0..5 {
+                        out.extend([tip, ring[(i + 1) % 5], ring[i]]);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// `current_smoke_color` without the original's wrap-around quirks.
@@ -556,7 +634,14 @@ pub(crate) fn f32m(m: &[[f64; 4]; 4]) -> [[f32; 4]; 4] {
 }
 
 /// Build this frame's scene for a `w`x`h` view.
-pub fn build(parts: &SceneParts, field: Option<Rc<FieldMesh>>, w: f64, h: f64, smoke_opacity: f32) -> Scene {
+pub fn build(
+    parts: &SceneParts,
+    field: Option<Rc<FieldMesh>>,
+    w: f64,
+    h: f64,
+    smoke_opacity: f32,
+    simulator: bool,
+) -> Scene {
     let draw = parts.draw;
     let mut aircraft = Vec::new();
     // shadow: each aircraft flattened onto the ground, fading with height
@@ -564,7 +649,9 @@ pub fn build(parts: &SceneParts, field: Option<Rc<FieldMesh>>, w: f64, h: f64, s
     if draw.aircraft {
         for (srf, pa) in &parts.aircraft {
             let start = aircraft.len();
-            push_srf(&mut aircraft, srf, pa, MAT_METAL);
+            let close = crate::impulse::types::sub(&pa.p, &parts.eye.p);
+            let refine = simulator && close.x * close.x + close.y * close.y + close.z * close.z < 150.0 * 150.0;
+            mesh_srf(&mut aircraft, srf, pa, MAT_METAL, refine);
             if draw.sky {
                 let alt = pa.p.y.max(0.0);
                 let a = (0.5 * (1.0 - alt / 600.0)).clamp(0.0, 0.5) as f32;
@@ -622,8 +709,9 @@ pub fn build(parts: &SceneParts, field: Option<Rc<FieldMesh>>, w: f64, h: f64, s
         view_proj: f32m(&vp),
         inv_view_proj: f32m(&invert(&vp)),
         eye: [e[0] as f32, e[1] as f32, e[2] as f32],
-        sky: col(&sky),
-        ground: col(&gnd),
+        simulator,
+        sky: if simulator { [0.18, 0.42, 0.69] } else { col(&sky) },
+        ground: if simulator { [0.34, 0.39, 0.22] } else { col(&gnd) },
         draw_sky: draw.sky && parts.field.is_some(),
         terrain: false,
         fog_dist: 12000.0,
@@ -647,9 +735,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn curved_edges_match_across_faces() {
+        let a = Vertex {
+            pos: [1.0, 0.0, 0.0],
+            normal: [1.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        let b = Vertex {
+            pos: [0.6, 0.8, 0.0],
+            normal: [0.6, 0.8, 0.0],
+            ..Default::default()
+        };
+        let mid = rounded_midpoint(a, b, true);
+        assert_eq!(mid.pos, rounded_midpoint(b, a, true).pos);
+        assert!(mid.pos[0] > 0.8);
+        assert_eq!(rounded_midpoint(a, b, false).pos, [0.8, 0.4, 0.0]);
+    }
+
+    #[test]
     fn field_materials() {
         let fld = Field::load_from_lines(&crate::assets::lines(crate::assets::AIRPORT)).unwrap();
-        let m = build_field(&fld, 1);
+        let m = build_field(&fld, 1, false);
         let has = |v: &[Vertex], mat: f32| v.iter().any(|x| x.color[3] == mat);
         assert!(has(&m.opaque, MAT_BUILDING), "hangars and tower are buildings");
         assert!(has(&m.opaque, MAT_TERRAIN), "the terrain mesh is terrain");

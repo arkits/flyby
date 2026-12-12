@@ -482,7 +482,7 @@ impl Engine {
         self.fb.draw = DrawFlags {
             sky: self.on("r_drawsky"),
             field: self.on("r_drawfield"),
-            grid: self.on("r_drawgrid"),
+            grid: self.on(if self.sim_mode() == 0 { "r_drawgrid" } else { "sim_grid" }),
             aircraft: self.on("r_drawaircraft"),
             smoke: self.on("r_drawsmoke"),
             vapor: self.on("r_drawvapor"),
@@ -631,10 +631,10 @@ impl Engine {
             let mut focus_range = None;
             self.scene = parts.map(|parts| {
                 let field = match (&*field_mesh, parts.field) {
-                    (Some(m), Some(_)) => Some(m.clone()),
-                    (None, Some(f)) => {
+                    (Some(m), Some(_)) if m.simulator == game.world.is_some() => Some(m.clone()),
+                    (_, Some(f)) => {
                         *field_gen += 1;
-                        let m = std::rc::Rc::new(crate::gpu::scene::build_field(f, *field_gen));
+                        let m = std::rc::Rc::new(crate::gpu::scene::build_field(f, *field_gen, game.world.is_some()));
                         *field_mesh = Some(m.clone());
                         Some(m)
                     }
@@ -646,7 +646,7 @@ impl Engine {
                     r = 2000.0; // cockpit: focus on the world outside
                 }
                 focus_range = Some((r, parts.time));
-                let mut s = crate::gpu::scene::build(&parts, field, sw as f64, sh as f64, 0.9);
+                let mut s = crate::gpu::scene::build(&parts, field, sw as f64, sh as f64, 0.9, game.world.is_some());
                 s.terrain = terrain;
                 if terrain {
                     // clearer air: the mountains, not haze, make the horizon
@@ -850,7 +850,12 @@ impl Engine {
             } else {
                 0.0
             },
-            dof_radius: 9.0 * self.get("mat_dof_aperture") as f32,
+            // Keep distant landmarks legible while hand-flying.
+            dof_radius: if self.game.world.is_some() && self.game.photo.is_none() {
+                1.25
+            } else {
+                9.0
+            } * self.get("mat_dof_aperture") as f32,
             chroma: if self.on("mat_chromatic") { 1.0 } else { 0.0 },
             dof_debug: self.on("mat_dof_debug"),
             tonemap: self.on("mat_tonemap"),

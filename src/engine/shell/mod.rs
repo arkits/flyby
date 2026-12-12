@@ -138,7 +138,7 @@ pub fn cvar_label(name: &str) -> &'static str {
         "fps_max" => "Frame rate limit",
         "r_drawsky" => "Sky and ground",
         "r_drawfield" => "Airfield",
-        "r_drawgrid" => "Ground grid",
+        "r_drawgrid" | "sim_grid" => "Ground grid",
         "r_drawaircraft" => "Aircraft",
         "r_drawsmoke" => "Smoke",
         "r_drawvapor" => "Vapour trails",
