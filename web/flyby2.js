@@ -78,6 +78,12 @@ let canvas = document.getElementById("screen");
 // plays it through WebAudio, since a worker has no AudioContext.  Browsers
 // only allow audio after a user gesture, so the graph starts on the first
 // key or click.
+// The engine sends finished band and tone parameters (Mix::to_array), so
+// this graph mirrors the native synth (Synth in src/audio/mod.rs): per
+// voice, one looping white-noise source cut into a low rumble, a resonant
+// low-pass roar and a quiet 4-pole top band, plus whine and fan tones.
+// Biquad low-pass Q is in dB here: Butterworth 0.707 = -3.01 dB.
+const qdB = (q) => 20 * Math.log10(q);
 const sound = {
   ctx: null,
   voices: [],
@@ -89,71 +95,86 @@ const sound = {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     const ctx = (this.ctx = new AC());
-    const noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const noise = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
     const d = noise.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     this.master = ctx.createGain();
     this.master.gain.value = 0;
     const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -10;
+    comp.knee.value = 12;
+    comp.ratio.value = 4;
     this.master.connect(comp).connect(ctx.destination);
+    const harmonics = ctx.createPeriodicWave(new Float32Array(3), new Float32Array([0, 1, 0.3]));
+    const lowpass = (q) => {
+      const f = ctx.createBiquadFilter();
+      f.type = "lowpass";
+      f.Q.value = qdB(q);
+      return f;
+    };
+    const level = (to) => {
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      g.connect(to);
+      return g;
+    };
     for (let i = 0; i < 7; i++) {
-      const src = ctx.createBufferSource();
-      src.buffer = noise;
-      src.loop = true;
-      const lp = ctx.createBiquadFilter();
-      lp.type = "lowpass";
-      lp.Q.value = 0.5;
-      const lpGain = ctx.createGain();
-      lpGain.gain.value = 1.6;
-      const roar = ctx.createBiquadFilter();
-      roar.type = "lowpass";
-      roar.frequency.value = 90;
-      roar.Q.value = 0.3;
-      const roarGain = ctx.createGain();
-      roarGain.gain.value = 0.6;
-      const osc = ctx.createOscillator();
-      const fan = ctx.createOscillator();
-      const fanGain = ctx.createGain();
-      fanGain.gain.value = 0;
-      const harmonics = ctx.createPeriodicWave(new Float32Array(3), new Float32Array([0, 1, 0.3]));
-      fan.setPeriodicWave(harmonics);
-
-      const whine = ctx.createGain();
-      whine.gain.value = 0;
       const gain = ctx.createGain();
       gain.gain.value = 0;
       const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain();
-      src.connect(lp).connect(lpGain).connect(gain);
-      src.connect(roar).connect(roarGain).connect(gain);
-      fan.connect(fanGain).connect(gain);
-      osc.connect(whine).connect(gain);
       gain.connect(pan).connect(this.master);
-      src.start(0, Math.random() * 2);
-      osc.start();
+      const src = ctx.createBufferSource();
+      src.buffer = noise;
+      src.loop = true;
+      const rumble = lowpass(0.707);
+      const rumbleGain = level(gain);
+      src.connect(rumble).connect(rumbleGain);
+      const body = lowpass(1.2);
+      const bodyGain = level(gain);
+      src.connect(body).connect(bodyGain);
+      const air1 = lowpass(0.541);
+      const air2 = lowpass(1.307);
+      const airGain = level(gain);
+      src.connect(air1).connect(air2).connect(airGain);
+      const whine = ctx.createOscillator();
+      whine.setPeriodicWave(harmonics);
+      const whineGain = level(gain);
+      whine.connect(whineGain);
+      const fan = ctx.createOscillator();
+      fan.setPeriodicWave(harmonics);
+      const fanGain = level(gain);
+      fan.connect(fanGain);
+      src.start(0, Math.random() * 4);
+      whine.start();
       fan.start();
-      this.voices.push({ lp, lpGain, roar, roarGain, fan, fanGain, osc, whine, gain, pan });
+      this.voices.push({ gain, pan, rumble, rumbleGain, body, bodyGain, air1, air2, airGain, whine, whineGain, fan, fanGain });
     }
   },
-  // v: [master, then 7 voices (wind first) of gain, pitch, pan, cutoff, whine, rpm, then simulator flag]
+  // v: [master, then 7 voices (wind first) of gain, pan, rumble Hz, rumble,
+  //     roar Hz, roar, air Hz, air, whine Hz, whine, fan Hz, fan]
   set(v) {
     if (!this.ctx || this.ctx.state !== "running") return;
     const t = this.ctx.currentTime;
     const k = 0.04;
+    const nyq = this.ctx.sampleRate * 0.45;
+    const hz = (p, x) => p.setTargetAtTime(Math.min(Math.max(x, 10), nyq), t, k);
     this.master.gain.setTargetAtTime(v[0], t, k);
-    const sim = v[1 + 6 * this.voices.length] === 1;
     this.voices.forEach((s, i) => {
-      const o = 1 + i * 6;
-      const [gain, pitch, pan, cutoff, whine, rpm] = v.slice(o, o + 6);
+      const o = 1 + i * 12;
+      const [gain, pan, rHz, r, bHz, b, aHz, a, wHz, w, fHz, f] = v.slice(o, o + 12);
       s.gain.gain.setTargetAtTime(gain, t, k);
-      s.lp.frequency.setTargetAtTime(Math.min(cutoff * pitch, 18000), t, k);
-      s.lpGain.gain.setTargetAtTime(sim ? 1.35 : 1.6, t, k);
-      s.roar.frequency.setTargetAtTime((sim ? 65 + 65 * rpm : 90) * pitch, t, k);
-      s.roarGain.gain.setTargetAtTime(sim ? 0.6 + 0.8 * rpm : 0.6, t, k);
-      s.fan.frequency.setTargetAtTime((78 + 144 * rpm) * pitch, t, k);
-      s.fanGain.gain.setTargetAtTime(sim && whine > 0 ? 0.038 + 0.055 * rpm : 0, t, k);
-      s.whine.gain.setTargetAtTime(whine * (sim ? 0.09 : 0.12), t, k);
-      s.osc.frequency.setTargetAtTime((sim ? 490 + 1780 * rpm : 600 + 2400 * rpm) * pitch, t, k);
       if (s.pan.pan) s.pan.pan.setTargetAtTime(pan, t, k);
+      hz(s.rumble.frequency, rHz);
+      s.rumbleGain.gain.setTargetAtTime(r, t, k);
+      hz(s.body.frequency, bHz);
+      s.bodyGain.gain.setTargetAtTime(b, t, k);
+      hz(s.air1.frequency, aHz);
+      hz(s.air2.frequency, aHz);
+      s.airGain.gain.setTargetAtTime(a, t, k);
+      if (wHz > 0) hz(s.whine.frequency, wHz);
+      s.whineGain.gain.setTargetAtTime(w, t, k);
+      if (fHz > 0) hz(s.fan.frequency, fHz);
+      s.fanGain.gain.setTargetAtTime(f, t, k);
     });
   },
 };

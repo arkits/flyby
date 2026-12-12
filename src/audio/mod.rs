@@ -22,7 +22,7 @@ pub const VOICES: usize = 6;
 /// Speed of sound at sea level (m/s).
 const C: f64 = 340.0;
 /// Floats per voice in [`Mix::to_array`].
-pub const VOICE_FLOATS: usize = 6;
+pub const VOICE_FLOATS: usize = 12;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Voice {
@@ -49,14 +49,32 @@ pub struct Mix {
 }
 
 impl Mix {
-    /// `[master, wind (6), voices (6 each), simulator flag]` for the page's WebAudio graph.
+    /// `[master, then wind and the voices, 12 floats each]` for the page's
+    /// WebAudio graph: gain, pan, then the [`Bands`] (rumble Hz and level,
+    /// roar Hz and level, air Hz and level) and the [`Tones`] (whine Hz and
+    /// level, fan Hz and level).  The page only applies them, so both hosts
+    /// share one sound design.
     pub fn to_array(&self) -> Vec<f32> {
-        let mut out = Vec::with_capacity(2 + VOICE_FLOATS * (VOICES + 1));
+        let mut out = Vec::with_capacity(1 + VOICE_FLOATS * (VOICES + 1));
         out.push(self.master);
-        for v in std::iter::once(&self.wind).chain(self.voices.iter()) {
-            out.extend_from_slice(&[v.gain, v.pitch, v.pan, v.cutoff, v.whine, v.rpm]);
+        for (i, v) in std::iter::once(&self.wind).chain(self.voices.iter()).enumerate() {
+            let b = v.bands(i == 0);
+            let t = v.tones(self.simulator);
+            out.extend_from_slice(&[
+                v.gain,
+                v.pan,
+                b.rumble_hz,
+                b.rumble,
+                b.body_hz,
+                b.body,
+                b.air_hz,
+                b.air,
+                t.whine_hz,
+                t.whine,
+                t.fan_hz,
+                t.fan,
+            ]);
         }
-        out.push(self.simulator as u8 as f32);
         out
     }
 }
@@ -177,6 +195,132 @@ impl Tracker {
     }
 }
 
+/// The noise spectrum of a voice: three bands cut from one white-noise
+/// source.  A jet is mostly low rumble and mid-range roar falling away
+/// towards the highs; the top band ("air", the crackle of a close pass) is
+/// kept well down and its cutoff falls with distance.  The web page builds
+/// the same bands with biquads (`web/flyby2.js`), so both hosts sound alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bands {
+    /// Low-pass rumble: centre (Hz) and level.
+    pub rumble_hz: f32,
+    pub rumble: f32,
+    /// Resonant low-pass roar (Q 1.2): a hump at this frequency (Hz), then
+    /// falling 12 dB an octave; and its level.
+    pub body_hz: f32,
+    pub body: f32,
+    /// 4-pole low-pass top band: cutoff (Hz) and level.
+    pub air_hz: f32,
+    pub air: f32,
+}
+
+/// Band levels: chosen so that, measured on white noise at 48 kHz, a jet
+/// close by at full power has its energy mostly below 1 kHz and less than
+/// a tenth above 4 kHz (see `synth_is_not_hiss`).
+const RUMBLE: f32 = 11.0;
+const BODY: f32 = 4.0;
+const AIR: f32 = 0.8;
+
+/// The tonal part of an engine voice: the compressor whine and (in the
+/// simulator) the fan, both sines with a 0.3 second harmonic.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tones {
+    pub whine_hz: f32,
+    pub whine: f32,
+    pub fan_hz: f32,
+    pub fan: f32,
+}
+
+impl Voice {
+    /// Whine and fan: they follow spool and Doppler (wind has none).
+    pub fn tones(&self, sim: bool) -> Tones {
+        if self.whine <= 0.0 {
+            return Tones::default();
+        }
+        let (rpm, p) = (self.rpm, self.pitch);
+        Tones {
+            whine_hz: if sim {
+                490.0 + 1780.0 * rpm
+            } else {
+                600.0 + 2400.0 * rpm
+            } * p,
+            whine: self.whine * if sim { 0.09 } else { 0.12 },
+            // fan and compressor turn at different rates
+            fan_hz: (78.0 + 144.0 * rpm) * p,
+            fan: if sim { 0.038 + 0.055 * rpm } else { 0.0 },
+        }
+    }
+
+    /// The noise bands of an engine voice (`wind` = the listener's wind).
+    pub fn bands(&self, wind: bool) -> Bands {
+        let p = self.pitch;
+        if wind {
+            // rushing air: a soft broadband whoosh that brightens with speed
+            return Bands {
+                rumble_hz: 45.0,
+                rumble: RUMBLE * 0.35,
+                body_hz: (self.cutoff * 0.12).clamp(60.0, 700.0),
+                body: BODY * 1.1,
+                air_hz: (self.cutoff * 0.7).clamp(150.0, 3500.0),
+                air: AIR * 1.2,
+            };
+        }
+        let rpm = self.rpm;
+        Bands {
+            rumble_hz: (55.0 + 65.0 * rpm) * p,
+            rumble: RUMBLE * (0.85 + 0.3 * rpm),
+            // air absorption also pulls the roar down for distant jets
+            body_hz: (260.0 + 480.0 * rpm).min(self.cutoff * 0.35).max(70.0) * p,
+            body: BODY * (0.6 + 0.6 * rpm),
+            air_hz: self.cutoff.min(6000.0) * p,
+            air: AIR,
+        }
+    }
+}
+
+/// Coefficients of a state-variable filter (Simper's trapezoidal SVF):
+/// stable while its frequency glides, unlike the naive one-pole.
+#[derive(Clone, Copy, Default)]
+struct SvfCoef {
+    a1: f32,
+    a2: f32,
+    a3: f32,
+    k: f32,
+}
+
+impl SvfCoef {
+    fn new(hz: f32, q: f32, rate: f32) -> SvfCoef {
+        let g = libm::tanf(std::f32::consts::PI * hz.clamp(10.0, rate * 0.45) / rate);
+        let k = 1.0 / q;
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        SvfCoef {
+            a1,
+            a2: g * a1,
+            a3: g * g * a1,
+            k,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Svf {
+    ic1: f32,
+    ic2: f32,
+}
+
+impl Svf {
+    /// One sample: (low-pass, band-pass normalised to unity peak).
+    #[inline]
+    fn tick(&mut self, c: &SvfCoef, x: f32) -> (f32, f32) {
+        let v3 = x - self.ic2;
+        let v1 = c.a1 * self.ic1 + c.a2 * v3;
+        let v2 = self.ic2 + c.a2 * self.ic1 + c.a3 * v3;
+        self.ic1 = 2.0 * v1 - self.ic1;
+        self.ic2 = 2.0 * v2 - self.ic2;
+        (v2, c.k * v1)
+    }
+}
+
 /// A software synthesiser for [`Mix`] (the native back end).  Parameters
 /// glide towards each new mix, so frame-rate updates do not click.
 pub struct Synth {
@@ -188,12 +332,18 @@ pub struct Synth {
 
 #[derive(Clone, Copy, Default)]
 struct VoiceState {
-    lp1: f32,
-    lp2: f32,
-    roar: f32,
+    rumble: Svf,
+    body: Svf,
+    air1: Svf,
+    air2: Svf,
     phase: f32,
     fan: f32,
 }
+
+/// Q of the roar's low-pass (a gentle hump at its corner).
+const BODY_Q: f32 = 1.2;
+/// Butterworth Q of a 4-pole low-pass as two 2-pole stages.
+const AIR_Q: [f32; 2] = [0.541, 1.307];
 
 impl Synth {
     pub fn new(rate: f32) -> Synth {
@@ -225,59 +375,61 @@ impl Synth {
         const STEP: usize = 32;
         let k = 1.0 - libm::expf(-(STEP as f32) / (0.04 * self.rate));
         let two_pi = 2.0 * std::f32::consts::PI;
+        let rate = self.rate;
+        let sim = target.simulator;
         let mut f = 0;
         while f < frames {
             let n = STEP.min(frames - f);
             glide(&mut self.cur, target, k);
             let cur = self.cur;
             let master = cur.master;
+            // filter coefficients per step (the parameters glide per step)
+            let mut coefs = [[SvfCoef::default(); 4]; VOICES + 1];
+            let mut bands = [None; VOICES + 1];
+            let mut tones = [Tones::default(); VOICES + 1];
+            for (vi, v) in std::iter::once(&cur.wind).chain(cur.voices.iter()).enumerate() {
+                if v.gain <= 1e-5 {
+                    continue;
+                }
+                let b = v.bands(vi == 0);
+                coefs[vi] = [
+                    SvfCoef::new(b.rumble_hz, 0.707, rate),
+                    SvfCoef::new(b.body_hz, BODY_Q, rate),
+                    SvfCoef::new(b.air_hz, AIR_Q[0], rate),
+                    SvfCoef::new(b.air_hz, AIR_Q[1], rate),
+                ];
+                bands[vi] = Some(b);
+                tones[vi] = v.tones(sim);
+            }
             for i in 0..n {
                 let (mut l, mut r) = (0.0f32, 0.0f32);
                 for (vi, v) in std::iter::once(&cur.wind).chain(cur.voices.iter()).enumerate() {
-                    if v.gain <= 1e-5 {
-                        continue;
-                    }
+                    let Some(b) = bands[vi] else { continue };
                     let wn = self.noise();
-                    let rate = self.rate;
+                    let c = &coefs[vi];
                     let st = &mut self.state[vi];
-                    let fc = (v.cutoff * v.pitch).clamp(40.0, rate * 0.45);
-                    let a = (two_pi * fc / rate).min(1.0);
-                    st.lp1 += a * (wn - st.lp1);
-                    st.lp2 += a * (st.lp1 - st.lp2);
-                    let sim = target.simulator;
-                    let roar_hz = if sim { 65.0 + 65.0 * v.rpm } else { 90.0 };
-                    let ra = (two_pi * roar_hz * v.pitch / rate).min(1.0);
-                    st.roar += ra * (wn - st.roar);
-                    let mut s = if sim {
-                        st.lp2 * 1.35 + st.roar * (2.4 + 1.6 * v.rpm)
-                    } else {
-                        st.lp2 * 1.6 + st.roar * 3.0
-                    };
-                    if v.whine > 0.0 {
-                        // Fan and compressor turn at different rates. Both
-                        // follow spool and Doppler, leaving wind unpitched.
-                        if sim {
-                            let fan_hz = (78.0 + 144.0 * v.rpm) * v.pitch;
-                            st.fan = (st.fan + fan_hz / rate).fract();
-                            let fan = libm::sinf(two_pi * st.fan) + 0.32 * libm::sinf(2.0 * two_pi * st.fan);
-                            s += fan * (0.038 + 0.055 * v.rpm);
-                        }
-                        let hz = if sim {
-                            490.0 + 1780.0 * v.rpm
-                        } else {
-                            600.0 + 2400.0 * v.rpm
-                        } * v.pitch;
-                        st.phase = (st.phase + hz / rate).fract();
+                    let rumble = st.rumble.tick(&c[0], wn).0;
+                    let body = st.body.tick(&c[1], wn).0;
+                    let air = st.air2.tick(&c[3], st.air1.tick(&c[2], wn).0).0;
+                    let mut s = rumble * b.rumble + body * b.body + air * b.air;
+                    let t = &tones[vi];
+                    if t.fan > 0.0 {
+                        st.fan = (st.fan + t.fan_hz / rate).fract();
+                        let fan = libm::sinf(two_pi * st.fan) + 0.3 * libm::sinf(2.0 * two_pi * st.fan);
+                        s += fan * t.fan;
+                    }
+                    if t.whine > 0.0 {
+                        st.phase = (st.phase + t.whine_hz / rate).fract();
                         let w = libm::sinf(two_pi * st.phase) + 0.3 * libm::sinf(2.0 * two_pi * st.phase);
-                        s += w * v.whine * if sim { 0.09 } else { 0.12 };
+                        s += w * t.whine;
                     }
                     s *= v.gain;
                     let p = (v.pan.clamp(-1.0, 1.0) + 1.0) * 0.5;
                     l += s * libm::sqrtf(1.0 - p);
                     r += s * libm::sqrtf(p);
                 }
-                let l = libm::tanhf(l * master);
-                let r = libm::tanhf(r * master);
+                let l = soft_clip(l * master);
+                let r = soft_clip(r * master);
                 let o = &mut out[(f + i) * channels..(f + i + 1) * channels];
                 if channels == 1 {
                     o[0] = 0.5 * (l + r);
@@ -291,6 +443,18 @@ impl Synth {
             }
             f += n;
         }
+    }
+}
+
+/// Linear up to 0.6, then a smooth knee into 1 (a bare `tanh` already
+/// bends quiet noise and adds fizz).
+fn soft_clip(x: f32) -> f32 {
+    const T: f32 = 0.6;
+    let a = x.abs();
+    if a <= T {
+        x
+    } else {
+        x.signum() * (T + (1.0 - T) * libm::tanhf((a - T) / (1.0 - T)))
     }
 }
 
@@ -370,9 +534,12 @@ mod tests {
         engine.power = 0.0;
         let idle = mix(&ear(), &[engine], 1.0, true);
         assert!(idle.voices[0].cutoff < full.voices[0].cutoff * 0.5);
-        assert_eq!(full.to_array().last(), Some(&1.0));
+        let a = full.to_array();
+        assert_eq!(a.len(), 1 + VOICE_FLOATS * (VOICES + 1));
         let classic = mix(&ear(), &[engine], 1.0, false);
-        assert_eq!(classic.to_array().last(), Some(&0.0));
+        // the fan level (the last float of the first aircraft voice) is simulator-only
+        let fan = |m: &Mix| m.to_array()[1 + 2 * VOICE_FLOATS - 1];
+        assert!(fan(&full) > 0.0 && fan(&classic) == 0.0);
         assert_eq!(classic.voices[0].cutoff, full.voices[0].cutoff);
     }
 
@@ -389,6 +556,61 @@ mod tests {
         let mut s = Synth::new(48000.0);
         s.render(&Mix::default(), &mut buf, 2);
         assert!(buf.iter().all(|&x| x == 0.0));
+    }
+
+    /// (rms, share of energy above 1 kHz, share above 4 kHz) of one
+    /// second of `m` at 48 kHz (left channel).
+    fn spectrum(m: &Mix) -> (f32, f32, f32) {
+        let rate = 48000.0;
+        let mut s = Synth::new(rate);
+        let mut buf = vec![0.0f32; 96000];
+        s.render(m, &mut buf, 2); // settle the glide
+        s.render(m, &mut buf, 2);
+        let x: Vec<f32> = buf.iter().step_by(2).copied().collect();
+        let hp = |hz: f32| {
+            let c = SvfCoef::new(hz, 0.707, rate);
+            let mut f = Svf::default();
+            let e: f32 = x
+                .iter()
+                .map(|&v| {
+                    let (lo, bp) = f.tick(&c, v);
+                    let h = v - bp - lo;
+                    h * h
+                })
+                .sum();
+            e
+        };
+        let total: f32 = x.iter().map(|v| v * v).sum();
+        (
+            libm::sqrtf(total / x.len() as f32),
+            hp(1000.0) / total,
+            hp(4000.0) / total,
+        )
+    }
+
+    #[test]
+    fn synth_is_not_hiss() {
+        let near = jet(v3(40.0, 0.0, 60.0), v3(0.0, 0.0, -150.0));
+        let far = jet(v3(400.0, 0.0, 1500.0), v3(0.0, 0.0, -150.0));
+        let mut fast = ear();
+        fast.vel = v3(0.0, 0.0, 250.0);
+        // (name, mix, rms range, most energy allowed above 1 kHz / 4 kHz)
+        for (name, m, rms_lo, rms_hi, max1, max4) in [
+            ("near sim", mix(&ear(), &[near], 1.0, true), 0.06, 0.3, 0.35, 0.08),
+            ("near classic", mix(&ear(), &[near], 1.0, false), 0.06, 0.3, 0.35, 0.08),
+            ("far sim", mix(&ear(), &[far], 1.0, true), 0.002, 0.05, 0.35, 0.05),
+            ("wind", mix(&fast, &[], 1.0, true), 0.04, 0.25, 0.2, 0.03),
+        ] {
+            let (rms, hi1, hi4) = spectrum(&m);
+            assert!(
+                (rms_lo..rms_hi).contains(&rms) && hi1 < max1 && hi4 < max4,
+                "{name}: rms {rms:.3}, {:.0}% above 1 kHz, {:.1}% above 4 kHz",
+                hi1 * 100.0,
+                hi4 * 100.0
+            );
+        }
+        // White noise, for scale, puts ~83% above 4 kHz; the old synth's
+        // one-pole filter let a close jet through nearly unfiltered.
     }
 
     #[test]
