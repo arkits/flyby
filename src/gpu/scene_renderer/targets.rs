@@ -152,6 +152,7 @@ pub(super) fn globals_bind_group(
     layout: &wgpu::BindGroupLayout,
     globals: &wgpu::Buffer,
     shadows: &Shadows,
+    materials: &materials::Materials,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("globals"),
@@ -168,6 +169,18 @@ pub(super) fn globals_bind_group(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: wgpu::BindingResource::Sampler(&shadows.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&materials.surfaces),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&materials.noise),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(&materials.sampler),
             },
         ],
     })

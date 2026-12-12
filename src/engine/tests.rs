@@ -364,3 +364,21 @@ fn quick_settings_in_the_main_menu() {
     click(&mut e, 940.0, 682.0);
     assert_eq!(e.gfx_preset(), Some(1));
 }
+
+#[test]
+fn simulator_jets_keep_original_slots_and_spawn_on_the_runway() {
+    let (mut e, t) = engine(320, 180);
+    e.exec("sim_mode flight; r_renderer software");
+    step(&mut e, &t, &Input::default());
+    let original = e.fb.models().0.to_vec();
+    assert!(!original.is_empty());
+    for jet in ["Swift", "Meridian"] {
+        e.exec(&format!("sim_aircraft {jet}; runway"));
+        step(&mut e, &t, &Input::default());
+        assert_eq!(e.telemetry().aircraft, jet);
+        let center = e.fb.models().1.unwrap().pc2[0].pos.p;
+        let pos = e.telemetry().position;
+        assert!((pos.x - center.x).abs() < 0.01 && (pos.z - center.z).abs() < 1500.);
+        assert!(original.iter().zip(e.fb.models().0).all(|(a, b)| Rc::ptr_eq(a, b)));
+    }
+}

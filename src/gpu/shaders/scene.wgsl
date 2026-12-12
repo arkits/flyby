@@ -23,6 +23,10 @@ struct Globals {
 @group(0) @binding(1) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(2) var shadow_cmp: sampler_comparison;
 
+@group(0) @binding(3) var scans: texture_2d_array<f32>;
+@group(0) @binding(4) var volume: texture_3d<f32>;
+@group(0) @binding(5) var repeat_sampler: sampler;
+
 struct VIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -54,12 +58,68 @@ fn depth_code(world: vec3<f32>) -> f32 {
 const CLOUD_BASE: f32 = 2400.0;
 fn simulator() -> bool { return g.extra.y > 0.5; }
 
+// Soft repeating 3D noise with a 64-cell period. Wind moves all octaves together.
+const CLOUD_TOP: f32 = 3340.0;
+fn volume_noise(p: vec3<f32>) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    return textureSampleLevel(volume, repeat_sampler, (cell + f*f*(3.0-2.0*f) + 0.5) / 64.0, 0.0).r;
+}
+
+fn density(world: vec3<f32>) -> f32 {
+    let h = clamp((world.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE), 0.0, 1.0);
+    let profile = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.48, 1.0, h));
+    let p = (world + vec3(7.0,0.0,2.4)*g.params.y) / vec3(1530.0,890.0,1530.0);
+    let shape = volume_noise(p)*0.57 + volume_noise(p*2.9)*0.26 +
+                volume_noise(p*7.1)*0.12 + volume_noise(p*17.3)*0.05;
+    return smoothstep(0.0,0.15,g.extra.x) *
+           smoothstep(0.0,0.19,shape - (0.76 - 0.47*g.extra.x) - 0.32*(1.0-profile)) * profile;
+}
+
+// Integrate extinction and single scattering only along the segment visible
+// between the eye and a surface. The same slab is visible from above and below.
+fn cloud_layer(background: vec3<f32>, dir: vec3<f32>, distance_limit: f32) -> vec3<f32> {
+    if (g.extra.x <= 0.0) { return background; }
+    let dy = select(dir.y, 0.00001, abs(dir.y) < 0.00001);
+    let slab = (vec2(CLOUD_BASE,CLOUD_TOP) - g.eye.y) / dy;
+    let near = max(0.0,min(slab.x,slab.y));
+    let far = min(min(distance_limit,31000.0), max(slab.x,slab.y));
+    if (far <= near) { return background; }
+    let step_count = select(16, 24, far-near > 4400.0);
+    let step_len = (far-near) / f32(step_count);
+    let rim = pow(max(dot(dir,g.light.xyz),0.0), 12.0);
+    // Decorrelate sampling across neighbouring rays to break up horizontal bands.
+    let jitter = volume_noise(dir * 1800.0);
+    var transmission = 1.0;
+    var scatter = vec3(0.0);
+    for (var i = 0; i < step_count; i++) {
+        let t = near + (f32(i)+0.34+0.32*jitter)*step_len;
+        let pos = g.eye.xyz + t*dir;
+        let d = density(pos);
+        if (d > 0.001) {
+            let shadow_depth = density(pos + g.light.xyz*190.0) + density(pos + g.light.xyz*460.0);
+            let light = exp(-1.4*shadow_depth);
+            let alpha = 1.0 - exp(-d*step_len*0.0055);
+            let ambient = mix(vec3(0.49,0.62,0.86),vec3(1.33,1.51,1.69),smoothstep(CLOUD_BASE,CLOUD_TOP,pos.y));
+            let lit = ambient + vec3(2.55,2.41,2.23)*light*(1.0+rim*1.8);
+            let radiance = select(vec3(0.59,0.66,0.75) + 0.32*light,lit,hdr());
+            let fade = smoothstep(3000.0,26000.0,t);
+            scatter += transmission * alpha * mix(radiance,horizon(),fade);
+            transmission *= 1.0-alpha;
+            if (transmission < 0.015) { break; }
+        }
+    }
+    return scatter + transmission*background;
+}
+
 fn fog(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let d = distance(world, g.eye.xyz) / g.params.x;
     if (simulator()) {
         // A denser boundary layer near the valley floor.
         let low = exp(-max(0.0, world.y + g.eye.y) / 3600.0);
-        return mix(c, horizon(), 1.0 - exp(-d * (0.23 + 0.47 * low + d * 0.84)));
+        let haze = mix(c, horizon(), 1.0 - exp(-d * (0.23 + 0.47 * low + d * 0.84)));
+        if (max(g.eye.y,world.y) <= CLOUD_BASE) { return haze; }
+        return cloud_layer(haze, normalize(world-g.eye.xyz),distance(world,g.eye.xyz));
     }
     let f = 1.0 - exp(-d * d);
     return mix(c, horizon(), clamp(f, 0.0, 1.0));
@@ -155,6 +215,12 @@ fn plane_uv(world: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
     return world.xy;
 }
 
+// Explicit distance LOD keeps material sampling legal in divergent branches.
+fn scan(uv: vec2<f32>, metres: f32, world: vec3<f32>, layer: i32) -> vec3<f32> {
+    let lod = log2(max(1.0,distance(g.eye.xyz,world)/metres));
+    return textureSampleLevel(scans,repeat_sampler,uv/metres,layer,lod).rgb;
+}
+
 // Runway and ground markings: asphalt grain and streaks; paint wears.
 fn asphalt(base: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let p = world.xz;
@@ -163,14 +229,19 @@ fn asphalt(base: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let k = detail(world, 1500.0);
     let lum = dot(base, vec3(0.299, 0.587, 0.114));
     if (lum > 0.6) {
+        if (simulator()) {
+            let roughness = scan(p,6.0,world,1).r - 0.35;
+            let scuff = smoothstep(0.52,0.92,fine) * 0.15;
+            return base * (0.79 + (roughness * 0.6 - scuff) * k);
+        }
         // paint: worn where the noise is high
         let wear = smoothstep(0.55, 0.85, vnoise(p * 0.9)) * 0.22 * k;
         return base * (1.0 - wear) + vec3(0.04) * wear;
     }
     if (simulator()) {
         let rubber = smoothstep(0.48, 0.78, vnoise(p * vec2(1.2, 0.019)));
-        let aggregate = (vnoise(p * 9.0) - 0.5) * detail(world, 120.0);
-        return base * (0.94 + 0.28 * (blotch - 0.5) + k * (0.32 * (fine - 0.5) - 0.18 * rubber + 0.34 * aggregate));
+        let aggregate = scan(p, 6.0, world, 1) * 2.85 - 1.0;
+        return base * (0.94 + 0.28 * (blotch - 0.5) + k * (0.32 * (fine - 0.5) - 0.18 * rubber + 0.86 * aggregate));
     }
     return base * (1.0 + ((fine - 0.5) * 0.30 + (blotch - 0.5) * 0.18) * (0.3 + 0.7 * k));
 }
@@ -183,6 +254,10 @@ fn concrete(base: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let seam = 1.0 - smoothstep(0.47, 0.495, max(f.x, f.y)) * 0.16;
     let k = detail(world, 2500.0);
     let stain = vnoise(vec2(uv.x / 9.0, uv.y / 2.0));
+    if (simulator()) {
+        let finish_color = scan(uv, 9.0, world, 2) * vec3(4.95,5.32,5.68);
+        return base * mix(vec3(1.0), finish_color * seam, k * 0.68);
+    }
     return base * mix(1.0, (1.0 + (grain - 0.5) * 0.18 - (stain - 0.5) * 0.10) * seam, k);
 }
 
@@ -207,7 +282,10 @@ fn terrain(base: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
                  + (vnoise(q / vec2(3.0, 9.0)) - 0.5) * detail(world, 1950.0);
         let ridge = abs(vnoise(p / 48.0 + world.y / 58.0) - 0.5);
         let rock = smoothstep(150.0, 700.0, world.y) * (ridge - 0.25);
-        return grass * (1.0 + 0.58 * (n - 0.5) + 0.32 * grit + 0.45 * rock);
+        let close = scan(p, 12.0, world, 0);
+        let broad = scan(q, 183.0, world, 0);
+        let variation = dot(mix(broad,close,detail(world, 350.0)),vec3(0.8,1.5,0.48));
+        return grass * (0.41 + 0.59 * variation) * (1.0 + 0.58 * (n - 0.5) + 0.32 * grit + 0.45 * rock);
     }
     return base * (1.0 + (n - 0.5) * 0.22 * (0.35 + 0.65 * detail(world, 4000.0)));
 }
@@ -229,8 +307,7 @@ fn shade(base_in: vec3<f32>, mat: f32, n_in: vec3<f32>, world: vec3<f32>) -> vec
     var sh = 1.0;
     if (m != 0u) { sh = shadow(world, n); }
     if (simulator() && g.extra.x > 0.0 && world.y < CLOUD_BASE) {
-        let projected = world.xz + l.xz * ((CLOUD_BASE - world.y) / l.y);
-        let cover = cloud_density(cloud_uv(projected));
+        let cover = density(world + l * ((CLOUD_BASE + 335.0 - world.y) / l.y));
         sh *= 1.0 - 0.52 * cover * smoothstep(0.0, 160.0, CLOUD_BASE - world.y);
     }
     let diff = max(dot(n, l), 0.0) * sh;
@@ -359,28 +436,12 @@ fn fbm(p_in: vec2<f32>) -> f32 {
     return s;
 }
 
-fn cloud_uv(p: vec2<f32>) -> vec2<f32> {
-    return p / 1500.0 + vec2(g.params.y * 0.004, g.params.y * 0.0017);
-}
-
-fn cloud_density(p: vec2<f32>) -> f32 {
-    let threshold = 0.69 - 0.43 * g.extra.x;
-    return smoothstep(threshold, threshold + 0.145, fbm(p)) * smoothstep(0.0, 0.15, g.extra.x);
-}
-
 // (density 0..1, light 0..1) of the cloud layer along `dir`
 fn clouds(dir: vec3<f32>) -> vec2<f32> {
     let cover = g.extra.x;
     let eye = g.eye.xyz;
     if (cover <= 0.0 || dir.y <= 0.004 || eye.y >= CLOUD_BASE) { return vec2(0.0); }
     let t = (CLOUD_BASE - eye.y) / dir.y;
-    if (simulator()) {
-        let uv = cloud_uv(eye.xz + dir.xz * t);
-        let density = cloud_density(uv);
-        let occlusion = cloud_density(uv + 0.16 * g.light.xz);
-        let fade = exp(-t / 35500.0) * smoothstep(0.004, 0.09, dir.y);
-        return vec2(density * fade, 1.0 - occlusion * 0.68);
-    }
     let p = (eye.xz + dir.xz * t) / 1500.0 + vec2(g.params.y * 0.004, g.params.y * 0.0017);
     let n = fbm(p);
     let thr = 0.78 - 0.4 * cover;
@@ -398,7 +459,8 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     let dir = normalize(b.xyz / b.w - a.xyz / a.w);
     let up = clamp(dir.y, 0.0, 1.0);
     let sun = max(dot(dir, g.light.xyz), 0.0);
-    let cl = clouds(dir);
+    var cl = vec2(0.0);
+    if (!simulator()) { cl = clouds(dir); }
     if (hdr()) {
         var c = mix(horizon(), lin(g.sky.rgb) * 2.6, pow(smoothstep(0.0, 0.5, up), 0.55));
         if (simulator()) {
@@ -407,19 +469,17 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
         // forward scattering: the haze brightens and warms towards the sun
         c = c + vec3(1.0, 0.85, 0.65) * pow(sun, 6.0) * 0.5 * (1.0 - up);
         let rim = 1.0 + pow(sun, 8.0) * 2.0;
-        if (simulator()) {
-            let cloudColor = mix(vec3(0.60,0.72,0.92), vec3(4.7,4.4,3.98), cl.y * cl.y);
-            c = mix(c, cloudColor * rim, cl.x);
-        }
         let cloud = vec3(1.0, 0.98, 0.95) * 3.4 * (0.55 + 0.45 * cl.y) * rim;
         if (!simulator()) { c = mix(c, mix(cloud, horizon(), 0.25), cl.x); }
         c = c + vec3(1.0, 0.95, 0.85) * (pow(sun, 20000.0) * 120.0 * (1.0 - cl.x) + pow(sun, 600.0) * 1.2 + pow(sun, 16.0) * 0.18);
+        if (simulator()) { c = cloud_layer(c,dir,31000.0); }
         return vec4(finish(c), 1.0);
     }
     var c = mix(g.horizon.rgb, g.sky.rgb * 0.92, pow(smoothstep(0.0, 0.5, up), 0.55));
     let cloud = vec3(0.97, 0.97, 0.98) * (0.72 + 0.28 * cl.y);
     c = mix(c, mix(cloud, g.horizon.rgb, 0.2), cl.x);
     c = c + vec3(1.0, 0.96, 0.85) * (pow(sun, 900.0) * 0.9 * (1.0 - cl.x) + pow(sun, 24.0) * 0.12);
+    if (simulator()) { c = cloud_layer(c,dir,31000.0); }
     return vec4(c, 1.0);
 }
 

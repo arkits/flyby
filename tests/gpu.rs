@@ -196,3 +196,40 @@ fn presenting_without_a_surface_does_not_leak() {
     // 150 leaked frames would be ~550 MB
     assert!(grown < 150_000, "grew {grown} KB");
 }
+
+#[test]
+fn cloud_volume_is_visible_inside_and_from_above() {
+    let Some((mut g, _lock)) = gpu() else { return };
+    let t = Rc::new(Cell::new(0.0));
+    let clock = t.clone();
+    let mut e = Engine::new(W as usize, H as usize, 1, Box::new(move || clock.get()));
+    e.gpu_available = true;
+    e.set_menu(false);
+    e.exec("r_renderer gpu; sim_mode flight; sim_aircraft Meridian; cam_mode orbit; mat_motionblur 0; mat_dof 0");
+    e.frame(&Default::default());
+    for height in [2800., 4100.] {
+        let plane = &mut e.game.world.as_mut().unwrap().planes[0];
+        plane.body.pos.y = height;
+        plane.prev.pos.y = height;
+        t.set(t.get() + 16.);
+        e.frame(&Default::default());
+        let scene = e.gpu_scene().unwrap();
+        assert!((scene.eye[1] - height as f32).abs() < 100.);
+        let mut render = |clouds| {
+            let mut post = e.gpu_post();
+            post.clouds = clouds;
+            g.capture_scene(scene, e.pixels(), W, H, &post).unwrap()
+        };
+        let clear = render(0.);
+        let cloudy = render(1.);
+        // With the eye above the cloud tops, looking down through the layer
+        // should brighten the ground. Cloud shadows alone would darken it.
+        let lower = clear.len() * 2 / 3;
+        let brighter = clear[lower..]
+            .iter()
+            .zip(&cloudy[lower..])
+            .filter(|(a, b)| (*b & 255) > (*a & 255) + 25)
+            .count();
+        assert!(brighter > 500, "{height} m: only {brighter} lower pixels brightened");
+    }
+}

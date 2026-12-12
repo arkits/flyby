@@ -13,6 +13,7 @@
 mod commands;
 pub mod cvar;
 pub mod game;
+mod jets;
 pub mod metrics;
 pub mod model;
 pub mod post;
@@ -624,7 +625,7 @@ impl Engine {
                 ..
             } = self;
             let parts = match (&game.world, &game.view) {
-                (Some(w), Some(v)) => Some(game::world_parts(w, fb, v)),
+                (Some(w), Some(v)) => Some(game::world_parts(w, fb, v, game.jet.as_ref())),
                 (Some(_), None) => None,
                 (None, _) => fb.scene_parts(),
             };
@@ -843,7 +844,15 @@ impl Engine {
             color_mode: p.color_mode as u32,
             vignette: p.vignette,
             scanlines: p.scanlines,
-            bloom: if self.on("mat_bloom") { 0.6 } else { 0.0 },
+            // White liveries and runway paint occupy much more of a simulator
+            // view than point highlights. Preserve the gradients on both.
+            bloom: if !self.on("mat_bloom") {
+                0.0
+            } else if self.game.world.is_some() {
+                0.12
+            } else {
+                0.6
+            },
             // (no depth of field from the cockpit: eyes refocus)
             dof_focus: if self.on("mat_dof") && self.focus > 0.0 && !self.game.view.is_some_and(|v| v.hide_target) {
                 self.focus as f32

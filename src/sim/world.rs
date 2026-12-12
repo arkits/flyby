@@ -399,7 +399,8 @@ impl World {
     pub fn spawn_on_runway(&mut self) {
         if let Some(i) = self.planes.iter().position(|p| matches!(p.pilot, Pilot::Player)) {
             let body = Body {
-                pos: v3(0.0, super::fdm::GEAR_HEIGHT, -900.0),
+                // Main runway centreline and south threshold in AIRPORT.txt.
+                pos: v3(92.81, super::fdm::GEAR_HEIGHT, -1390.0),
                 on_ground: true,
                 ..Body::default()
             };

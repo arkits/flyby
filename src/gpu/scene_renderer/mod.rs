@@ -4,6 +4,7 @@
 //! post-processed into the target.
 
 mod dynbuf;
+mod materials;
 mod post;
 mod targets;
 
@@ -60,6 +61,8 @@ pub struct SceneRenderer {
     globals: wgpu::Buffer,
     globals_layout: wgpu::BindGroupLayout,
     globals_bind: wgpu::BindGroup,
+    materials: materials::Materials,
+    materials_loaded: bool,
     shadows: Shadows,
     sky: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
@@ -112,6 +115,16 @@ impl SceneRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let surface = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension,
+                multisampled: false,
+            },
+            count: None,
+        };
         let glayout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
             entries: &[
@@ -141,10 +154,19 @@ impl SceneRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                surface(3, wgpu::TextureViewDimension::D2Array),
+                surface(4, wgpu::TextureViewDimension::D3),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
+        let materials = materials::Materials::new(device, None);
         let shadows = Shadows::new(device, 1, std::mem::size_of::<Vertex>() as u64);
-        let globals_bind = globals_bind_group(device, &glayout, &globals, &shadows);
+        let globals_bind = globals_bind_group(device, &glayout, &globals, &shadows, &materials);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene"),
             source: wgpu::ShaderSource::Wgsl(scene_wgsl.into()),
@@ -404,6 +426,8 @@ impl SceneRenderer {
             globals,
             globals_layout: glayout,
             globals_bind,
+            materials,
+            materials_loaded: false,
             shadows,
             sky,
             ground,
@@ -500,9 +524,23 @@ impl SceneRenderer {
             0
         };
         let want = if post.shadows { shadow::SIZE } else { 1 };
-        if self.shadows.size != want {
+        let load = scene.simulator && !self.materials_loaded;
+        if load {
+            self.materials = materials::Materials::new(device, Some(queue));
+            self.materials_loaded = true;
+        }
+        let resize = self.shadows.size != want;
+        if resize {
             self.shadows = Shadows::new(device, want, std::mem::size_of::<Vertex>() as u64);
-            self.globals_bind = globals_bind_group(device, &self.globals_layout, &self.globals, &self.shadows);
+        }
+        if resize || load {
+            self.globals_bind = globals_bind_group(
+                device,
+                &self.globals_layout,
+                &self.globals,
+                &self.shadows,
+                &self.materials,
+            );
         }
         // globals
         let l = if scene.simulator {

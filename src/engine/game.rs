@@ -17,7 +17,7 @@ pub const SIM_MODES: &[&str] = &["classic", "airshow", "flight"];
 pub const AIRCRAFT_CHOICES: &[&str] = &[
     "random", "A6", "ANGELS", "AV8B", "EA6B", "F1", "F117A", "F14SPRD", "F14SWBK", "F15", "F16", "F18", "F86BLUE",
     "MIG21", "MIG23SPD", "MIG23WBK", "MRG2000", "SU27", "T2BLUE", "T400", "T4BLUE", "THUNDER", "TU160SPD", "TU160WBK",
-    "VIGGEN",
+    "VIGGEN", "Swift", "Meridian",
 ];
 /// Where the air show's spectators (the tower camera) stand.
 pub const CROWD: V3 = v3(420.0, 5.0, -260.0);
@@ -115,6 +115,7 @@ pub struct FlightData {
 
 #[derive(Default)]
 pub struct Game {
+    pub(super) jet: Option<super::jets::Jet>,
     pub world: Option<World>,
     world_key: Option<(usize, u32, usize, usize)>,
     pub rig: Rig,
@@ -156,7 +157,12 @@ pub fn view_posatt(v: &View) -> PosAtt {
 }
 
 /// The world as scene parts for the GPU renderer.
-pub fn world_parts<'a>(w: &'a World, fb: &'a crate::flyby::FlyBy, view: &View) -> SceneParts<'a> {
+pub(super) fn world_parts<'a>(
+    w: &'a World,
+    fb: &'a crate::flyby::FlyBy,
+    view: &View,
+    jet: Option<&'a super::jets::Jet>,
+) -> SceneParts<'a> {
     let (models, field) = fb.models();
     let (smoke, vapor) = fb.smoke_classes();
     let mut aircraft = Vec::new();
@@ -164,7 +170,7 @@ pub fn world_parts<'a>(w: &'a World, fb: &'a crate::flyby::FlyBy, view: &View) -
     for (i, p) in w.planes.iter().enumerate() {
         if !(i == 0 && view.hide_target) {
             if let Some(m) = models.get(p.model) {
-                aircraft.push((&**m, p.pos_att(w.alpha)));
+                aircraft.push((jet.map_or(m, |j| j.mesh(p.body.on_ground)).as_ref(), p.pos_att(w.alpha)));
             }
         }
         smokes.push((smoke, &p.smoke, false));
@@ -314,6 +320,7 @@ impl Engine {
         self.game.mode_prev = Some(mode);
         self.game.cam_seen = Some(self.get("cam_mode"));
         if mode == 0 {
+            self.game.jet = None;
             self.game.world = None;
             self.game.world_key = None;
             return;
@@ -331,9 +338,12 @@ impl Engine {
         if self.game.world_key == Some(key) && self.game.world.is_some() {
             return;
         }
-        let model = AIRCRAFT_CHOICES
-            .get(key.3)
-            .and_then(|n| crate::assets::AIRCRAFT.iter().position(|(m, _)| m == n))
+        let choice = AIRCRAFT_CHOICES[key.3];
+        self.game.jet = super::jets::build(choice);
+        let airframe = self.game.jet.as_ref().map_or(choice, |j| j.trainer);
+        let model = crate::assets::AIRCRAFT
+            .iter()
+            .position(|(m, _)| *m == airframe)
             .filter(|&m| m != HANGAR);
         let wm = if mode == 2 {
             WorldMode::FreeFlight
@@ -546,7 +556,14 @@ impl Engine {
         let Some(plane) = w.focus() else { return true };
         let (pos, att) = plane.pose(w.alpha);
         let (models, _) = self.fb.models();
-        let mut size = models.get(plane.model).map(|m| model_size(m)).unwrap_or(8.0);
+        let mut size = self
+            .game
+            .jet
+            .as_ref()
+            .map(|j| &j.model)
+            .or_else(|| models.get(plane.model))
+            .map(|m| model_size(m))
+            .unwrap_or(8.0);
         // a formation is framed as a whole (the chase camera still sits
         // behind the leader)
         let mut center = pos;
@@ -611,7 +628,16 @@ impl Engine {
                 .flat_map(|p| [(&p.smoke, false), (&p.vapor, true)])
                 .collect();
             let time = w.time;
+            // draw_external resolves indices through the port's model table.
+            // Scope the substitution to this draw so user imports survive.
+            let saved = self.game.jet.as_ref().map(|_| models[plane.model].clone());
+            if let Some(jet) = &self.game.jet {
+                self.fb.set_model(plane.model, jet.mesh(plane.body.on_ground).clone());
+            }
             self.fb.draw_external(&eye, tan, &objects, &trails, time);
+            if let Some(saved) = saved {
+                self.fb.set_model(plane.model, saved);
+            }
         }
         true
     }
@@ -733,7 +759,7 @@ impl Engine {
         let (pos, att) = p.pose(w.alpha);
         let signed = |d: f64| if d > 180.0 { d - 360.0 } else { d };
         crate::flyby::Telemetry {
-            aircraft: p.name().to_string(),
+            aircraft: self.game.jet.as_ref().map_or(p.name(), |j| j.name).to_string(),
             maneuver: w.maneuver_name().to_string(),
             position: pos.pt(),
             heading: Frame::heading_deg(att.f),
@@ -774,8 +800,14 @@ mod tests {
     #[test]
     fn aircraft_choices_name_real_models() {
         for n in &AIRCRAFT_CHOICES[1..] {
+            if let Some(jet) = super::super::jets::build(n) {
+                assert!(jet.model.p.len() > 1000);
+                assert!(jet.model.v.iter().all(|v| V3::from_pt(&v.n).len() > 0.99));
+                assert!(crate::assets::AIRCRAFT.iter().any(|(m, _)| *m == jet.trainer));
+                continue;
+            }
             assert!(crate::assets::AIRCRAFT.iter().any(|(m, _)| m == n), "{n}");
         }
-        assert_eq!(AIRCRAFT_CHOICES.len(), crate::assets::AIRCRAFT.len());
+        assert_eq!(AIRCRAFT_CHOICES.len(), crate::assets::AIRCRAFT.len() + 2);
     }
 }

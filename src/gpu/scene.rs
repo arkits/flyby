@@ -7,6 +7,8 @@
 //! all transforms go through the port's own `conv_l2g` / `rot_g2l` so the
 //! GPU sees exactly the poses the software renderer uses.
 
+mod airport;
+
 use std::rc::Rc;
 
 use crate::aurora::smoke::{
@@ -289,6 +291,9 @@ fn push_field(m: &mut FieldMesh, fld: &Field, pos: &PosAtt) {
             }
         }
     }
+    if m.simulator {
+        return;
+    }
     // BiInsFld: models, terrain, upright pictures
     for e in &fld.srf {
         let obj = conv_pos_l2g(&e.pos, &axs);
@@ -350,6 +355,9 @@ pub fn build_field(fld: &Field, id: u64, simulator: bool) -> FieldMesh {
         simulator,
         ..Default::default()
     };
+    if simulator {
+        airport::build(&mut m, fld);
+    }
     push_field(&mut m, fld, &BI_ORG_PA);
     if simulator {
         shelterbelts(&mut m.opaque);
@@ -650,7 +658,9 @@ pub fn build(
         for (srf, pa) in &parts.aircraft {
             let start = aircraft.len();
             let close = crate::impulse::types::sub(&pa.p, &parts.eye.p);
-            let refine = simulator && close.x * close.x + close.y * close.y + close.z * close.z < 150.0 * 150.0;
+            let refine = simulator
+                && srf.p.len() < 1000
+                && close.x * close.x + close.y * close.y + close.z * close.z < 150.0 * 150.0;
             mesh_srf(&mut aircraft, srf, pa, MAT_METAL, refine);
             if draw.sky {
                 let alt = pa.p.y.max(0.0);

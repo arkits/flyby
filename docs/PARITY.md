@@ -99,6 +99,18 @@ and is kept outside the ported code:
   smooth edges on aircraft within 150 m. Tone mapping adds sky reflections
   and treats saturated blue panels as glazing. Live simulator views use
   less lens blur than photo mode.
+* Swift and Meridian are simulator-only meshes with T4BLUE and T400
+  flight parameters respectively. They use the existing ground-contact
+  state to show wheels. The software draw temporarily borrows the matching
+  aircraft slot and restores it afterward. Random selection and Classic
+  keep the original roster. The simulator runway start now uses the main
+  runway centreline at x = 92.81 m near the south threshold.
+* The GPU simulator keeps both runway pictures and replaces the field's
+  placeholder buildings with a detailed airport. Buildings, trees and
+  lights are scenery only. Grass, asphalt and concrete use embedded
+  photographic textures with mipmaps. Cloud density is sampled through a
+  2,400–3,340 m layer up to 31 km from the camera, including views looking
+  down through the layer. Classic retains its original flat cloud shader.
 * Flight controls use a radial gamepad dead zone with a progressive stick
   response. Keyboard axes and gamepad rudder buttons ease into a turn and
   return to neutral faster on release. Simulator audio layers a low fan tone

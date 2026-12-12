@@ -107,6 +107,18 @@ picks what flies:
   look, A = smoke, B = brakes, Y = camera, X = respawn (next manoeuvre in
   the air show), Back = photo mode, Start = menu.
 
+Choose **Swift** (a compact display jet) or **Meridian** (a longer-span
+cabin jet) from the simulator aircraft menu. To see the airport from the
+runway, enter `sim_mode flight; sim_aircraft Swift; runway` in the console.
+For an exterior view try `sim_mode flight; sim_aircraft Meridian; cam_mode orbit`.
+Both jets use the simulator's trainer flight model.
+
+With the GPU renderer, the airport has a terminal, boarding bridges,
+hangars, taxiways, runway lights and a control tower. The renderer uses
+[embedded surface photography](assets/materials/README.md) and traces
+light through a moving cloud layer. Set `r_clouds 0` for clear skies or
+to save GPU time. The software renderer keeps the original airport.
+
 The simulator (`src/sim/`) steps at a fixed 120 Hz, independent of the frame
 rate.  Its flight model has lift with stall, induced and wave drag, thrust
 lapse with altitude, engine spool lag and a fly-by-wire pitch law (stick

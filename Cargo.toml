@@ -24,6 +24,7 @@ threads = ["dep:rayon"]
 wasm-threads = ["threads", "dep:wasm-bindgen-rayon"]
 
 [dependencies]
+jpeg-decoder = { version = "0.3.2", default-features = false }
 rayon = { version = "1.12", optional = true }
 # One math library on every target (musl's algorithms in pure Rust), so web
 # and native builds produce bit-identical frames.
