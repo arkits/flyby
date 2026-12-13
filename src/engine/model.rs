@@ -5,7 +5,8 @@
 //!
 //! The meshes of the default scene are flattened with their node
 //! transforms into triangles, coloured from each material's base colour
-//! (times any vertex colours), welded by position, mirrored into Blue
+//! (times any vertex colours), welded by position (and by normal where
+//! the file has normals, so its sharp edges stay sharp), mirrored into Blue
 //! Impulse's left-handed axes (glTF: +X is the model's left, +Z its nose),
 //! scaled and centred onto the bounding box of the model they replace, and
 //! written out as SRF text that the port's loader reads like any other
@@ -73,6 +74,9 @@ fn srgb(c: f32) -> u32 {
     libm::round(s * 255.0) as u32
 }
 
+/// Corner positions, an sRGB colour and the corners' normals.
+type Tri = ([[f64; 3]; 3], [u32; 3], [[f32; 3]; 3]);
+
 /// Read a glTF / GLB file.  `load_uri` fetches an external buffer named
 /// by a relative URI (None: only embedded data).  The result is fitted to
 /// `fit_to`'s bounding box when given.
@@ -105,8 +109,9 @@ pub fn import(
         .or_else(|| gltf.scenes().next())
         .ok_or("the file has no scene")?;
 
-    // triangles: three positions and a colour
-    let mut tris: Vec<([[f64; 3]; 3], [u32; 3])> = Vec::new();
+    // triangles: three positions, a colour and the corners' normals (zero
+    // when the file has none)
+    let mut tris: Vec<Tri> = Vec::new();
     let ident = [
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -127,6 +132,15 @@ pub fn import(
             let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d[..]));
             let Some(pos) = reader.read_positions() else { continue };
             let pos: Vec<[f64; 3]> = pos.map(|p| apply(&m, p)).collect();
+            // (directions: the node's linear part, renormalised)
+            let nrm: Option<Vec<[f32; 3]>> = reader.read_normals().map(|it| {
+                it.map(|n| {
+                    let v = [0, 1, 2].map(|r| m[0][r] * n[0] + m[1][r] * n[1] + m[2][r] * n[2]);
+                    let l = libm::sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).max(1e-12);
+                    v.map(|c| c / l)
+                })
+                .collect()
+            });
             let cols: Option<Vec<[f32; 4]>> = reader.read_colors(0).map(|c| c.into_rgba_f32().collect());
             let base = prim.material().pbr_metallic_roughness().base_color_factor();
             let idx: Vec<u32> = match reader.read_indices() {
@@ -144,7 +158,8 @@ pub fn import(
                         *v *= k.iter().map(|&i| cols.get(i).map_or(1.0, |x| x[ch])).sum::<f32>() / 3.0;
                     }
                 }
-                tris.push(([pos[k[0]], pos[k[1]], pos[k[2]]], c.map(srgb)));
+                let n = k.map(|i| nrm.as_ref().and_then(|n| n.get(i).copied()).unwrap_or([0.0; 3]));
+                tris.push(([pos[k[0]], pos[k[1]], pos[k[2]]], c.map(srgb), n));
             }
         }
         if tris.len() > MAX_TRIANGLES {
@@ -192,17 +207,18 @@ pub fn import(
 
     // weld by position, write SRF text
     let mut verts: Vec<[f64; 3]> = Vec::new();
-    let mut ids: std::collections::HashMap<[i64; 3], usize> = std::collections::HashMap::new();
-    let mut id = |p: [f64; 3]| -> usize {
+    let mut ids: std::collections::HashMap<[i64; 6], usize> = std::collections::HashMap::new();
+    let mut id = |p: [f64; 3], n: [f32; 3]| -> usize {
         let q = p.map(|v| libm::round(v * 1e4) as i64);
-        *ids.entry(q).or_insert_with(|| {
+        let r = n.map(|v| libm::round(v as f64 * 20.0) as i64);
+        *ids.entry([q[0], q[1], q[2], r[0], r[1], r[2]]).or_insert_with(|| {
             verts.push(p);
             verts.len() - 1
         })
     };
     let mut faces = Vec::new();
-    for (p, c) in &tris {
-        let k = [id(p[0]), id(p[1]), id(p[2])];
+    for (p, c, n) in &tris {
+        let k = [id(p[0], n[0]), id(p[1], n[1]), id(p[2], n[2])];
         if k[0] == k[1] || k[1] == k[2] || k[0] == k[2] {
             continue;
         }
@@ -244,6 +260,37 @@ pub fn import(
         summary: format!("{} triangles, {} vertices", faces.len(), verts.len()),
         srf,
     })
+}
+
+/// The detailed aircraft in `assets/models/` (`tools/models/jets.py`).
+pub const DETAIL: [&str; 3] = ["F16", "F18", "SU27"];
+
+/// Read the detailed models from `assets/models/` beside the executable,
+/// two levels up from it, in the working directory, `$FLYBY_ASSETS` or
+/// the source tree.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn detail_from_disk() -> Vec<(String, Vec<u8>)> {
+    use std::path::PathBuf;
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(d) = std::env::var_os("FLYBY_ASSETS") {
+        roots.push(d.into());
+    }
+    if let Some(exe) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+    {
+        roots.push(exe.join("assets"));
+        roots.push(exe.join("../../assets"));
+    }
+    roots.push("assets".into());
+    roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets"));
+    let Some(dir) = roots.into_iter().map(|r| r.join("models")).find(|d| d.is_dir()) else {
+        return Vec::new();
+    };
+    DETAIL
+        .iter()
+        .filter_map(|n| Some((n.to_string(), std::fs::read(dir.join(format!("{n}.glb"))).ok()?)))
+        .collect()
 }
 
 #[cfg(test)]

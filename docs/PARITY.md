@@ -112,8 +112,11 @@ and is kept outside the ported code:
   the photographs grow 3D trees (camera-facing conifer and broadleaf
   cards, `gpu/trees.rs`, `r_drawtrees`) within 2.6 km of the camera
   and below 3.5 km altitude. The terrain mesh's finest cell is 50 m.
-  Aircraft paint is muted toward real finishes (cool colours more than
-  warm display-team colours) and carries panel seams, uneven plate tints,
+  The F-16, F/A-18 and Su-27 use detailed models (`assets/models/`,
+  `r_detailmodels`), fitted to the originals' bounding boxes, except when
+  they are under about 30 pixels long; the software renderer keeps the
+  originals.  Vivid aircraft paint is muted toward real finishes (cool
+  colours more than warm display-team colours) and carries panel seams, uneven plate tints,
   grime streaks and exhaust soot, laid out in each model's own frame
   (`Vertex::local`). The GPU rounds short
   smooth edges on aircraft within 150 m. Tone mapping adds sky reflections

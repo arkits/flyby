@@ -58,7 +58,12 @@ share cameras, photo mode, sound and graphics settings.
 With the GPU renderer every aircraft gets a weathered skin (muted paint,
 panel seams, grime and exhaust soot), engine flames (afterburner
 plumes with shock diamonds at full power) and blinking navigation lights
-and strobes that stand out at dusk and night (`r_drawglow`).
+and strobes that stand out at dusk and night (`r_drawglow`).  The F-16,
+F/A-18 and Su-27 are drawn with detailed models (intakes, canopies, nozzles,
+wing-tip missiles, real paint schemes; `r_detailmodels`, `assets/models/`),
+built in Blender by [`tools/models/jets.py`](tools/models/jets.py) and
+swapped for the originals when they are only a few dozen pixels long.  The
+software renderer keeps the original models.
 
 The original software renderer remains available. The engine draws overlays
 on a separate copy of the frame.
@@ -226,7 +231,8 @@ threaded build, which spreads the CPU image stages (supersample downsampling,
 scaling, post-processing) over Web Workers with rayon; `?threads=0` opts out.
 Any static server works without those headers, single-threaded.  `web/` is a static site; the only build steps are
 `wasm-bindgen` and copying the terrain photographs (`assets/terrain/*.jpg`)
-to `web/terrain/`.  They are not in the wasm: the page fetches them once the
+to `web/terrain/` and the detailed models (`assets/models/*.glb`, about
+0.5 MB) to `web/models/`.  They are not in the wasm: the page fetches them once the
 engine is running (about 12 MB, decoded by the browser), and the ground is
 flat colour until they arrive.  The native build reads them from
 `assets/terrain/` (beside the executable, two levels up from it, the working

@@ -4,6 +4,7 @@
 /web/pkg/
 /web/pkg-mt/
 /web/terrain/
+/web/models/
 /tools/ref/build/
 /tools/ref/mathlib/Cargo.lock
 *.ppm

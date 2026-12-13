@@ -150,6 +150,13 @@ impl WebApp {
         self.engine.load_model(name, bytes, &|_| None, None);
     }
 
+    /// A detailed aircraft (`assets/models/NAME.glb`, served from
+    /// `web/models/`), fetched after start-up; used with the GPU renderer
+    /// (`r_detailmodels`).
+    pub fn add_detail_model(&mut self, name: &str, bytes: Vec<u8>) {
+        self.engine.add_detail_model(name, bytes);
+    }
+
     /// Aerial photograph `layer` (0 near, 1 far, 2 close; `assets/terrain/`), decoded
     /// by the page to `side`-square RGBA.  They are fetched after start-up so
     /// the download stays small; the terrain shows flat colour until then.

@@ -211,6 +211,12 @@ pub fn registry() -> Vec<Cvar> {
         c("r_drawsmoke", Kind::Bool, 1.0, "Draw the smoke trail"),
         c("r_drawvapor", Kind::Bool, 1.0, "Draw wing-tip vapour trails"),
         c(
+            "r_detailmodels",
+            Kind::Bool,
+            1.0,
+            "Detailed F-16, F/A-18 and Su-27 (assets/models) with the GPU renderer",
+        ),
+        c(
             "r_drawtrees",
             Kind::Bool,
             1.0,

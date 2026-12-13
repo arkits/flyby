@@ -35,6 +35,7 @@ fi
 rm -rf web/pkg
 # The terrain photographs are served beside the wasm, not embedded in it.
 rm -rf web/terrain && mkdir -p web/terrain && cp assets/terrain/*.jpg web/terrain/
+rm -rf web/models && mkdir -p web/models && cp assets/models/*.glb web/models/
 "$WB" --target web --no-typescript --out-dir web/pkg \
   target/wasm32-unknown-unknown/release/flyby2.wasm
 

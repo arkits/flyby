@@ -192,6 +192,18 @@ pub struct Engine {
     /// Imported models replacing built-in aircraft (`mdl_load`), kept
     /// across new flights.
     model_overrides: Vec<(usize, std::rc::Rc<crate::impulse::srf::Srf>)>,
+    /// Detailed models (`r_detailmodels`): glTF bytes not yet imported,
+    /// the imported ones, whether they are in place, and whether the
+    /// native build has looked for them on disk.
+    detail_src: Vec<(usize, Vec<u8>)>,
+    /// (aircraft, detailed, original: drawn instead when the jet is small)
+    detail: Vec<(
+        usize,
+        std::rc::Rc<crate::impulse::srf::Srf>,
+        std::rc::Rc<crate::impulse::srf::Srf>,
+    )>,
+    detail_on: bool,
+    detail_looked: bool,
     /// Downsampled frame when supersampling.
     ss_buf: Vec<u32>,
     /// The simulator: world, cameras, flight controls, photo mode.
@@ -254,6 +266,10 @@ impl Engine {
             field_mesh: None,
             field_gen: 0,
             model_overrides: Vec::new(),
+            detail_src: Vec::new(),
+            detail: Vec::new(),
+            detail_on: false,
+            detail_looked: false,
             ss_buf: Vec::new(),
             game: game::Game::default(),
             audio: crate::audio::Mix::default(),
@@ -454,6 +470,9 @@ impl Engine {
         for (i, m) in &self.model_overrides {
             fb.set_model(*i, m.clone());
         }
+        // (a new show starts with the original models; sync_detail puts
+        // the detailed ones back)
+        self.detail_on = false;
         fb.set_time_scale(1.0);
         self.fb = fb;
         self.seed = seed;
@@ -465,6 +484,7 @@ impl Engine {
         let wall = (self.now)();
         self.sim.base_wall = wall;
         self.sim.base_sim = 0.0;
+        self.sync_detail();
     }
 
     /* ---------- per-frame ---------- */
@@ -626,6 +646,7 @@ impl Engine {
         self.handle_key_ups(input);
         self.handle_keys(input);
         self.handle_pad(input);
+        self.sync_detail();
         let menu_up = self.shell.menu_open || self.shell.options.is_some();
         if !menu_up {
             self.shell.started = true;
@@ -744,6 +765,7 @@ impl Engine {
                     game,
                     field_mesh,
                     field_gen,
+                    detail,
                     ..
                 } = self;
                 let parts = match (&game.world, &game.view) {
@@ -752,7 +774,22 @@ impl Engine {
                     (None, _) => fb.scene_parts(),
                 };
                 let mut focus_range = None;
-                self.scene = parts.map(|parts| {
+                self.scene = parts.map(|mut parts| {
+                    // a detailed jet a few dozen pixels long is drawn with
+                    // the original model (the same outline, a tenth of the
+                    // triangles)
+                    if !detail.is_empty() {
+                        let fov_tan = parts.fov_tan.unwrap_or(std::f64::consts::SQRT_2 / 4.0);
+                        let far = sh as f64 * 16.0 / (2.0 * fov_tan * 30.0);
+                        for (srf, pose) in parts.aircraft.iter_mut() {
+                            if let Some(d) = detail.iter().find(|d| std::ptr::eq(*srf, &*d.1)) {
+                                let v = crate::impulse::types::sub(&pose.p, &parts.eye.p);
+                                if v.x * v.x + v.y * v.y + v.z * v.z > far * far {
+                                    *srf = &d.2;
+                                }
+                            }
+                        }
+                    }
                     let field = match (&*field_mesh, parts.field) {
                         (Some(m), Some(_)) if m.simulator => Some(m.clone()),
                         (_, Some(f)) => {
@@ -966,6 +1003,59 @@ impl Engine {
     }
 
     /// True when the GPU back end draws the 3D scene this frame.
+    /// Hand over a detailed model (`assets/models/NAME.glb`; the web page
+    /// fetches them).  It is imported when first needed.
+    pub fn add_detail_model(&mut self, name: &str, bytes: Vec<u8>) {
+        if let Some(i) = crate::assets::AIRCRAFT
+            .iter()
+            .position(|(n, _)| n.eq_ignore_ascii_case(name))
+        {
+            self.detail_src.retain(|d| d.0 != i);
+            self.detail.retain(|d| d.0 != i);
+            self.detail_src.push((i, bytes));
+        }
+    }
+
+    /// Detailed models stand in for the originals only with the GPU
+    /// renderer; the software renderer (the parity reference) keeps the
+    /// original models.  Models imported by `mdl_load` win.
+    fn sync_detail(&mut self) {
+        let want = self.gpu_mode() && self.on("r_detailmodels");
+        if want && !self.detail_looked {
+            self.detail_looked = true;
+            #[cfg(not(target_arch = "wasm32"))]
+            for (name, bytes) in model::detail_from_disk() {
+                self.add_detail_model(&name, bytes);
+            }
+        }
+        let fresh = want && !self.detail_src.is_empty();
+        if fresh {
+            for (i, bytes) in std::mem::take(&mut self.detail_src) {
+                let Some(orig) =
+                    crate::impulse::srf::Srf::load_from_lines(&crate::assets::lines(crate::assets::AIRCRAFT[i].1))
+                else {
+                    continue;
+                };
+                match model::import(&bytes, &|_| None, Some(&orig)) {
+                    Ok(m) => self.detail.push((i, std::rc::Rc::new(m.srf), std::rc::Rc::new(orig))),
+                    Err(e) => {
+                        let msg = format!("{}: detailed model: {e}", crate::assets::AIRCRAFT[i].0);
+                        self.print(&msg, Tone::Warn);
+                    }
+                }
+            }
+        }
+        if want == self.detail_on && !fresh {
+            return;
+        }
+        self.detail_on = want;
+        for (i, m, orig) in &self.detail {
+            if !self.model_overrides.iter().any(|o| o.0 == *i) {
+                self.fb.set_model(*i, if want { m } else { orig }.clone());
+            }
+        }
+    }
+
     pub fn gpu_mode(&self) -> bool {
         self.gpu_available && self.get("r_renderer") as usize == 0
     }

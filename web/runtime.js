@@ -69,6 +69,19 @@ async function loadAerialPhotos(app) {
   }
 }
 
+// The detailed F-16, F/A-18 and Su-27 (web/models/, from assets/models).
+async function loadDetailModels(app) {
+  for (const name of ["F16", "F18", "SU27"]) {
+    try {
+      const r = await fetch(new URL("models/" + name + ".glb", import.meta.url));
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      app.add_detail_model(name, new Uint8Array(await r.arrayBuffer()));
+    } catch (e) {
+      console.warn("FLYBY2: no detailed " + name + ":", e);
+    }
+  }
+}
+
 export async function start({ canvas, width, height, ratio, query, savedConfig, offscreen, post, freshCanvas }) {
   const params = new URLSearchParams(query);
   const { pkg, wasm, shared, note } = await loadPackage(params, offscreen);
@@ -189,7 +202,10 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
     }
   }
   raf(tick);
-  if (app.backend()) loadAerialPhotos(app);
+  if (app.backend()) {
+    loadAerialPhotos(app);
+    loadDetailModels(app);
+  }
 
   return {
     canvas,

@@ -588,3 +588,27 @@ fn hotkey_card_and_draggable_overlays() {
     step(&mut e, &t, &at(x - 200.0, y + 300.0, false, false, true));
     assert_eq!(e.shell.overlay_off[super::shell::OV_PERF_INDEX], (-200.0, 300.0));
 }
+
+#[test]
+fn detailed_models_only_on_the_gpu() {
+    let (mut e, t) = engine(640, 360);
+    let f16 = crate::assets::AIRCRAFT.iter().position(|(n, _)| *n == "F16").unwrap();
+    let faces = |e: &Engine| e.fb.models().0[f16].p.len();
+    let original = faces(&e);
+    e.exec("sim_mode show");
+    step(&mut e, &t, &Input::default());
+    assert_eq!(faces(&e), original, "the software renderer keeps the original");
+    e.gpu_available = true;
+    e.exec("r_renderer gpu");
+    step(&mut e, &t, &Input::default());
+    assert!(faces(&e) > 10 * original, "the detailed F-16 with the GPU");
+    e.exec("r_detailmodels 0");
+    step(&mut e, &t, &Input::default());
+    assert_eq!(faces(&e), original);
+    e.exec("r_detailmodels 1");
+    step(&mut e, &t, &Input::default());
+    assert!(faces(&e) > 10 * original);
+    e.exec("r_renderer software");
+    step(&mut e, &t, &Input::default());
+    assert_eq!(faces(&e), original, "the software renderer is the original's");
+}

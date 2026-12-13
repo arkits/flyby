@@ -360,6 +360,35 @@ mod tests {
     }
 
     #[test]
+    fn detailed_models_keep_their_lights_and_flames() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/models");
+        for (name, nozzles) in [("F16", 1), ("F18", 2), ("SU27", 2)] {
+            let bytes = std::fs::read(dir.join(format!("{name}.glb"))).unwrap();
+            let srf = crate::engine::model::import(&bytes, &|_| None, Some(&model(name)))
+                .unwrap()
+                .srf;
+            let f = features(&srf).unwrap();
+            assert!(f.left_tip.x < 0.0 && f.right_tip.x > 0.0, "{name}");
+            assert_eq!(f.nozzles.len(), nozzles, "{name}: {:?}", f.nozzles);
+            // the nozzles are at the back, near the original's
+            let o = features(&model(name)).unwrap();
+            for a in &f.nozzles {
+                let near = o
+                    .nozzles
+                    .iter()
+                    .any(|b| (a.z - b.z).abs() < 1.5 && (a.x - b.x).abs() < 0.6);
+                assert!(near, "{name}: {a:?} vs {:?}", o.nozzles);
+            }
+            eprintln!(
+                "{name}: {} faces, nozzles {:?} r {}",
+                srf.p.len(),
+                f.nozzles,
+                f.nozzle_r
+            );
+        }
+    }
+
+    #[test]
     fn strobes_blink() {
         let srf = model("F16");
         let plane = Glowing {

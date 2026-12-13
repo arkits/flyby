@@ -369,7 +369,7 @@ fn skin(l: vec4<f32>) -> vec2<f32> {
     let streak = vnoise(vec2((p.x + p.y) * 5.0, p.z * 0.35)) * vnoise(vec2((p.x - p.y) * 2.3, p.z * 0.2 + 4.0));
     let aft = clamp(-p.z / max(l.w, 1.0) * 2.0, 0.0, 1.0);
     let soot = smoothstep(0.55, 0.95, aft);
-    let grime = streak * (0.1 + 0.12 * aft) + soot * 0.3;
+    let grime = streak * (0.1 + 0.12 * aft) + soot * 0.18;
     return vec2((1.0 - 0.36 * seam) * tint * (1.0 - grime), (1.0 - 0.5 * seam) * (1.0 - 1.6 * grime));
 }
 
@@ -425,8 +425,10 @@ fn shade(base_in: vec3<f32>, mat: f32, n_in: vec3<f32>, world: vec3<f32>) -> vec
             let glass = base.b > 0.7 && max(base.r, base.g) < 0.12;
             // painted aircraft read as muted, slightly uneven colours
             let k = select(skin_mod, vec2(1.0), glass);
-            // (cool hues toward military greys; display-team reds and yellows keep more colour)
-            let mute = select(0.3, 0.6, base.b > base.r);
+            // (vivid cool hues toward military greys, display-team reds and
+            // yellows less so; paint that is already muted stays as it is)
+            let sat = (max(base.r, max(base.g, base.b)) - min(base.r, min(base.g, base.b))) / max(max(base.r, max(base.g, base.b)), 0.01);
+            let mute = select(0.3, 0.6, base.b > base.r) * smoothstep(0.3, 0.6, sat);
             let paint = select(mix(b, vec3(dot(b, vec3(0.21,0.72,0.07))), mute) * 0.9 * k.x, vec3(0.012,0.035,0.05), glass);
             let fres = 0.04 + 0.96 * pow(1.0 - clamp(dot(n,v),0.0,1.0), 5.0);
             let glint = pow(max(dot(r,l),0.0), select(60.0, 350.0, glass)) * sh;
