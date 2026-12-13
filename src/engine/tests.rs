@@ -61,11 +61,43 @@ fn menu_keyboard_navigation() {
     assert!(e.shell.options.is_some());
     step(&mut e, &t, &keys(&[cvar::VK_ESCAPE]));
     assert!(e.shell.options.is_none() && e.shell.menu_open);
-    // Up to Free Flight starts it
+    // Up to Free Flight opens the briefing; Escape goes back to the menu
     step(&mut e, &t, &keys(&[0x26, 0x0D]));
     step(&mut e, &t, &Input::default());
-    assert!(!e.shell.menu_open);
+    assert!(e.shell.briefing.is_some() && e.shell.menu_open);
+    step(&mut e, &t, &keys(&[cvar::VK_ESCAPE]));
+    assert!(e.shell.briefing.is_none() && e.shell.menu_open);
+    // ... and Enter on the briefing takes off
+    step(&mut e, &t, &keys(&[0x0D]));
+    step(&mut e, &t, &Input::default());
+    assert!(e.shell.briefing.is_some());
+    step(&mut e, &t, &keys(&[0x0D]));
+    step(&mut e, &t, &Input::default());
+    step(&mut e, &t, &Input::default());
+    assert!(!e.shell.menu_open && e.shell.briefing.is_none());
     assert_eq!(e.sim_mode(), 1);
+}
+
+#[test]
+fn free_flight_start_positions() {
+    let (mut e, t) = engine(320, 240);
+    let at = |e: &mut crate::engine::Engine, start: &str| {
+        e.exec(&format!("sim_start {start}; sim_mode flight; respawn"));
+        let p = e.game.world.as_ref().unwrap().planes[0].body;
+        (p.pos, p.on_ground, e.game.throttle)
+    };
+    let (pos, ground, thr) = at(&mut e, "runway");
+    assert!(ground && thr == 0.0);
+    let (pos2, ground, _) = at(&mut e, "approach");
+    assert!(!ground && pos2.z < pos.z - 3000.0 && (pos2.x - pos.x).abs() < 1.0);
+    let (pos, _, _) = at(&mut e, "mountains");
+    assert!(pos.y > crate::sim::terrain::height(pos.x, pos.z) + 500.0);
+    let (pos, ground, _) = at(&mut e, "air");
+    assert!(!ground && (pos.y - 350.0).abs() < 1.0);
+    // N (respawn) uses the chosen start too
+    e.exec("sim_start runway; nextshow");
+    step(&mut e, &t, &Input::default());
+    assert!(e.game.world.as_ref().unwrap().planes[0].body.on_ground);
 }
 
 #[test]

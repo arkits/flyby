@@ -59,6 +59,94 @@ pub(super) fn project_dir(ui: &Ui, v: &crate::sim::camera::View, d: crate::sim::
     ))
 }
 
+/// After a crash: a flash, cinema bars, the cause and impact speed, and
+/// how to fly again.
+pub(super) fn draw_crash(ui: &mut Ui, e: &Engine, now: f64) {
+    let Some((cause, speed, age)) = e.game.flight.crash else {
+        return;
+    };
+    let (w, h) = ui.c.size();
+    let age = age as f32;
+    // the flash: white, then a red wash
+    if age < 1.2 {
+        let k = 1.0 - age / 1.2;
+        let c = if age < 0.15 { WHITE } else { HUD_RED };
+        ui.c.fill(Rect::new(0.0, 0.0, w, h), c.with_alpha((210.0 * k * k) as u8));
+    }
+    // cinema bars slide in
+    let bars = (age / 0.6).min(1.0);
+    let bh = (h * 0.12 * bars).round();
+    ui.c.fill(Rect::new(0.0, 0.0, w, bh), INK);
+    ui.c.fill(Rect::new(0.0, h - bh, w, bh), INK);
+    if age < 0.5 {
+        return;
+    }
+    let t = ((age - 0.5) / 0.4).min(1.0);
+    let alpha = |c: Rgba| c.with_alpha((255.0 * t) as u8);
+    let cx = w / 2.0;
+    let cy = h * 0.42;
+    // the banner
+    let bw = 460.0f32.min(w - 40.0);
+    let band = Rect::new(cx - bw / 2.0, cy - 50.0, bw, 100.0);
+    ui.c.fill(band, INK.with_alpha((225.0 * t) as u8));
+    ui.c.outline(band, alpha(HUD_RED));
+    ui.c.outline(band.inset(-3.0), alpha(HUD_RED.with_alpha(120)));
+    let blink = (now / 400.0) as i64 % 2 == 0;
+    let stripe = alpha(if blink { HUD_RED } else { Rgba::rgb(120, 18, 8) });
+    ui.stripes(Rect::new(band.x + 6.0, band.y + 6.0, bw - 12.0, 10.0), stripe);
+    ui.stripes(Rect::new(band.x + 6.0, band.bottom() - 16.0, bw - 12.0, 10.0), stripe);
+    let title = "CRASHED";
+    let tw = ui.c.measure(title, Face::Display, 72.0);
+    let lh = ui.c.line_height(Face::Display, 72.0);
+    ui.c.text(
+        cx - tw / 2.0,
+        cy - lh / 2.0 + 2.0,
+        title,
+        Face::Display,
+        72.0,
+        alpha(WHITE),
+    );
+    // what happened
+    let what = format!("{}   ·   IMPACT {:.0} KM/H", cause.text().to_uppercase(), speed * 3.6);
+    ui.text_centered(
+        Rect::new(0.0, band.bottom() + 12.0, w, 24.0),
+        &what,
+        Face::Bold,
+        18.0,
+        alpha(ORANGE),
+    );
+    // how to go on
+    if age > 1.5 {
+        let fly = e
+            .binds
+            .keys_for("nextshow")
+            .first()
+            .map(|k| cvar::key_name(*k))
+            .unwrap_or_else(|| "N".into());
+        let pulse = 0.6 + 0.4 * libm::sin(now / 300.0) as f32;
+        let y = band.bottom() + 52.0;
+        let parts = [(fly.as_str(), "FLY AGAIN"), ("ESC", "MENU")];
+        let widths: Vec<f32> = parts
+            .iter()
+            .map(|(k, l)| ui.c.measure(k, Face::Bold, 10.5).max(10.0) + 12.0 + 8.0 + ui.c.measure(l, Face::Bold, 14.0))
+            .collect();
+        let gap = 34.0;
+        let mut x = cx - (widths.iter().sum::<f32>() + gap) / 2.0;
+        for ((k, l), wdt) in parts.iter().zip(&widths) {
+            let kw = keycap(ui, x, y, k);
+            ui.c.text(
+                x + kw + 8.0,
+                y + 2.0,
+                l,
+                Face::Bold,
+                14.0,
+                OFF_WHITE.with_alpha((255.0 * pulse) as u8),
+            );
+            x += wdt + gap;
+        }
+    }
+}
+
 /// The flight HUD: pitch ladder and flight-path marker (cockpit and chase
 /// views), airspeed, altitude, heading, throttle, g and warnings.
 pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
@@ -68,6 +156,19 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
     let green = MINT;
     let dim = MINT_DIM;
     let cam = e.get("cam_mode") as usize;
+    // PULL UP: the screen edges pulse red (under the instruments)
+    let pull_up = f.pull_up();
+    if pull_up {
+        let pulse = 0.5 + 0.5 * libm::cos(now / 250.0 * std::f64::consts::PI) as f32;
+        let a = (70.0 + 110.0 * pulse) as u8;
+        let edge = HUD_RED.with_alpha(a);
+        let clear = HUD_RED.with_alpha(0);
+        let b = (w.min(h) * 0.16).round();
+        ui.c.gradient_v(Rect::new(0.0, 0.0, w, b), edge, clear);
+        ui.c.gradient_v(Rect::new(0.0, h - b, w, b), clear, edge);
+        ui.c.gradient_h(Rect::new(0.0, b, b, h - 2.0 * b), edge, clear);
+        ui.c.gradient_h(Rect::new(w - b, b, b, h - 2.0 * b), clear, edge);
+    }
     if let (Some(v), true) = (e.game.view, cam == 1 || cam == 2) {
         // pitch ladder around the nose
         let hd = f.heading.to_radians();
@@ -258,11 +359,40 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
     if f.stalled {
         warn.push("STALL");
     }
-    let impact = if f.climb < -1.0 { f.alt / -f.climb } else { f64::MAX };
-    if !f.on_ground && (impact < 6.0 || (f.alt < 60.0 && f.climb < -5.0) || f.terrain_ahead) {
+    if pull_up {
         warn.push("PULL UP");
     }
     for (i, t) in warn.iter().enumerate() {
+        if *t == "PULL UP" {
+            // a big banner that flashes red / black, with chevrons
+            // climbing above it
+            let fast = (now / 125.0) as i64 % 2 == 0;
+            let alert = Rect::new(cx - 150.0, h * 0.62 + i as f32 * 40.0, 300.0, 56.0);
+            ui.c.fill(alert, if fast { HUD_RED } else { INK });
+            ui.c.outline(alert, WHITE);
+            ui.c.outline(alert.inset(-3.0), HUD_RED);
+            let stripe = if fast { INK } else { HUD_RED };
+            for x in [alert.x + 5.0, alert.right() - 55.0] {
+                ui.stripes(Rect::new(x, alert.y + 5.0, 50.0, 46.0), stripe);
+            }
+            ui.text_centered(alert, t, Face::Bold, 40.0, WHITE);
+            let rise = ((now / 600.0).fract()) as f32;
+            for k in 0..3 {
+                let y = alert.y - 18.0 - (k as f32 + rise) * 26.0;
+                let fade = 1.0 - (k as f32 + rise) / 3.0;
+                let c = HUD_RED.with_alpha((255.0 * fade) as u8);
+                let (hw, th) = (34.0, 9.0);
+                ui.c.fill_poly(
+                    &[(cx - hw, y + 14.0), (cx, y), (cx, y + th), (cx - hw, y + 14.0 + th)],
+                    c,
+                );
+                ui.c.fill_poly(
+                    &[(cx + hw, y + 14.0), (cx, y), (cx, y + th), (cx + hw, y + 14.0 + th)],
+                    c,
+                );
+            }
+            continue;
+        }
         let alert = Rect::new(cx - 96.0, h * 0.64 + i as f32 * 40.0, 192.0, 36.0);
         ui.c.fill(alert, INK);
         ui.c.outline(alert, HUD_RED);
@@ -726,13 +856,19 @@ pub(super) fn metrics_cap() -> usize {
 /// air show, the flight controls in free flight (the hint strip fades).
 pub(super) fn draw_shortcuts(ui: &mut Ui, e: &Engine, off: &mut [(f32, f32); 4]) {
     let (w, _) = ui.c.size();
-    // the shortest key bound to a command ("W" rather than "UPARROW")
+    // the shortest key bound to a command ("W" rather than "UPARROW"),
+    // but not one that many keyboards lack (Macs have no PgUp / PgDn)
     let key = |cmd: &str| {
         e.binds
             .keys_for(cmd)
             .iter()
             .map(|k| cvar::key_name(*k))
-            .min_by_key(|n| n.len())
+            .min_by_key(|n| {
+                (
+                    matches!(n.as_str(), "PGUP" | "PGDN" | "HOME" | "END" | "INS" | "DEL"),
+                    n.len(),
+                )
+            })
     };
     let pair = |a: &str, b: &str| match (key(a), key(b)) {
         (Some(a), Some(b)) => Some(format!("{a}/{b}")),

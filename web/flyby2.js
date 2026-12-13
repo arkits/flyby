@@ -149,9 +149,82 @@ const sound = {
       fan.start();
       this.voices.push({ gain, pan, rumble, rumbleGain, body, bodyGain, air1, air2, airGain, whine, whineGain, fan, fanGain });
     }
+    // cockpit alarm (Alarm in src/audio/mod.rs): a buzzy odd-harmonic tone
+    // whose pitch and level are scheduled a little ahead, cycle by cycle
+    this.alarm = ctx.createOscillator();
+    this.alarm.setPeriodicWave(ctx.createPeriodicWave(new Float32Array(6), new Float32Array([0, 1, 0, 1 / 3, 0, 1 / 5])));
+    this.alarmGain = ctx.createGain();
+    this.alarmGain.gain.value = 0;
+    this.alarm.connect(this.alarmGain).connect(this.master);
+    this.alarm.start();
+    this.alarmKind = 0;
+    this.alarmNext = 0;
+    this.noise = noise;
+    this.boomId = 0;
+  },
+  // A crash (boom_shape in src/audio/mod.rs): noise through a low-pass
+  // sweeping from a crack down to a rumble, over a short low thump.
+  boom(t) {
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.Q.value = qdB(0.9);
+    lp.frequency.setValueAtTime(2710, t);
+    lp.frequency.setTargetAtTime(110, t, 1 / 3);
+    const g = ctx.createGain();
+    const gain = 0.9 * 2.2;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(gain * 1.15, t + 0.006);
+    g.gain.setTargetAtTime(gain * 0.3, t + 0.006, 0.45);
+    g.gain.setTargetAtTime(0, t + 1.2, 1.8);
+    src.connect(lp).connect(g).connect(this.master);
+    src.start(t, Math.random() * 3);
+    src.stop(t + 5);
+    const thump = ctx.createOscillator();
+    thump.frequency.setValueAtTime(68, t);
+    thump.frequency.setTargetAtTime(38, t, 0.125);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.9 * 0.8, t);
+    tg.gain.setTargetAtTime(0, t, 0.35);
+    thump.connect(tg).connect(this.master);
+    thump.start(t);
+    thump.stop(t + 3);
+  },
+  // Same shapes as Alarm::tone: 1 = pull up (0.35 s sweep 450 -> 1250 Hz
+  // every 0.5 s), 2 = stall (0.09 s beeps at 1050 Hz every 0.16 s).
+  alarmSet(kind, t) {
+    const ALARM_GAIN = 0.22;
+    const g = this.alarmGain.gain;
+    const f = this.alarm.frequency;
+    if (kind !== this.alarmKind) {
+      this.alarmKind = kind;
+      g.cancelScheduledValues(t);
+      f.cancelScheduledValues(t);
+      g.setValueAtTime(0, t);
+      this.alarmNext = t + 0.01;
+    }
+    if (!kind) return;
+    const [period, on] = kind === 1 ? [0.5, 0.35] : [0.16, 0.09];
+    while (this.alarmNext < t + 0.25) {
+      const s = this.alarmNext;
+      if (kind === 1) {
+        f.setValueAtTime(450, s);
+        f.linearRampToValueAtTime(1250, s + on);
+      } else {
+        f.setValueAtTime(1050, s);
+      }
+      g.setValueAtTime(0, s);
+      g.linearRampToValueAtTime(ALARM_GAIN, s + 0.01);
+      g.setValueAtTime(ALARM_GAIN, s + on - 0.015);
+      g.linearRampToValueAtTime(0, s + on);
+      this.alarmNext = s + period;
+    }
   },
   // v: [master, then 7 voices (wind first) of gain, pan, rumble Hz, rumble,
-  //     roar Hz, roar, air Hz, air, whine Hz, whine, fan Hz, fan]
+  //     roar Hz, roar, air Hz, air, whine Hz, whine, fan Hz, fan, then the
+  //     alarm (0 none, 1 pull up, 2 stall) and the crash boom id]
   set(v) {
     if (!this.ctx || this.ctx.state !== "running") return;
     const t = this.ctx.currentTime;
@@ -176,6 +249,12 @@ const sound = {
       if (fHz > 0) hz(s.fan.frequency, fHz);
       s.fanGain.gain.setTargetAtTime(f, t, k);
     });
+    this.alarmSet(v[1 + 7 * 12] | 0, t);
+    const boom = v[2 + 7 * 12] | 0;
+    if (boom !== this.boomId) {
+      this.boomId = boom;
+      if (boom) this.boom(t);
+    }
   },
 };
 for (const ev of ["keydown", "pointerdown", "touchstart"]) {

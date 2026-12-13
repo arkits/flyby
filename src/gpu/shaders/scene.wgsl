@@ -633,7 +633,9 @@ fn vs_smoke(v: SIn) -> SOut {
 
 @fragment
 fn fs_smoke(i: SOut) -> @location(0) vec4<f32> {
-    let edge = 1.0 - i.uv.x * i.uv.x;
+    // ribbons have uv.y = 0 (soft side edges); crash smoke puffs use both
+    // (round, `explosion.rs`)
+    let edge = 1.0 - min(dot(i.uv, i.uv), 1.0);
     let a = i.color.a * smoothstep(0.0, 0.85, edge);
     // lit from above, slightly
     if (hdr()) {

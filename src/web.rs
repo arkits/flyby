@@ -129,6 +129,18 @@ impl WebApp {
         }
     }
 
+    /// Run the saved config.  Returns the config to save again when an old
+    /// one had its key bindings upgraded, otherwise an empty string.
+    pub fn load_config(&mut self, text: &str) -> String {
+        let upgraded = self.engine.load_config(text);
+        let saved = self.engine.take_config();
+        if upgraded {
+            saved.unwrap_or_default()
+        } else {
+            String::new()
+        }
+    }
+
     /// Speed-up factor (at least 1), the standalone app's first argument.
     pub fn set_timescale(&mut self, x: f64) {
         self.engine.set_legacy_timescale(x);

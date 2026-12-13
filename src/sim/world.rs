@@ -34,6 +34,40 @@ pub enum Pilot {
     Wing(V3),
 }
 
+/// Why the player's aircraft was lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// Flew into the ground.
+    Ground,
+    /// Touched down too hard, too steep or banked.
+    HardLanding,
+    /// Flew into a mountainside.
+    Terrain,
+}
+
+impl Cause {
+    pub fn text(self) -> &'static str {
+        match self {
+            Cause::Ground => "Flew into the ground",
+            Cause::HardLanding => "Hard landing",
+            Cause::Terrain => "Flew into the mountains",
+        }
+    }
+}
+
+/// The player's crashed aircraft: it stays where it hit, burning, until
+/// the player flies again.
+#[derive(Clone, Copy, Debug)]
+pub struct Wreck {
+    /// Impact point (on the ground or the mountainside).
+    pub at: V3,
+    /// Velocity at impact (m/s).
+    pub vel: V3,
+    /// World time of the impact (`World::time`).
+    pub time: f64,
+    pub cause: Cause,
+}
+
 pub struct Plane {
     /// Index into `assets::AIRCRAFT`.
     pub model: usize,
@@ -48,6 +82,8 @@ pub struct Plane {
     pub smoke_on: bool,
     vapor_on: bool,
     smoking: bool,
+    /// Crashed (free flight's player only): frozen until a respawn.
+    pub wreck: Option<Wreck>,
 }
 
 impl Plane {
@@ -66,6 +102,7 @@ impl Plane {
             smoke_on: false,
             vapor_on: false,
             smoking: false,
+            wreck: None,
         }
     }
 
@@ -300,9 +337,13 @@ impl World {
         let input = self.input;
         let player_smoke = self.player_smoke;
         let mut leader: Option<Body> = None;
-        let mut crashed = Vec::new();
+        let mut crashed: Vec<(usize, Cause)> = Vec::new();
         for (idx, p) in self.planes.iter_mut().enumerate() {
             p.prev = p.body;
+            if p.wreck.is_some() {
+                p.smoke_on = false;
+                continue;
+            }
             match &mut p.pilot {
                 Pilot::Player => {
                     p.controls = input;
@@ -324,13 +365,15 @@ impl World {
                     continue;
                 }
             }
-            let (air, mut ev) = p.body.step(&p.airframe, &p.controls, STEP);
+            let before = p.body;
+            let (air, ev) = p.body.step(&p.airframe, &p.controls, STEP);
             p.air = air;
             if self.terrain && p.body.pos.y < super::terrain::height(p.body.pos.x, p.body.pos.z) + 1.0 {
-                ev = Event::Crash;
-            }
-            if ev == Event::Crash {
-                crashed.push(idx);
+                crashed.push((idx, Cause::Terrain));
+            } else if ev == Event::Crash {
+                // a gentle descent that went wrong is a landing
+                let landing = before.vel.y > -12.0 && before.att.pitch() > -0.35;
+                crashed.push((idx, if landing { Cause::HardLanding } else { Cause::Ground }));
             }
             if idx == 0 {
                 leader = Some(p.body);
@@ -345,8 +388,8 @@ impl World {
                 p.air.nz = lead_nz;
             }
         }
-        for i in crashed {
-            self.crash(i);
+        for (i, cause) in crashed {
+            self.crash(i, cause);
         }
         let t = self.time;
         let add = self.tick.is_multiple_of(SMOKE_EVERY);
@@ -361,8 +404,37 @@ impl World {
         }
     }
 
-    fn crash(&mut self, i: usize) {
+    fn crash(&mut self, i: usize, cause: Cause) {
         let name = self.planes[i].name();
+        if self.mode == Mode::FreeFlight && matches!(self.planes[i].pilot, Pilot::Player) {
+            // the player's aircraft stays where it hit
+            let p = &mut self.planes[i];
+            let vel = p.prev.vel;
+            let mut at = p.body.pos;
+            if !at.is_finite() {
+                at = p.prev.pos;
+            }
+            let ground = if self.terrain {
+                super::terrain::height(at.x, at.z)
+            } else {
+                0.0
+            };
+            at.y = at.y.max(ground);
+            p.body.pos = at;
+            p.body.vel = V3::default();
+            p.body.spool = 0.0;
+            p.body.on_ground = false;
+            p.prev = p.body;
+            p.smoke_on = false;
+            p.wreck = Some(Wreck {
+                at,
+                vel,
+                time: self.time,
+                cause,
+            });
+            self.events.push(format!("{name}: {}", cause.text()));
+            return;
+        }
         let what = if i == 0 && self.mode == Mode::AirShow {
             format!(" ({})", self.maneuver_name())
         } else {
@@ -392,6 +464,7 @@ impl World {
             p.body = body;
             p.prev = body;
             p.body.spool = 0.7;
+            p.wreck = None;
         }
     }
 
@@ -407,6 +480,7 @@ impl World {
             p.body = body;
             p.prev = body;
             p.smoke.clear();
+            p.wreck = None;
         }
     }
 
@@ -422,6 +496,7 @@ impl World {
             p.body = body;
             p.prev = body;
             p.smoke.clear();
+            p.wreck = None;
             self.input.throttle = 0.0;
         }
     }
@@ -503,6 +578,17 @@ mod tests {
             w.advance(1.0 / 60.0);
         }
         assert!(!w.events.is_empty(), "nosed into the ground");
+        // the wreck stays put, burning, until the player flies again
+        let wreck = w.planes[0].wreck.expect("wrecked");
+        assert_eq!(wreck.cause, Cause::Ground);
+        assert!(wreck.vel.len() > 50.0);
+        let at = w.planes[0].body.pos;
+        for _ in 0..120 {
+            w.advance(1.0 / 60.0);
+        }
+        assert_eq!(w.planes[0].body.pos, at);
+        w.respawn();
+        assert!(w.planes[0].wreck.is_none());
         assert!(w.planes[0].body.pos.y > 100.0, "respawned");
     }
 

@@ -178,6 +178,9 @@ pub struct Engine {
     /// A notification from a key binding: (text, wall time shown).
     toast: Option<(String, f64)>,
     in_bind: bool,
+    /// Config loading: `unbindall` ran / the `bindversion` it declared.
+    binds_cleared: bool,
+    bind_version: u32,
     tiff_requests: u32,
     /// Set by the host when a GPU back end is available.
     pub gpu_available: bool,
@@ -257,6 +260,8 @@ impl Engine {
             log: Vec::new(),
             toast: None,
             in_bind: false,
+            binds_cleared: false,
+            bind_version: 0,
             tiff_requests: 0,
             gpu_available: false,
             gpu_info: String::new(),
@@ -331,6 +336,25 @@ impl Engine {
     /// the GPU device and rebuilds the pipelines from `src/gpu/shaders`).
     pub fn take_reload_shaders(&mut self) -> bool {
         std::mem::take(&mut self.reload_shaders)
+    }
+
+    /// Run a saved config file.  A config written before some default
+    /// bindings existed (no `bindversion`, or an older one) replaces every
+    /// binding with its own list, which would leave the newer actions (the
+    /// flight controls, ...) on no key: give each such action its default
+    /// key when that key is free.
+    /// True if the bindings were upgraded (the config should be saved).
+    pub fn load_config(&mut self, text: &str) -> bool {
+        self.binds_cleared = false;
+        self.bind_version = 0;
+        self.exec(text);
+        let upgrade = self.binds_cleared && self.bind_version < cvar::BINDS_VERSION;
+        if upgrade {
+            self.binds.upgrade();
+            self.config_dirty = true;
+        }
+        self.binds_cleared = false;
+        upgrade
     }
 
     pub fn take_config(&mut self) -> Option<String> {
@@ -437,6 +461,7 @@ impl Engine {
         for (k, cmd) in binds {
             s.push_str(&format!("bind \"{}\" \"{}\"\n", cvar::key_name(k), cmd));
         }
+        s.push_str(&format!("bindversion {}\n", cvar::BINDS_VERSION));
         s
     }
 
@@ -611,6 +636,8 @@ impl Engine {
                     self.ui.popup = None;
                 } else if self.shell.options.is_some() {
                     self.shell.options = None;
+                } else if self.shell.menu_open && self.shell.briefing.is_some() {
+                    self.shell.briefing = None;
                 } else {
                     self.shell.menu_open = !self.shell.menu_open;
                     if !self.shell.menu_open {
@@ -816,7 +843,7 @@ impl Engine {
                                 .planes
                                 .iter()
                                 .enumerate()
-                                .filter(|(i, _)| !(*i == 0 && v.hide_target))
+                                .filter(|(i, p)| !(*i == 0 && v.hide_target) && p.wreck.is_none())
                                 .map(|(_, p)| p.body.spool)
                                 .collect(),
                             _ => Vec::new(),
@@ -835,6 +862,27 @@ impl Engine {
                         let night = ((1.0 - w.day) + 0.4 * w.dusk).clamp(0.0, 1.0);
                         let px = 2.0 * parts.fov_tan.unwrap_or(std::f64::consts::SQRT_2 / 4.0) / sw as f64;
                         crate::gpu::glow::push(&mut s.glow, &planes, &parts.eye.p, parts.time, night, px);
+                    }
+                    // a crashed aircraft burns
+                    if let Some(w) = &game.world {
+                        for p in &w.planes {
+                            if let Some(k) = p.wreck {
+                                let ground = if terrain {
+                                    crate::sim::terrain::height(k.at.x, k.at.z)
+                                } else {
+                                    0.0
+                                };
+                                crate::gpu::explosion::push(
+                                    &mut s.glow,
+                                    &mut s.smoke,
+                                    k.at.pt(),
+                                    k.vel.pt(),
+                                    ground,
+                                    w.time - k.time,
+                                    parts.eye.p,
+                                );
+                            }
+                        }
                     }
                     s.frozen = menu.then(|| std::rc::Rc::new(()));
                     s.terrain = terrain;

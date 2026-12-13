@@ -52,9 +52,10 @@ fn save_config(text: &str) {
 /// An engine set up from the command line and the saved config.
 fn make_engine(args: &Args, seed: u32, headless: bool, now: Box<dyn FnMut() -> f64>) -> Engine {
     let mut engine = Engine::new(args.width, args.height, seed, now);
+    let mut upgraded = false;
     if !args.no_config && !headless {
         if let Some(text) = config_path().and_then(|p| std::fs::read_to_string(p).ok()) {
-            engine.exec(&text);
+            upgraded = engine.load_config(&text);
         }
     }
     if let Some(t) = args.smoke {
@@ -73,7 +74,10 @@ fn make_engine(args: &Args, seed: u32, headless: bool, now: Box<dyn FnMut() -> f
     for e in &args.exec {
         engine.exec(e);
     }
-    engine.take_config();
+    // Keep the config unchanged unless loading it upgraded the bindings.
+    if let Some(text) = engine.take_config().filter(|_| upgraded) {
+        save_config(&text);
+    }
     engine
 }
 

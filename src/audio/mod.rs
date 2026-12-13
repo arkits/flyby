@@ -40,12 +40,69 @@ pub struct Voice {
     pub rpm: f32,
 }
 
+/// A cockpit warning sound (played on top of the mix, not positioned).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Alarm {
+    #[default]
+    None,
+    /// Ground proximity: a rising "whoop" twice a second.
+    PullUp,
+    /// Stall: a fast high beep.
+    Stall,
+}
+
+/// Loudness of the alarm relative to the master volume.
+pub const ALARM_GAIN: f32 = 0.22;
+
+impl Alarm {
+    /// The alarm's (frequency Hz, envelope 0..1) at time `t` (s) since it
+    /// started; the web page schedules the same shapes.
+    pub fn tone(self, t: f32) -> (f32, f32) {
+        match self {
+            Alarm::None => (0.0, 0.0),
+            Alarm::PullUp => {
+                // 0.35 s sweep 450 -> 1250 Hz, then 0.15 s of silence
+                let p = t % 0.5;
+                if p < 0.35 {
+                    let x = p / 0.35;
+                    (450.0 + 800.0 * x, (p / 0.01).min(1.0).min((0.35 - p) / 0.02))
+                } else {
+                    (1250.0, 0.0)
+                }
+            }
+            Alarm::Stall => {
+                // 0.09 s beeps at 1050 Hz, 0.16 s apart
+                let p = t % 0.16;
+                (
+                    1050.0,
+                    if p < 0.09 {
+                        (p / 0.005).min(1.0).min((0.09 - p) / 0.01)
+                    } else {
+                        0.0
+                    },
+                )
+            }
+        }
+    }
+
+    fn code(self) -> f32 {
+        match self {
+            Alarm::None => 0.0,
+            Alarm::PullUp => 1.0,
+            Alarm::Stall => 2.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Mix {
     pub voices: [Voice; VOICES],
     pub wind: Voice,
     pub master: f32,
     pub simulator: bool,
+    pub alarm: Alarm,
+    /// Changes (to a non-zero id) when an aircraft crashes: one boom.
+    pub boom: u32,
 }
 
 impl Mix {
@@ -53,9 +110,10 @@ impl Mix {
     /// WebAudio graph: gain, pan, then the [`Bands`] (rumble Hz and level,
     /// roar Hz and level, air Hz and level) and the [`Tones`] (whine Hz and
     /// level, fan Hz and level).  The page only applies them, so both hosts
-    /// share one sound design.
+    /// share one sound design.  Then the [`Alarm`] (0 none, 1 pull up,
+    /// 2 stall) and the crash `boom` id.
     pub fn to_array(&self) -> Vec<f32> {
-        let mut out = Vec::with_capacity(1 + VOICE_FLOATS * (VOICES + 1));
+        let mut out = Vec::with_capacity(2 + VOICE_FLOATS * (VOICES + 1));
         out.push(self.master);
         for (i, v) in std::iter::once(&self.wind).chain(self.voices.iter()).enumerate() {
             let b = v.bands(i == 0);
@@ -75,6 +133,8 @@ impl Mix {
                 t.fan,
             ]);
         }
+        out.push(self.alarm.code());
+        out.push(self.boom as f32);
         out
     }
 }
@@ -328,6 +388,31 @@ pub struct Synth {
     cur: Mix,
     state: [VoiceState; VOICES + 1],
     seed: u32,
+    /// The alarm sounding, its time since it started and its phase.
+    alarm: Alarm,
+    alarm_t: f32,
+    alarm_phase: f32,
+    /// The crash boom: the last id heard, seconds since it went off, its
+    /// filter and thump phase.
+    boom: u32,
+    boom_t: f32,
+    boom_lp: Svf,
+    boom_phase: f32,
+}
+
+/// Loudness of a crash relative to the master volume.
+pub const BOOM_GAIN: f32 = 0.9;
+/// How long a crash's boom and rumble last (s).
+pub const BOOM_SECONDS: f32 = 5.0;
+
+/// The boom's low-pass cutoff (Hz) and level `t` seconds after a crash:
+/// a sharp crack sweeping down into a long rumble.  (The page's WebAudio
+/// boom follows the same curves.)
+pub fn boom_shape(t: f32) -> (f32, f32) {
+    let cutoff = 110.0 + 2600.0 * libm::expf(-t * 3.0);
+    let attack = (t / 0.006).min(1.0);
+    let level = attack * (0.85 * libm::expf(-t / 0.45) + 0.3 * libm::expf(-t / 1.8));
+    (cutoff, if t < BOOM_SECONDS { level } else { 0.0 })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -352,6 +437,13 @@ impl Synth {
             cur: Mix::default(),
             state: [VoiceState::default(); VOICES + 1],
             seed: 0x2545_f491,
+            alarm: Alarm::None,
+            alarm_t: 0.0,
+            alarm_phase: 0.0,
+            boom: 0,
+            boom_t: BOOM_SECONDS,
+            boom_lp: Svf::default(),
+            boom_phase: 0.0,
         }
     }
 
@@ -377,6 +469,17 @@ impl Synth {
         let two_pi = 2.0 * std::f32::consts::PI;
         let rate = self.rate;
         let sim = target.simulator;
+        if target.alarm != self.alarm {
+            self.alarm = target.alarm;
+            self.alarm_t = 0.0;
+        }
+        if target.boom != self.boom {
+            self.boom = target.boom;
+            if target.boom != 0 {
+                self.boom_t = 0.0;
+                self.boom_lp = Svf::default();
+            }
+        }
         let mut f = 0;
         while f < frames {
             let n = STEP.min(frames - f);
@@ -401,8 +504,21 @@ impl Synth {
                 bands[vi] = Some(b);
                 tones[vi] = v.tones(sim);
             }
+            let boom_coef = SvfCoef::new(boom_shape(self.boom_t).0, 0.9, rate);
             for i in 0..n {
                 let (mut l, mut r) = (0.0f32, 0.0f32);
+                if self.boom_t < BOOM_SECONDS {
+                    let (_, level) = boom_shape(self.boom_t);
+                    let wn = self.noise();
+                    let crack = self.boom_lp.tick(&boom_coef, wn).0;
+                    // a low thump under the crack
+                    self.boom_phase = (self.boom_phase + (38.0 + 30.0 * libm::expf(-self.boom_t * 8.0)) / rate).fract();
+                    let thump = libm::sinf(two_pi * self.boom_phase) * libm::expf(-self.boom_t / 0.35);
+                    let b = (crack * 2.2 * level + thump * 0.8) * BOOM_GAIN;
+                    l += b;
+                    r += b;
+                    self.boom_t += 1.0 / rate;
+                }
                 for (vi, v) in std::iter::once(&cur.wind).chain(cur.voices.iter()).enumerate() {
                     let Some(b) = bands[vi] else { continue };
                     let wn = self.noise();
@@ -427,6 +543,17 @@ impl Synth {
                     let p = (v.pan.clamp(-1.0, 1.0) + 1.0) * 0.5;
                     l += s * libm::sqrtf(1.0 - p);
                     r += s * libm::sqrtf(p);
+                }
+                if self.alarm != Alarm::None {
+                    let (hz, env) = self.alarm.tone(self.alarm_t);
+                    self.alarm_t += 1.0 / rate;
+                    self.alarm_phase = (self.alarm_phase + hz / rate).fract();
+                    // a buzzy square-ish tone (odd harmonics)
+                    let ph = two_pi * self.alarm_phase;
+                    let a = libm::sinf(ph) + libm::sinf(3.0 * ph) / 3.0 + libm::sinf(5.0 * ph) / 5.0;
+                    let a = a * env * ALARM_GAIN;
+                    l += a;
+                    r += a;
                 }
                 let l = soft_clip(l * master);
                 let r = soft_clip(r * master);
@@ -535,7 +662,7 @@ mod tests {
         let idle = mix(&ear(), &[engine], 1.0, true);
         assert!(idle.voices[0].cutoff < full.voices[0].cutoff * 0.5);
         let a = full.to_array();
-        assert_eq!(a.len(), 1 + VOICE_FLOATS * (VOICES + 1));
+        assert_eq!(a.len(), 3 + VOICE_FLOATS * (VOICES + 1));
         let classic = mix(&ear(), &[engine], 1.0, false);
         // the fan level (the last float of the first aircraft voice) is simulator-only
         let fan = |m: &Mix| m.to_array()[1 + 2 * VOICE_FLOATS - 1];
@@ -619,5 +746,33 @@ mod tests {
         assert_eq!(t.velocities(&[V3::default()], 0.1)[0], V3::default());
         assert!((t.velocities(&[v3(10.0, 0.0, 0.0)], 0.1)[0].x - 100.0).abs() < 1e-9);
         assert_eq!(t.velocities(&[v3(5000.0, 0.0, 0.0)], 0.1)[0], V3::default());
+    }
+
+    #[test]
+    fn alarm_sounds_on_top_of_the_mix() {
+        let quiet = Mix {
+            master: 1.0,
+            ..Mix::default()
+        };
+        let loud = |m: &Mix| {
+            let mut syn = Synth::new(48000.0);
+            let mut out = vec![0.0f32; 2 * 24000];
+            syn.render(m, &mut out, 2);
+            out.iter().fold(0.0f32, |a, x| a.max(x.abs()))
+        };
+        assert_eq!(loud(&quiet), 0.0);
+        for alarm in [Alarm::PullUp, Alarm::Stall] {
+            let m = Mix { alarm, ..quiet };
+            assert!(loud(&m) > 0.1, "{alarm:?}");
+            let a = m.to_array();
+            assert_eq!(a[a.len() - 2], alarm.code());
+        }
+        // a crash booms once
+        let m = Mix { boom: 7, ..quiet };
+        assert!(loud(&m) > 0.3);
+        assert_eq!(m.to_array().last(), Some(&7.0));
+        // the pull-up whoop rises and pauses
+        assert!(Alarm::PullUp.tone(0.3).0 > Alarm::PullUp.tone(0.05).0);
+        assert_eq!(Alarm::PullUp.tone(0.45).1, 0.0);
     }
 }

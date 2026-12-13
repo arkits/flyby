@@ -13,6 +13,8 @@ use crate::sim::math::{v3, Frame, V3};
 use crate::sim::world::{Mode as WorldMode, Pilot, World, HANGAR};
 
 pub const SIM_MODES: &[&str] = &["show", "flight"];
+/// `sim_start`: where free flight (and its respawn) puts the player.
+pub const START_POSITIONS: &[&str] = &["air", "runway", "approach", "mountains"];
 /// `sim_aircraft` choices: "random", then every model but the hangar.
 pub const AIRCRAFT_CHOICES: &[&str] = &[
     "random", "A6", "ANGELS", "AV8B", "EA6B", "F1", "F117A", "F14SPRD", "F14SWBK", "F15", "F16", "F18", "F86BLUE",
@@ -113,6 +115,37 @@ pub struct FlightData {
     /// Velocity direction (world), for the flight-path marker.
     pub vel_dir: V3,
     pub nose: Frame,
+    /// The player crashed: why, the impact speed (m/s) and seconds since.
+    pub crash: Option<(crate::sim::world::Cause, f64, f64)>,
+}
+
+impl FlightData {
+    /// The ground is a few seconds away (the HUD's PULL UP and its alarm).
+    pub fn pull_up(&self) -> bool {
+        if self.crash.is_some() {
+            return false;
+        }
+        let impact = if self.climb < -1.0 {
+            self.alt / -self.climb
+        } else {
+            f64::MAX
+        };
+        !self.on_ground && (impact < 6.0 || (self.alt < 60.0 && self.climb < -5.0) || self.terrain_ahead)
+    }
+
+    /// The cockpit alarm to sound, if any (pull up wins over stall).
+    pub fn alarm(&self) -> crate::audio::Alarm {
+        use crate::audio::Alarm;
+        if !self.player || self.crash.is_some() {
+            Alarm::None
+        } else if self.pull_up() {
+            Alarm::PullUp
+        } else if self.stalled && !self.on_ground {
+            Alarm::Stall
+        } else {
+            Alarm::None
+        }
+    }
 }
 
 #[derive(Default)]
@@ -146,6 +179,8 @@ pub struct Game {
     /// `cam_mode` at the last sync (an explicit camera choice wins over
     /// the mode's default).
     cam_seen: Option<f64>,
+    /// Where the camera watches a crash from (free flight).
+    crash_cam: Option<V3>,
 }
 
 /// Rough half-length of a model (camera distances).
@@ -164,6 +199,55 @@ pub fn view_posatt(v: &View) -> PosAtt {
     }
 }
 
+/// The camera after a crash: it stops where it was (backed off to frame
+/// the fireball), watches the smoke rise, and shakes with the blast.
+fn crash_view(
+    hold: &mut Option<V3>,
+    last: Option<&View>,
+    k: &crate::sim::world::Wreck,
+    age: f64,
+    terrain: bool,
+) -> View {
+    use crate::sim::math::v3;
+    let ground = |x: f64, z: f64| {
+        if terrain {
+            crate::sim::terrain::height(x, z)
+        } else {
+            0.0
+        }
+    };
+    let from = *hold.get_or_insert_with(|| {
+        let prev = last.map_or(k.at + v3(0.0, 40.0, -150.0), |v| v.pos);
+        let mut d = prev - k.at;
+        d.y = 0.0;
+        let dir = if d.len() < 1.0 { v3(0.0, 0.0, -1.0) } else { d.norm() };
+        let dist = (prev - k.at).len().clamp(140.0, 420.0);
+        let mut p = k.at + dir * dist;
+        p.y = (prev.y.max(k.at.y + 25.0)).max(ground(p.x, p.z) + 20.0);
+        p
+    });
+    let look = k.at + v3(0.0, 12.0 + (age * 5.0).min(60.0), 0.0);
+    let f = (look - from).norm();
+    let mut att = Frame::look(f, v3(0.0, 1.0, 0.0));
+    let mut pos = from;
+    // the blast: a hard jolt decaying over two seconds
+    let amp = 2.5 * libm::exp(-age * 2.2);
+    if amp > 0.01 {
+        let n = |a: f64, b: f64| libm::sin(age * a + b) * libm::sin(age * a * 0.37 + b * 2.0);
+        pos = pos + att.r * (amp * n(61.0, 0.3)) + att.u * (amp * n(53.0, 1.7));
+        att = Frame::look(
+            (look + att.r * (amp * 0.6 * n(47.0, 2.9)) - pos).norm(),
+            v3(0.0, 1.0, 0.0),
+        );
+    }
+    View {
+        pos,
+        att,
+        fov: 55.0,
+        hide_target: false,
+    }
+}
+
 /// The world as scene parts for the GPU renderer.
 pub(super) fn world_parts<'a>(
     w: &'a World,
@@ -176,7 +260,7 @@ pub(super) fn world_parts<'a>(
     let mut aircraft = Vec::new();
     let mut smokes = Vec::new();
     for (i, p) in w.planes.iter().enumerate() {
-        if !(i == 0 && view.hide_target) {
+        if !(i == 0 && view.hide_target) && p.wreck.is_none() {
             if let Some(m) = models.get(p.model) {
                 aircraft.push((jet.map_or(m, |j| j.mesh(p.body.on_ground)).as_ref(), p.pos_att(w.alpha)));
             }
@@ -404,6 +488,48 @@ impl Engine {
         self.game.world_key = Some(key);
         self.game.last_sim_ms = None;
         self.game.rig.reset();
+        if mode == 2 {
+            self.place_player();
+        }
+    }
+
+    /// Put the player at the `sim_start` position (free flight).
+    pub(super) fn place_player(&mut self) {
+        use crate::sim::math::v3;
+        let start = START_POSITIONS[(self.get("sim_start") as usize).min(START_POSITIONS.len() - 1)];
+        let Some(w) = &mut self.game.world else { return };
+        if w.mode != WorldMode::FreeFlight {
+            return;
+        }
+        let throttle = match start {
+            "runway" => {
+                w.spawn_on_runway();
+                0.0
+            }
+            "approach" => {
+                // 4 km out on the main runway's extended centreline, on
+                // a 3-degree glide path, heading north
+                w.goto(v3(92.81, 210.0, -5390.0), 0.0);
+                0.45
+            }
+            "mountains" => {
+                // up the valley towards the Grand Teton
+                let (x, z) = (-3000.0, 6000.0);
+                w.goto(v3(x, crate::sim::terrain::height(x, z) + 900.0, z), 0.0);
+                0.75
+            }
+            _ => {
+                w.respawn();
+                0.7
+            }
+        };
+        if let Some(p) = w.planes.first_mut() {
+            p.body.spool = throttle;
+            p.prev.spool = throttle;
+        }
+        w.input.throttle = throttle;
+        self.game.throttle = throttle;
+        self.game.rig.reset();
     }
 
     /// Stick, rudder and throttle from held keys and the gamepad.
@@ -536,7 +662,7 @@ impl Engine {
         match (&self.game.world, &self.game.view) {
             (Some(w), Some(view)) => {
                 let focus = w.focus().map(|p| p as *const _);
-                for p in &w.planes {
+                for p in w.planes.iter().filter(|p| p.wreck.is_none()) {
                     let (pos, att) = p.pose(w.alpha);
                     emitters.push(Emitter {
                         pos,
@@ -584,6 +710,15 @@ impl Engine {
             att: ear_att,
         };
         self.audio = mix(&ear, &emitters, master, self.game.world.is_some());
+        if let Some(w) = &self.game.world {
+            self.audio.alarm = self.game.flight.alarm();
+            // a new wreck sets off the boom (an id per crash)
+            if let Some(k) = w.focus().and_then(|p| p.wreck) {
+                if w.time - k.time < 0.5 {
+                    self.audio.boom = ((k.time * 120.0) as u32).wrapping_add(1);
+                }
+            }
+        }
     }
 
     pub(super) fn game_frame(&mut self, input: &Input, wall_dt: f64, gpu: bool) -> bool {
@@ -604,8 +739,12 @@ impl Engine {
         let w = self.game.world.as_mut().unwrap();
         w.input = controls;
         w.advance(dt);
+        let wrecked = w.focus().is_some_and(|p| p.wreck.is_some());
         for e in std::mem::take(&mut w.events) {
-            self.toast = Some((e.clone(), (self.now)()));
+            // (the crash screen says it for the player)
+            if !wrecked {
+                self.toast = Some((e.clone(), (self.now)()));
+            }
             self.print(&e, Tone::Warn);
         }
         let w = self.game.world.as_ref().unwrap();
@@ -643,6 +782,17 @@ impl Engine {
         if fov_override > 0.0 {
             view.fov = fov_override;
         }
+        if let Some(k) = plane.wreck {
+            view = crash_view(
+                &mut self.game.crash_cam,
+                self.game.view.as_ref(),
+                &k,
+                w.time - k.time,
+                w.terrain,
+            );
+        } else {
+            self.game.crash_cam = None;
+        }
         self.game.view = Some(view);
         let terrain_ahead = w.terrain
             && (1..=8).any(|t| {
@@ -667,6 +817,7 @@ impl Engine {
             player: matches!(plane.pilot, Pilot::Player),
             vel_dir: plane.body.vel.norm(),
             nose: att,
+            crash: plane.wreck.map(|k| (k.cause, k.vel.len(), w.time - k.time)),
         };
         if !gpu {
             let eye = view_posatt(&view);
@@ -675,7 +826,7 @@ impl Engine {
                 .planes
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| !(*i == 0 && view.hide_target))
+                .filter(|(i, p)| !(*i == 0 && view.hide_target) && p.wreck.is_none())
                 .map(|(_, p)| (p.model, p.pos_att(w.alpha)))
                 .collect();
             let trails: Vec<_> = w

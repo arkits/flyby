@@ -1,5 +1,6 @@
 //! Flight deck menu, settings, command console and instrument overlays.
 
+mod briefing;
 mod hud;
 mod options;
 
@@ -25,6 +26,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("key_listboundkeys", "List key bindings"),
     ("pause / unpause", "Freeze the simulation clock"),
     ("nextshow", "Next show / manoeuvre (free flight: respawn)"),
+    ("briefing", "Free-flight briefing: aircraft, start, weather"),
     ("sim_mode show|flight", "Solo and team displays, or fly yourself"),
     ("cam_mode <camera>", "tower, chase, cockpit, orbit, free, director"),
     ("photomode", "Pause and frame a shot (orbit camera, lens settings)"),
@@ -93,6 +95,7 @@ const COMMAND_NAMES: &[&str] = &[
     "status",
     "gamemenu",
     "options",
+    "briefing",
     "resume",
     "toggleconsole",
     "echo",
@@ -437,6 +440,10 @@ pub(crate) const OV_PERF_INDEX: usize = hud::OV_PERF;
 pub struct Shell {
     pub menu_open: bool,
     pub options: Option<OptionsDialog>,
+    /// The free-flight briefing (over the main menu), its pending settings.
+    pub briefing: Option<OptionsDialog>,
+    /// Enter pressed on the briefing: take off.
+    briefing_go: bool,
     pub console_open: bool,
     pub console: Console,
     pub(super) started: bool,
@@ -479,6 +486,8 @@ impl Shell {
             hints_from: None,
             pending_submit: None,
             menu_focus: None,
+            briefing: None,
+            briefing_go: false,
             menu_activate: None,
             menu_len: 0,
             overlay_off: [(0.0, 0.0); 4],
@@ -497,6 +506,12 @@ impl Shell {
 
     /// Up / Down / Enter on the main menu (true if consumed).
     pub fn menu_key(&mut self, vk: u32) -> bool {
+        if self.menu_open && self.options.is_none() && self.briefing.is_some() {
+            if vk == 0x0D {
+                self.briefing_go = true;
+            }
+            return true;
+        }
         if !self.menu_open || self.options.is_some() || self.menu_len == 0 {
             return false;
         }
@@ -543,14 +558,16 @@ impl Shell {
             ui.c.opacity = 1.0;
         } else if hud_t > 0.0 {
             ui.c.opacity = hud_t;
-            if e.game.flight.player && e.on("hud_flight") {
+            if e.game.flight.player && e.game.flight.crash.is_some() {
+                draw_crash(ui, e, now);
+            } else if e.game.flight.player && e.on("hud_flight") {
                 draw_flight_hud(ui, e, now);
             }
             if e.on("hud_telemetry") {
                 draw_telemetry(ui, e);
             }
             // (not over the original software frame, which stays as shipped)
-            if e.on("hud_hints") && (e.gpu_mode() || e.game.world.is_some()) {
+            if e.on("hud_hints") && (e.gpu_mode() || e.game.world.is_some()) && e.game.flight.crash.is_none() {
                 draw_shortcuts(ui, e, &mut self.overlay_off);
             }
             draw_toast(ui, e, now);
@@ -602,9 +619,16 @@ impl Shell {
             draw_perf(ui, e, &mut self.overlay_off);
         }
 
+        if !self.menu_open {
+            self.briefing = None;
+        }
         if menu_t > 0.0 && self.options.is_none() {
             ui.c.opacity = menu_t;
-            self.draw_main_menu(ui, e, cmds);
+            if self.briefing.is_some() {
+                self.draw_briefing(ui, e, cmds);
+            } else {
+                self.draw_main_menu(ui, e, cmds);
+            }
             ui.c.opacity = 1.0;
         }
         if self.options.is_some() {
@@ -658,17 +682,16 @@ impl Shell {
             }
             if clicked || (modal && activate == Some(i)) {
                 match action {
-                    MenuAction::AirShow | MenuAction::FreeFlight => {
-                        let want = if action == MenuAction::AirShow { 0 } else { 1 };
-                        // the mode being played resumes; the other one starts
-                        if !(self.started && mode == want) {
-                            let m = if want == 0 { "show" } else { "flight" };
-                            cmds.push(format!("sim_mode {m}"));
+                    MenuAction::FreeFlight => self.open_briefing(OptionsDialog::new(e)),
+                    MenuAction::AirShow => {
+                        // the show resumes if it is playing, else it starts
+                        if !(self.started && mode == 0) {
+                            cmds.push("sim_mode show".into());
                         }
                         cmds.push("resume".into());
                         self.started = true;
                         self.hints_from = Some(f64::MIN);
-                        self.card_pending = want == 0;
+                        self.card_pending = true;
                     }
                     MenuAction::Options => cmds.push("options".into()),
                 }
@@ -692,7 +715,7 @@ impl Shell {
         o.rect = Some(r);
 
         // page + tabs
-        let tabs = ["Video", "Effects", "Simulation", "HUD", "Keyboard", "World"];
+        let tabs = ["Video", "Effects", "Simulation", "HUD", "Audio", "Keyboard", "World"];
         let page = Rect::new(r.x + 12.0, r.y + 38.0 + 26.0, r.w - 24.0, r.h - 38.0 - 26.0 - 50.0);
         ui.c.fill(page, PAGE_BG);
         ui.c.bevel(page, BEVEL_LIGHT.with_alpha(140), BEVEL_DARK);
@@ -705,7 +728,8 @@ impl Shell {
             1 => page_effects(ui, &mut o, inner),
             2 => page_sim(ui, &mut o, e, inner, cmds),
             3 => page_hud(ui, &mut o, inner),
-            5 => page_world(ui, &mut o, inner),
+            4 => page_audio(ui, &mut o, inner),
+            6 => page_world(ui, &mut o, inner),
             _ => page_keyboard(ui, &mut o, page.inset(12.0)),
         }
 

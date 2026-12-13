@@ -69,7 +69,8 @@ async function loadAerialPhotos(app) {
   }
 }
 
-// The detailed F-16, F/A-18 and Su-27 (web/models/, from assets/models).
+// The detailed aircraft (web/models/, from assets/models), fetched in
+// parallel; each is imported only once it flies.
 async function loadDetailModels(app) {
   for (const name of ["F16", "F18", "SU27"]) {
     try {
@@ -118,7 +119,11 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
   const ctx = app.backend() ? null : canvas.getContext("2d", { alpha: false });
   post({ type: "ready", backend: app.backend() || "canvas2d", threads: pkg.thread_count(), note });
 
-  if (savedConfig) app.exec(savedConfig, true);
+  if (savedConfig) {
+    // An old config (before the flight controls) gets their default keys.
+    const upgraded = app.load_config(savedConfig);
+    if (upgraded) post({ type: "config", text: upgraded });
+  }
   const smoke = params.get("smoke");
   if (["ribbon", "solid", "wire", "trail"].includes(smoke)) app.exec("smoke_style " + smoke, true);
   const timeScale = Number(params.get("timescale"));

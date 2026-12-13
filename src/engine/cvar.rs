@@ -248,6 +248,12 @@ pub fn registry() -> Vec<Cvar> {
             "Aircraft for the air show's formations and free flight (random = a new one each flight)",
         ),
         c(
+            "sim_start",
+            Kind::Enum(crate::engine::game::START_POSITIONS),
+            0.0,
+            "Where free flight starts: air (over the field), runway, approach (final, lined up) or mountains (towards the Tetons)",
+        ),
+        c(
             "sim_assist",
             Kind::Bool,
             1.0,
@@ -527,6 +533,15 @@ pub const EXTRA_BINDS: &[(&str, &str)] = &[
     ("PGDN", "+throttledown"),
 ];
 
+/// Version of the default bindings, saved in the config as `bindversion`.
+/// Bump it when `ACTIONS` / `EXTRA_BINDS` gain an entry, so older configs
+/// pick up the new keys (`Binds::upgrade`).
+pub const BINDS_VERSION: u32 = 2;
+
+/// Commands that older configs may bind but that no longer do anything;
+/// `Binds::upgrade` frees their keys.
+const RETIRED_BINDS: &[&str] = &["incrementvar mat_renderer 0 2 1"];
+
 #[derive(Clone, Debug, Default)]
 pub struct Binds {
     pub map: Vec<(u32, String)>,
@@ -546,6 +561,25 @@ impl Binds {
             }
         }
         b
+    }
+
+    /// Bring bindings from an older config up to date: drop retired
+    /// commands, then bind every default action that is on no key to its
+    /// default key, if that key is free.
+    pub fn upgrade(&mut self) {
+        self.map.retain(|(_, c)| !RETIRED_BINDS.contains(&c.as_str()));
+        let defaults = ACTIONS
+            .iter()
+            .map(|(_, c, k)| (*k, *c))
+            .chain(EXTRA_BINDS.iter().copied());
+        let missing: Vec<(&str, &str)> = defaults.filter(|(_, c)| self.keys_for(c).is_empty()).collect();
+        for (key, cmd) in missing {
+            if let Some(vk) = key_from_name(key) {
+                if self.get(vk).is_none() {
+                    self.map.push((vk, cmd.to_string()));
+                }
+            }
+        }
     }
 
     pub fn get(&self, vk: u32) -> Option<&str> {

@@ -400,8 +400,10 @@ pub(super) fn page_hud(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
         &|v| format!("{:.0}%", v * 100.0),
     );
     check_row(ui, o, ir.x, ir.y + 66.0, "Invert gamepad pitch", "joy_invert");
+}
 
-    let g = Rect::new(r.x, g.bottom() + 6.0, r.w, 76.0);
+pub(super) fn page_audio(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
+    let g = Rect::new(r.x, r.y, r.w, 76.0);
     group(ui, g, "Sound");
     let ir = Rect::new(g.x + 16.0, g.y + 24.0, g.w - 32.0, g.h);
     check_row(ui, o, ir.x, ir.y, "Engine and wind sound", "snd_enable");

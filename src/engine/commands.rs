@@ -136,8 +136,11 @@ impl Engine {
             }
             "unbindall" => {
                 self.binds.map.clear();
+                self.binds_cleared = true;
                 self.config_dirty = true;
             }
+            // Written after a config's bindings (see `Engine::load_config`).
+            "bindversion" => self.bind_version = arg(1).parse().unwrap_or(0),
             "binddefaults" => {
                 self.binds = Binds::defaults();
                 self.config_dirty = true;
@@ -158,12 +161,19 @@ impl Engine {
             "resume" => {
                 self.shell.menu_open = false;
                 self.shell.options = None;
+                self.shell.briefing = None;
+            }
+            "briefing" => {
+                self.shell.menu_open = true;
+                self.shell.options = None;
+                let dialog = shell::OptionsDialog::new(self);
+                self.shell.open_briefing(dialog);
             }
             "options" => {
                 self.shell.menu_open = true;
                 let mut dialog = shell::OptionsDialog::new(self);
                 if let Ok(t) = arg(1).parse::<usize>() {
-                    dialog.tab = t.min(5);
+                    dialog.tab = t.min(6);
                 }
                 self.shell.options = Some(dialog);
             }
@@ -179,9 +189,7 @@ impl Engine {
                     self.sync_world();
                     "Next display"
                 } else {
-                    if let Some(w) = &mut self.game.world {
-                        w.respawn();
-                    }
+                    self.place_player();
                     "Respawned"
                 };
                 if self.in_bind {
@@ -199,9 +207,8 @@ impl Engine {
                 }
             }
             "respawn" => {
-                if let Some(w) = &mut self.game.world {
-                    w.respawn();
-                }
+                self.sync_world();
+                self.place_player();
             }
             "sim_goto" => {
                 // sim_goto X ALT Z [HEADING]: fly from anywhere (testing)
