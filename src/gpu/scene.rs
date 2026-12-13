@@ -158,9 +158,199 @@ fn rounded_midpoint(a: Vertex, b: Vertex, round: bool) -> Vertex {
     m
 }
 
+/// What the GPU needs to know about an aircraft model beyond its polygons
+/// (worked out once per model):
+/// - `lift`: how far each polygon sits out along its normal.  The original
+///   paints markings as polygons lying on top of others and relies on draw
+///   order; with a depth buffer they fight, so each one that overlaps an
+///   earlier coplanar polygon is raised a hair above it.
+/// - `paint`: polygons in the canopy blue that are livery rather than
+///   glazing (long stripes, the Blue Angels' whole airframe, marks on the
+///   fin), so the shader does not turn them into dark glass.
+struct Fixups {
+    lift: Vec<f64>,
+    paint: Vec<bool>,
+}
+
+thread_local! {
+    static FIXUPS: std::cell::RefCell<std::collections::HashMap<(usize, usize, usize), Rc<Fixups>>> =
+        Default::default();
+}
+
+fn fixups(srf: &Srf) -> Rc<Fixups> {
+    let key = (srf as *const Srf as usize, srf.v.len(), srf.p.len());
+    if let Some(f) = FIXUPS.with(|m| m.borrow().get(&key).cloned()) {
+        return f;
+    }
+    let f = Rc::new(work_out_fixups(srf));
+    FIXUPS.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > 256 {
+            m.clear();
+        }
+        m.insert(key, f.clone());
+    });
+    f
+}
+
+/// The colour test the shader uses for canopy glazing.
+pub fn glass_colour(c: &Color) -> bool {
+    let [r, g, b] = col(c);
+    b > 0.7 && r.max(g) < 0.12
+}
+
+fn work_out_fixups(srf: &Srf) -> Fixups {
+    let n = srf.p.len();
+    let pts = |i: usize| srf.p[i].vt.iter().map(|&k| srf.v[k].p).collect::<Vec<Point>>();
+    let polys: Vec<Vec<Point>> = (0..n).map(pts).collect();
+    let (lo, hi) = srf.v.iter().fold(
+        (
+            Point::new(f64::MAX, f64::MAX, f64::MAX),
+            Point::new(f64::MIN, f64::MIN, f64::MIN),
+        ),
+        |(lo, hi), v| {
+            (
+                Point::new(lo.x.min(v.p.x), lo.y.min(v.p.y), lo.z.min(v.p.z)),
+                Point::new(hi.x.max(v.p.x), hi.y.max(v.p.y), hi.z.max(v.p.z)),
+            )
+        },
+    );
+    let len = (hi.z - lo.z).max(hi.x - lo.x).max(1e-3);
+    let centre = |p: &[Point]| {
+        let k = 1.0 / p.len().max(1) as f64;
+        p.iter().fold(Point::new(0.0, 0.0, 0.0), |a, q| {
+            Point::new(a.x + q.x * k, a.y + q.y * k, a.z + q.z * k)
+        })
+    };
+    let newell = |p: &[Point]| {
+        let mut m = Point::new(0.0, 0.0, 0.0);
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            m.x += (a.y - b.y) * (a.z + b.z);
+            m.y += (a.z - b.z) * (a.x + b.x);
+            m.z += (a.x - b.x) * (a.y + b.y);
+        }
+        normalize(&m)
+    };
+    let dot = |a: &Point, b: &Point| a.x * b.x + a.y * b.y + a.z * b.z;
+    let normals: Vec<Point> = (0..n)
+        .map(|i| {
+            let d = &srf.p[i].normal;
+            if dot(d, d) > 1e-12 {
+                normalize(d)
+            } else {
+                newell(&polys[i])
+            }
+        })
+        .collect();
+    let centres: Vec<Point> = polys.iter().map(|p| centre(p)).collect();
+
+    // coplanar overlaps: is point q strictly inside polygon p (both in the
+    // plane with normal nm)?
+    let inside = |q: &Point, p: &[Point], nm: &Point| {
+        let ax = if nm.x.abs() >= nm.y.abs() && nm.x.abs() >= nm.z.abs() {
+            0
+        } else if nm.y.abs() >= nm.z.abs() {
+            1
+        } else {
+            2
+        };
+        let uv = |a: &Point| match ax {
+            0 => (a.y, a.z),
+            1 => (a.z, a.x),
+            _ => (a.x, a.y),
+        };
+        let (qx, qy) = uv(q);
+        let eps = 2e-3 * len;
+        let mut sign = 0.0;
+        for i in 0..p.len() {
+            let (a, b) = (uv(&p[i]), uv(&p[(i + 1) % p.len()]));
+            let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+            let el = libm::sqrt(ex * ex + ey * ey);
+            if el < 1e-12 {
+                continue;
+            }
+            let c = (ex * (qy - a.1) - ey * (qx - a.0)) / el;
+            if c.abs() < eps {
+                return false;
+            }
+            if sign == 0.0 {
+                sign = c.signum();
+            } else if c.signum() != sign {
+                return false;
+            }
+        }
+        sign != 0.0
+    };
+    let mut layer = vec![0u32; n];
+    // (only the hand-made originals paint markings this way; a detailed
+    // import has thousands of faces and none)
+    for i in (0..n).filter(|_| n <= 1500) {
+        if polys[i].len() < 3 {
+            continue;
+        }
+        for j in 0..i {
+            if polys[j].len() < 3 || dot(&normals[i], &normals[j]).abs() < 0.999 {
+                continue;
+            }
+            if dot(&normals[j], &sub(&centres[i], &centres[j])).abs() > 1e-3 * len {
+                continue;
+            }
+            let nm = &normals[j];
+            let overlaps = inside(&centres[i], &polys[j], nm)
+                || inside(&centres[j], &polys[i], nm)
+                || polys[i].iter().any(|q| inside(q, &polys[j], nm));
+            if overlaps {
+                layer[i] = layer[i].max(layer[j] + 1);
+            }
+        }
+    }
+    let lift = layer.iter().map(|&l| l as f64 * 1.5e-3 * len).collect();
+
+    // canopy-blue polygons: glazing is a compact group on the forward body
+    let blue: Vec<usize> = (0..n)
+        .filter(|&i| glass_colour(&srf.p[i].col) && polys[i].len() >= 3)
+        .collect();
+    let mut group: Vec<usize> = (0..blue.len()).collect();
+    let near = |a: &Point, b: &Point| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs() < 1e-3 * len;
+    for a in 0..blue.len() {
+        for b in 0..a {
+            if polys[blue[a]].iter().any(|p| polys[blue[b]].iter().any(|q| near(p, q))) {
+                let (ga, gb) = (group[a], group[b]);
+                for g in group.iter_mut() {
+                    if *g == ga {
+                        *g = gb;
+                    }
+                }
+            }
+        }
+    }
+    let mut paint = vec![false; n];
+    let mut ids = group.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    let span = (hi.x - lo.x).max(1e-3);
+    for id in ids {
+        let members: Vec<usize> = (0..blue.len()).filter(|&k| group[k] == id).map(|k| blue[k]).collect();
+        let all: Vec<Point> = members.iter().flat_map(|&i| polys[i].iter().copied()).collect();
+        let (z0, z1) = all
+            .iter()
+            .fold((f64::MAX, f64::MIN), |b, p| (b.0.min(p.z), b.1.max(p.z)));
+        let c = centre(&all);
+        let glazing = z1 - z0 < 0.4 * (hi.z - lo.z) && c.z > lo.z + 0.35 * (hi.z - lo.z) && c.x.abs() < 0.1 * span;
+        if !glazing {
+            for i in members {
+                paint[i] = true;
+            }
+        }
+    }
+    Fixups { lift, paint }
+}
+
 fn mesh_srf(out: &mut Vec<Vertex>, srf: &Srf, pos: &PosAtt, material: f32, refine: bool) {
     let axs = make_axis(pos);
     let wp: Vec<Point> = srf.v.iter().map(|v| conv_l2g(&v.p, &axs)).collect();
+    let fix = (material == MAT_METAL).then(|| fixups(srf));
     // (the axis's trigonometry once, not per vertex: same result)
     let wn: Vec<Point> = srf.v.iter().map(|v| rot_fast_l2g(&v.n, &axs.t)).collect();
     // skin detail (panel lines, grime) only on aircraft
@@ -173,12 +363,30 @@ fn mesh_srf(out: &mut Vec<Vertex>, srf: &Srf, pos: &PosAtt, material: f32, refin
     } else {
         0.0
     };
-    for plg in &srf.p {
+    for (pi, plg) in srf.p.iter().enumerate() {
         if plg.vt.len() < 3 {
             continue;
         }
         let face_n = rot_fast_l2g(&plg.normal, &axs.t);
-        let c = col(&plg.col);
+        let mut c = col(&plg.col);
+        let (lift, paint) = fix.as_ref().map_or((0.0, false), |f| (f.lift[pi], f.paint[pi]));
+        if paint {
+            // (just out of the glazing test, the hue kept)
+            c[0] = c[0].max(0.13);
+            c[1] = c[1].max(0.13);
+        }
+        let up = if lift > 0.0 {
+            let d = &plg.normal;
+            let l = libm::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            let wn = rot_fast_l2g(&normalize(d), &axs.t);
+            if l > 1e-12 {
+                Point::new(wn.x * lift, wn.y * lift, wn.z * lift)
+            } else {
+                Point::new(0.0, 0.0, 0.0)
+            }
+        } else {
+            Point::new(0.0, 0.0, 0.0)
+        };
         let mat = if plg.bright { MAT_UNLIT } else { material };
         let vert = |k: usize| {
             let i = plg.vt[k];
@@ -187,7 +395,7 @@ fn mesh_srf(out: &mut Vec<Vertex>, srf: &Srf, pos: &PosAtt, material: f32, refin
             let n = if srf.v[i].r { wn[i] } else { face_n };
             let l = &srf.v[i].p;
             Vertex {
-                pos: p3(&wp[i]),
+                pos: p3(&Point::new(wp[i].x + up.x, wp[i].y + up.y, wp[i].z + up.z)),
                 normal: p3(&n),
                 color: [c[0], c[1], c[2], mat],
                 local: if length > 0.0 {
@@ -821,5 +1029,33 @@ mod tests {
             "{gx},{gy} vs {sx},{sy}"
         );
         assert!(ndc[2] > 0.0 && ndc[2] < 1.0);
+    }
+
+    #[test]
+    fn blue_livery_is_paint_and_markings_sit_on_top() {
+        let fix = |name: &str| {
+            let text = crate::assets::AIRCRAFT.iter().find(|(n, _)| *n == name).unwrap().1;
+            let s = Srf::load_from_lines(&crate::assets::lines(text)).unwrap();
+            let f = work_out_fixups(&s);
+            let glass = (0..s.p.len())
+                .filter(|&i| glass_colour(&s.p[i].col) && !f.paint[i])
+                .count();
+            (
+                glass,
+                f.paint.iter().filter(|x| **x).count(),
+                f.lift.iter().filter(|x| **x > 0.0).count(),
+            )
+        };
+        // the F-86's blue stripes and the Blue Angels' airframe are paint
+        assert_eq!(fix("F86BLUE").0, 0);
+        assert!(fix("F86BLUE").1 > 40);
+        assert!(fix("ANGELS").0 == 0 && fix("ANGELS").1 > 150);
+        // canopies stay glass
+        for name in ["F16", "F15", "A6", "MRG2000", "T4BLUE", "THUNDER"] {
+            assert!(fix(name).0 >= 6, "{name}");
+        }
+        // the F-86's fin flash and wing bands lie on other polygons
+        assert!(fix("F86BLUE").2 >= 8);
+        assert_eq!(fix("SU27").2, 0);
     }
 }

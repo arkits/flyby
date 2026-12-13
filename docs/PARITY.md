@@ -112,10 +112,16 @@ and is kept outside the ported code:
   the photographs grow 3D trees (camera-facing conifer and broadleaf
   cards, `gpu/trees.rs`, `r_drawtrees`) within 2.6 km of the camera
   and below 3.5 km altitude. The terrain mesh's finest cell is 50 m.
-  The F-16, F/A-18 and Su-27 use detailed models (`assets/models/`,
-  `r_detailmodels`), fitted to the originals' bounding boxes, except when
-  they are under about 30 pixels long; the software renderer keeps the
-  originals.  Vivid aircraft paint is muted toward real finishes (cool
+  Every aircraft but the hangar uses a detailed model (`assets/models/`,
+  `r_detailmodels`), fitted to the original's bounding box, except when
+  it is under about 30 pixels long; the software renderer keeps the
+  originals.  A model is imported when its aircraft first flies.  Its
+  emissive (glTF) nozzle throats become `BRI` faces, so engine flames sit
+  in them as they do in the originals' bright nozzles.  On the original
+  models the GPU renderer lifts markings that lie coplanar on another
+  face slightly off it (no z-fighting) and keeps the glazing test for
+  blue faces of canopy size near the nose, so blue livery (F-86, Blue
+  Angels) stays paint.  Vivid aircraft paint is muted toward real finishes (cool
   colours more than warm display-team colours) and carries panel seams, uneven plate tints,
   grime streaks and exhaust soot, laid out in each model's own frame
   (`Vertex::local`). The GPU rounds short
@@ -126,7 +132,9 @@ and is kept outside the ported code:
   a long afterburner plume with shock diamonds above 85% engine output)
   and navigation lights (red and green wing tips, a white tail light,
   double-flash white strobes and a red beacon) to every aircraft, found
-  from each model's shape (`gpu/glow.rs`, `r_drawglow`).  They are small
+  from each model's shape (`gpu/glow.rs`, `r_drawglow`): a nozzle is a
+  bright rear-facing face group in the model's rear 40%, else a ring of
+  the rear body below the fin.  They are small
   by day and glow at dusk and night.  The air show's solo routines,
   which have no engine model, show a steady flame.
 * Swift and Meridian are simulator-only meshes with T4BLUE and T400
@@ -152,7 +160,9 @@ and is kept outside the ported code:
   with the turbine and adjusts the noise spectrum with engine spool in both
   the native synthesiser and WebAudio.
 * Cameras during solo displays: `cam_mode tower` (the default) is the
-  original's eye, untouched.  Other cameras set `FlyBy::eye_override`
+  original's eye, untouched.  The engine's cameras (chase, orbit, director)
+  move on simulation time, so a paused show holds its shot; looking and
+  zooming still use wall time.  Other cameras set `FlyBy::eye_override`
   (and `fov_tan`, `hide_aircraft` for the cockpit); `DrawScreen` still
   computes the original eye first, so the simulation and `rand()` sequence
   are the same whichever camera is used.

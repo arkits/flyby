@@ -29,7 +29,9 @@ def lin(c):
 MATS = {}
 
 
-def mat(name, srgb):
+def mat(name, srgb, glow=False):
+    """A material; `glow` makes it emissive (the importer draws its faces
+    bright, like the original's `BRI` nozzle faces)."""
     if name not in MATS:
         m = bpy.data.materials.new(name)
         rgba = (lin(srgb[0]), lin(srgb[1]), lin(srgb[2]), 1.0)
@@ -39,9 +41,15 @@ def mat(name, srgb):
         if bsdf:
             bsdf.inputs["Base Color"].default_value = rgba
             bsdf.inputs["Roughness"].default_value = 0.5
+            if glow:
+                bsdf.inputs["Emission Color"].default_value = rgba
+                bsdf.inputs["Emission Strength"].default_value = 1.0
         MATS[name] = m
     return MATS[name]
 
+
+# the glowing back of a nozzle's throat (emissive)
+THROAT = (210, 72, 36)
 
 # the GPU renderer treats this blue as canopy glazing
 GLASS = (7, 22, 199)
@@ -226,9 +234,10 @@ def nozzle(jet, x, z, s0, s1, r0, r1, metal=(98, 92, 86), inner=(38, 34, 32), pe
     throat = [p.vert((x + (p.v[i][0] - x) * 0.72, s1 - 0.5, z + (p.v[i][2] - z) * 0.72)) for i in lip]
     for k in range(petals):
         p.face([inner_ring[k], inner_ring[(k + 1) % petals], throat[(k + 1) % petals], throat[k]], "inner")
-    p.face(throat, "inner")
+    p.face(throat, "throat")
     jet.paints.setdefault("metal", metal)
     jet.paints.setdefault("inner", inner)
+    jet.paints.setdefault("throat", THROAT)
 
 
 def intake_mouth(jet, keys, s, paint="inner", x0=0.0, depth=0.6, seg=16):
@@ -405,7 +414,7 @@ def su27():
 def paint_face(jet, part, paint, cen, nrm):
     """Final paint for a face: undersides lighter, camouflage on top."""
     x, s, z = cen
-    if paint in ("glass", "metal", "inner", "lip"):
+    if paint in ("glass", "metal", "inner", "lip", "throat"):
         return paint
     if part.name.startswith("missile"):
         return "tip" if paint == "tip" else "mbody"
@@ -422,6 +431,31 @@ def paint_face(jet, part, paint, cen, nrm):
         v = vnoise(x * 0.35 + 7.0, s * 0.3) + 0.3 * vnoise(x, s + 4.0)
         return "dark" if v > 0.92 else "top"
     return "top"
+
+
+def despeckle(me, passes=2):
+    """Majority filter over edge neighbours: no one-face specks or
+    single-face notches in transferred paint."""
+    by_edge = {}
+    for poly in me.polygons:
+        for ek in poly.edge_keys:
+            by_edge.setdefault(ek, []).append(poly.index)
+    nbrs = [set() for _ in me.polygons]
+    for faces in by_edge.values():
+        for a in faces:
+            nbrs[a].update(f for f in faces if f != a)
+    for _ in range(passes):
+        cur = [p.material_index for p in me.polygons]
+        for poly in me.polygons:
+            ns = nbrs[poly.index]
+            if len(ns) < 3:
+                continue
+            count = {}
+            for f in ns:
+                count[cur[f]] = count.get(cur[f], 0) + 1
+            m, c = max(count.items(), key=lambda t: t[1])
+            if m != cur[poly.index] and c >= len(ns) - 1 and count.get(cur[poly.index], 0) <= 1:
+                poly.material_index = m
 
 
 def build(jet, out_dir):
@@ -451,6 +485,8 @@ def build(jet, out_dir):
                 continue
             face[layer] = kinds.index(p)
         bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+        if getattr(jet, "cuts", None):
+            jet.cuts(bm, part)
         bm.to_mesh(me)
         bm.free()
         ob = bpy.data.objects.new(part.name, me)
@@ -469,11 +505,19 @@ def build(jet, out_dir):
             c = poly.center
             n = poly.normal
             raw = kinds[layer_data[k].value]
-            name = paint_face(jet, part, raw, (c.x, c.y + jet.length / 2, c.z), (n.x, n.y, n.z))
+            painter = getattr(jet, "painter", None) or paint_face
+            name = painter(jet, part, raw, (c.x, c.y + jet.length / 2, c.z), (n.x, n.y, n.z))
+            if isinstance(name, tuple):
+                # a colour of its own (taken from the original model)
+                rgb = name
+                name = "c%02x%02x%02x" % rgb
+                paints[name] = rgb
             if name not in slots:
                 slots.append(name)
-                me.materials.append(mat(f"{jet.name}_{name}", paints[name]))
+                me.materials.append(mat(f"{jet.name}_{name}", paints[name], glow=name == "throat"))
             poly.material_index = slots.index(name)
+        if getattr(jet, "despeckle", False) and not part.name.startswith(("missile", "canopy", "nozzle", "mouth")):
+            despeckle(me)
         if part.smooth:
             me.shade_smooth()
             me.set_sharp_from_angle(angle=math.radians(part.sharp))

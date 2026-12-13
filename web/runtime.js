@@ -72,15 +72,20 @@ async function loadAerialPhotos(app) {
 // The detailed aircraft (web/models/, from assets/models), fetched in
 // parallel; each is imported only once it flies.
 async function loadDetailModels(app) {
-  for (const name of ["F16", "F18", "SU27"]) {
-    try {
-      const r = await fetch(new URL("models/" + name + ".glb", import.meta.url));
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      app.add_detail_model(name, new Uint8Array(await r.arrayBuffer()));
-    } catch (e) {
-      console.warn("FLYBY2: no detailed " + name + ":", e);
-    }
-  }
+  const names = app.detail_models();
+  const got = await Promise.all(
+    names.map(async (name) => {
+      try {
+        const r = await fetch(new URL("models/" + name + ".glb", import.meta.url));
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return [name, new Uint8Array(await r.arrayBuffer())];
+      } catch (e) {
+        console.warn("FLYBY2: no detailed " + name + ":", e);
+        return null;
+      }
+    }),
+  );
+  for (const g of got) if (g) app.add_detail_model(g[0], g[1]);
 }
 
 export async function start({ canvas, width, height, ratio, query, savedConfig, offscreen, post, freshCanvas }) {

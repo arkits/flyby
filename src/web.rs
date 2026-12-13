@@ -169,6 +169,11 @@ impl WebApp {
         self.engine.add_detail_model(name, bytes);
     }
 
+    /// The names of the detailed aircraft the page should fetch.
+    pub fn detail_models(&self) -> Vec<String> {
+        crate::engine::model::DETAIL.iter().map(|s| s.to_string()).collect()
+    }
+
     /// Aerial photograph `layer` (0 near, 1 far, 2 close; `assets/terrain/`), decoded
     /// by the page to `side`-square RGBA.  They are fetched after start-up so
     /// the download stays small; the terrain shows flat colour until then.

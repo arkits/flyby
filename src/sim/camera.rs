@@ -152,24 +152,36 @@ impl Rig {
     }
 
     /// The camera for this frame.  `tower` is the fixed observer position
-    /// and its field of view (`None` = auto telephoto).  `dt` is wall time.
-    pub fn update(&mut self, mode: Mode, t: &Target, tower: (V3, Option<f64>), dt: f64, inp: &Input) -> View {
+    /// and its field of view (`None` = auto telephoto).  `dt` is wall time,
+    /// used only for moves the user makes; `sim_dt` (zero while paused)
+    /// drives everything automatic, so a pause freezes the shot: the
+    /// director does not cut, the chase lag and orbit drift stop.
+    pub fn update(
+        &mut self,
+        mode: Mode,
+        t: &Target,
+        tower: (V3, Option<f64>),
+        dt: f64,
+        sim_dt: f64,
+        inp: &Input,
+    ) -> View {
         let dt = dt.clamp(0.0, 0.25);
+        let sim_dt = sim_dt.clamp(0.0, 0.25);
         if mode != Mode::Free {
             self.free = None;
         }
         let v = match mode {
             Mode::Tower => self.tower(t, tower, inp),
-            Mode::Chase => self.chase(t, dt),
+            Mode::Chase => self.chase(t, sim_dt),
             Mode::Cockpit => View {
                 pos: t.pos + t.att.to_world(v3(0.0, t.size * 0.12, t.size * 0.42)),
                 att: t.att,
                 fov: 75.0,
                 hide_target: true,
             },
-            Mode::Orbit => self.orbit(t, dt, inp, true),
+            Mode::Orbit => self.orbit(t, dt, sim_dt, inp, true),
             Mode::Free => self.free_cam(t, dt, inp),
-            Mode::Director => self.director(t, tower, dt, inp),
+            Mode::Director => self.director(t, tower, sim_dt, inp),
         };
         self.last = Some(v);
         v
@@ -201,7 +213,7 @@ impl Rig {
         look_at(pos, aim, up, 62.0)
     }
 
-    fn orbit(&mut self, t: &Target, dt: f64, inp: &Input, auto: bool) -> View {
+    fn orbit(&mut self, t: &Target, dt: f64, sim_dt: f64, inp: &Input, auto: bool) -> View {
         if self.orbit_dist <= 0.0 {
             self.orbit_dist = t.size * 4.5 + 18.0;
         }
@@ -216,7 +228,7 @@ impl Rig {
             self.orbit_dist = (self.orbit_dist * libm::pow(1.12, inp.zoom)).clamp(t.size * 1.2 + 2.0, 3000.0);
         }
         if auto && self.idle > 3.0 {
-            self.orbit_yaw += 0.18 * dt;
+            self.orbit_yaw += 0.18 * sim_dt;
         }
         let (cy, sy) = (libm::cos(self.orbit_yaw), libm::sin(self.orbit_yaw));
         let (cp, sp) = (libm::cos(self.orbit_pitch), libm::sin(self.orbit_pitch));
@@ -269,7 +281,7 @@ impl Rig {
         match self.shot {
             Shot::Tower => self.tower(t, (tower.0, None), inp),
             Shot::Chase => self.chase(t, dt),
-            Shot::Orbit => self.orbit(t, dt, &Input::default(), true),
+            Shot::Orbit => self.orbit(t, dt, dt, &Input::default(), true),
             Shot::Wing => {
                 let off = v3(self.side * (t.size * 2.6 + 4.0), t.size * 0.35, t.size * 0.9);
                 let pos = t.pos + t.att.to_world(off);
@@ -351,7 +363,14 @@ mod tests {
         for m in 0..MODES.len() {
             let mode = Mode::from_index(m);
             for _ in 0..200 {
-                let v = rig.update(mode, &t, (v3(300.0, 3.0, 0.0), None), 1.0 / 60.0, &Input::default());
+                let v = rig.update(
+                    mode,
+                    &t,
+                    (v3(300.0, 3.0, 0.0), None),
+                    1.0 / 60.0,
+                    1.0 / 60.0,
+                    &Input::default(),
+                );
                 assert!(v.pos.is_finite() && v.fov > 1.0 && v.fov < 120.0);
                 if mode != Mode::Free && mode != Mode::Cockpit {
                     let to = (t.pos - v.pos).norm();
@@ -373,10 +392,42 @@ mod tests {
                 &t,
                 (v3(300.0, 3.0, 0.0), None),
                 1.0 / 60.0,
+                1.0 / 60.0,
                 &Input::default(),
             );
             names.insert(rig.shot_name());
         }
         assert!(names.len() >= 4, "{names:?}");
+    }
+
+    #[test]
+    fn a_paused_director_holds_its_shot() {
+        for m in ["director", "orbit", "chase"] {
+            let mode = Mode::from_index(MODES.iter().position(|x| *x == m).unwrap());
+            let mut rig = Rig::new(5);
+            let t = target();
+            let first = rig.update(
+                mode,
+                &t,
+                (v3(300.0, 3.0, 0.0), None),
+                1.0 / 60.0,
+                1.0 / 60.0,
+                &Input::default(),
+            );
+            let shot = rig.shot_name();
+            // a minute of wall time with the simulation clock stopped
+            for _ in 0..3600 {
+                let v = rig.update(
+                    mode,
+                    &t,
+                    (v3(300.0, 3.0, 0.0), None),
+                    1.0 / 60.0,
+                    0.0,
+                    &Input::default(),
+                );
+                assert_eq!(rig.shot_name(), shot, "{m}");
+                assert!((v.pos - first.pos).len() < 1e-6, "{m} camera moved while paused");
+            }
+        }
     }
 }

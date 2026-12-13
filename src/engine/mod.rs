@@ -1076,9 +1076,20 @@ impl Engine {
                 self.add_detail_model(&name, bytes);
             }
         }
-        let fresh = want && !self.detail_src.is_empty();
-        if fresh {
-            for (i, bytes) in std::mem::take(&mut self.detail_src) {
+        // Importing a model takes tens of milliseconds (more on the web),
+        // so a model is imported only once an aircraft on show uses it.
+        let mut fresh = false;
+        if want && !self.detail_src.is_empty() {
+            let mut used = vec![self.fb.current_aircraft()];
+            if let Some(w) = &self.game.world {
+                used.extend(w.planes.iter().map(|p| p.model));
+            }
+            let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.detail_src)
+                .into_iter()
+                .partition(|d| used.contains(&d.0));
+            self.detail_src = later;
+            for (i, bytes) in now {
+                fresh = true;
                 let Some(orig) =
                     crate::impulse::srf::Srf::load_from_lines(&crate::assets::lines(crate::assets::AIRCRAFT[i].1))
                 else {

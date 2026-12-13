@@ -5,7 +5,8 @@
 //!
 //! The meshes of the default scene are flattened with their node
 //! transforms into triangles, coloured from each material's base colour
-//! (times any vertex colours), welded by position (and by normal where
+//! (times any vertex colours; an emissive material's faces are drawn
+//! bright, like the original's `BRI` nozzles), welded by position (and by normal where
 //! the file has normals, so its sharp edges stay sharp), mirrored into Blue
 //! Impulse's left-handed axes (glTF: +X is the model's left, +Z its nose),
 //! scaled and centred onto the bounding box of the model they replace, and
@@ -75,7 +76,8 @@ fn srgb(c: f32) -> u32 {
 }
 
 /// Corner positions, an sRGB colour and the corners' normals.
-type Tri = ([[f64; 3]; 3], [u32; 3], [[f32; 3]; 3]);
+/// (corners, sRGB colour, corner normals, emissive: drawn bright)
+type Tri = ([[f64; 3]; 3], [u32; 3], [[f32; 3]; 3], bool);
 
 /// Read a glTF / GLB file.  `load_uri` fetches an external buffer named
 /// by a relative URI (None: only embedded data).  The result is fitted to
@@ -143,6 +145,7 @@ pub fn import(
             });
             let cols: Option<Vec<[f32; 4]>> = reader.read_colors(0).map(|c| c.into_rgba_f32().collect());
             let base = prim.material().pbr_metallic_roughness().base_color_factor();
+            let bright = prim.material().emissive_factor().iter().any(|&e| e > 0.0);
             let idx: Vec<u32> = match reader.read_indices() {
                 Some(i) => i.into_u32().collect(),
                 None => (0..pos.len() as u32).collect(),
@@ -159,7 +162,7 @@ pub fn import(
                     }
                 }
                 let n = k.map(|i| nrm.as_ref().and_then(|n| n.get(i).copied()).unwrap_or([0.0; 3]));
-                tris.push(([pos[k[0]], pos[k[1]], pos[k[2]]], c.map(srgb), n));
+                tris.push(([pos[k[0]], pos[k[1]], pos[k[2]]], c.map(srgb), n, bright));
             }
         }
         if tris.len() > MAX_TRIANGLES {
@@ -217,7 +220,7 @@ pub fn import(
         })
     };
     let mut faces = Vec::new();
-    for (p, c, n) in &tris {
+    for (p, c, n, bright) in &tris {
         let k = [id(p[0], n[0]), id(p[1], n[1]), id(p[2], n[2])];
         if k[0] == k[1] || k[1] == k[2] || k[0] == k[2] {
             continue;
@@ -237,13 +240,13 @@ pub fn import(
         }
         let cen = [0, 1, 2].map(|i| (p[0][i] + p[1][i] + p[2][i]) / 3.0);
         // the mirror turned the winding around: the outward normal is -n
-        faces.push((k, [-n[0] / l, -n[1] / l, -n[2] / l], cen, *c));
+        faces.push((k, [-n[0] / l, -n[1] / l, -n[2] / l], cen, *c, *bright));
     }
     let mut text = vec!["SURF".to_string()];
     for v in &verts {
         text.push(format!("VER {:.5} {:.5} {:.5} R", v[0], v[1], v[2]));
     }
-    for (k, n, cen, c) in &faces {
+    for (k, n, cen, c, bright) in &faces {
         let c15 = ((c[1] * 31 / 255) << 10) | ((c[0] * 31 / 255) << 5) | (c[2] * 31 / 255);
         text.push("FAC".into());
         text.push(format!("COL {c15}"));
@@ -252,6 +255,9 @@ pub fn import(
             cen[0], cen[1], cen[2], n[0], n[1], n[2]
         ));
         text.push(format!("VER {} {} {}", k[0], k[1], k[2]));
+        if *bright {
+            text.push("BRI".into());
+        }
         text.push("END".into());
     }
     text.push("END".into());
@@ -262,8 +268,12 @@ pub fn import(
     })
 }
 
-/// The detailed aircraft in `assets/models/` (`tools/models/jets.py`).
-pub const DETAIL: [&str; 3] = ["F16", "F18", "SU27"];
+/// The detailed aircraft in `assets/models/`: every aircraft but the
+/// hangar (`tools/models/jets.py` and `tools/models/fleet.py`).
+pub const DETAIL: [&str; 24] = [
+    "A6", "ANGELS", "AV8B", "EA6B", "F1", "F117A", "F14SPRD", "F14SWBK", "F15", "F16", "F18", "F86BLUE", "MIG21",
+    "MIG23SPD", "MIG23WBK", "MRG2000", "SU27", "T2BLUE", "T400", "T4BLUE", "THUNDER", "TU160SPD", "TU160WBK", "VIGGEN",
+];
 
 /// Read the detailed models from `assets/models/` beside the executable,
 /// two levels up from it, in the working directory, `$FLYBY_ASSETS` or

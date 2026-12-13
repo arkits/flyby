@@ -727,15 +727,15 @@ impl Engine {
         let ci = self.camera_input(input, wall_dt);
         let cam = CamMode::from_index(self.get("cam_mode") as usize);
         let fov_override = self.get("cam_fov");
-        if self.game.world.is_none() {
-            self.classic_camera(cam, &ci, wall_dt, fov_override);
-            return false;
-        }
         let sim_ms = self.sim.at((self.now)());
         let dt = match self.game.last_sim_ms.replace(sim_ms) {
             Some(prev) => ((sim_ms - prev) / 1000.0).max(0.0),
             None => 0.0,
         };
+        if self.game.world.is_none() {
+            self.classic_camera(cam, &ci, wall_dt, dt, fov_override);
+            return false;
+        }
         let w = self.game.world.as_mut().unwrap();
         w.input = controls;
         w.advance(dt);
@@ -778,7 +778,7 @@ impl Engine {
             att,
             size,
         };
-        let mut view = self.game.rig.update(cam, &target, (CROWD, None), wall_dt, &ci);
+        let mut view = self.game.rig.update(cam, &target, (CROWD, None), wall_dt, dt, &ci);
         if fov_override > 0.0 {
             view.fov = fov_override;
         }
@@ -851,7 +851,7 @@ impl Engine {
 
     /// Engine cameras over the original show (Classic mode).  The tower
     /// camera is the original's own view, untouched.
-    fn classic_camera(&mut self, cam: CamMode, ci: &camera::Input, wall_dt: f64, fov_override: f64) {
+    fn classic_camera(&mut self, cam: CamMode, ci: &camera::Input, wall_dt: f64, sim_dt: f64, fov_override: f64) {
         let pose = self.fb.pose().map(|(pa, m)| (pa, model_size(m)));
         let Some((pa, size)) = pose else {
             self.fb.eye_override = None;
@@ -903,7 +903,7 @@ impl Engine {
             size,
         };
         let tower = V3::from_pt(&self.fb.eye().p);
-        let mut view = self.game.rig.update(cam, &target, (tower, None), wall_dt, ci);
+        let mut view = self.game.rig.update(cam, &target, (tower, None), wall_dt, sim_dt, ci);
         if fov_override > 0.0 {
             view.fov = fov_override;
         }

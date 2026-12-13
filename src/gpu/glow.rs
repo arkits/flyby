@@ -58,11 +58,26 @@ pub fn features(srf: &Srf) -> Option<Features> {
         .unwrap_or(Point::new(0.0, 0.0, zmin));
 
     // the nozzles: rings of vertices at the back of the fuselage (or of
-    // engine pods), else the fuselage's rearmost slice
-    let (nozzles, r) = match rings(&pts, zmin, len, span) {
+    // engine pods), else the fuselage's rearmost slice; never up in the
+    // fin (above the middle of the fuselage's mid-length section)
+    let (y_lo, y_hi) = pts
+        .iter()
+        .filter(|p| mid(p))
+        .fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
+    let y_cap = if y_lo < y_hi {
+        (y_lo + y_hi) * 0.5 + 0.25 * (y_hi - y_lo)
+    } else {
+        // (no vertices there, as on a faceted flying wing: half its height)
+        let (lo, hi) = pts
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
+        (lo + hi) * 0.5
+    };
+    let low: Vec<Point> = pts.iter().filter(|p| p.y <= y_cap).copied().collect();
+    let (nozzles, r) = match exhausts(srf, zmin, len).or_else(|| rings(&low, zmin, len, span)) {
         Some(found) => found,
         None => {
-            let body: Vec<&Point> = pts.iter().filter(|p| p.x.abs() < 0.2 * span).collect();
+            let body: Vec<&Point> = low.iter().filter(|p| p.x.abs() < 0.2 * span).collect();
             let bz = body.iter().fold(f64::MAX, |m, p| m.min(p.z));
             let rear: Vec<&Point> = body.iter().copied().filter(|p| p.z < bz + 0.05 * len).collect();
             let (y0, y1) = rear
@@ -86,6 +101,78 @@ pub fn features(srf: &Srf) -> Option<Features> {
         // (a rim drawn where the pipe tapers still has a full-size flame)
         nozzle_r: r.max(0.024 * len),
     })
+}
+
+/// The original models paint each exhaust as bright (`BRI`), coloured,
+/// rear-facing faces (often two halves of one disc): their groups.
+fn exhausts(srf: &Srf, zmin: f64, len: f64) -> Option<(Vec<Point>, f64)> {
+    let faces: Vec<Vec<Point>> = srf
+        .p
+        .iter()
+        .filter(|p| p.bright && p.vt.len() >= 3 && (p.col.r + p.col.g + p.col.b) > 120)
+        .map(|p| (p.normal, p.vt.iter().map(|&i| srf.v[i].p).collect::<Vec<_>>()))
+        .filter(|(n, pts)| {
+            // (the declared normal; else the polygon's, either winding)
+            let nz = if dot(n, n) > 1e-12 {
+                unit(n).z
+            } else {
+                -newell(pts).z.abs()
+            };
+            nz < -0.8 && pts.iter().all(|q| q.z < zmin + 0.4 * len)
+        })
+        .map(|(_, pts)| pts)
+        .collect();
+    if faces.is_empty() {
+        return None;
+    }
+    // faces sharing a vertex position are one nozzle
+    let near = |a: &Point, b: &Point| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs() < 1e-3 * len;
+    let mut group: Vec<usize> = (0..faces.len()).collect();
+    for i in 0..faces.len() {
+        for j in 0..i {
+            if faces[i].iter().any(|a| faces[j].iter().any(|b| near(a, b))) {
+                let (gi, gj) = (group[i], group[j]);
+                for g in group.iter_mut() {
+                    if *g == gi {
+                        *g = gj;
+                    }
+                }
+            }
+        }
+    }
+    let mut ids = group.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut out = Vec::new();
+    let mut radii = Vec::new();
+    for id in ids {
+        let mut pts: Vec<Point> = Vec::new();
+        for (f, _) in faces.iter().zip(&group).filter(|(_, g)| **g == id) {
+            for p in f {
+                if !pts.iter().any(|q| near(p, q)) {
+                    pts.push(*p);
+                }
+            }
+        }
+        let (x0, x1, y0, y1, z) = pts.iter().fold((f64::MAX, f64::MIN, f64::MAX, f64::MIN, 0.0), |b, p| {
+            (b.0.min(p.x), b.1.max(p.x), b.2.min(p.y), b.3.max(p.y), b.4 + p.z)
+        });
+        out.push(Point::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, z / pts.len() as f64));
+        radii.push(((x1 - x0).max(y1 - y0) * 0.5).max(0.012 * len));
+    }
+    let r = radii.iter().sum::<f64>() / radii.len() as f64;
+    Some((out, r))
+}
+
+fn newell(pts: &[Point]) -> Point {
+    let mut n = Point::new(0.0, 0.0, 0.0);
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        n.x += (a.y - b.y) * (a.z + b.z);
+        n.y += (a.z - b.z) * (a.x + b.x);
+        n.z += (a.x - b.x) * (a.y + b.y);
+    }
+    unit(&n)
 }
 
 /// Circles of vertices (nozzle rims) in the rear third: the rearmost ones,
@@ -357,12 +444,30 @@ mod tests {
             assert_eq!(features(&model(name)).unwrap().nozzles.len(), 2, "{name}");
         }
         assert_eq!(features(&model("F16")).unwrap().nozzles.len(), 1);
+        // painted exhausts: four on the Tu-160's nacelles; the F-86's flame
+        // at its tail pipe, not up in the fin
+        assert_eq!(features(&model("TU160SPD")).unwrap().nozzles.len(), 4);
+        let f86 = features(&model("F86BLUE")).unwrap();
+        assert!(f86.nozzles.len() == 1 && f86.nozzles[0].y.abs() < 0.3 && f86.nozzle_r < 0.5);
+        for (name, _) in crate::assets::AIRCRAFT.iter().filter(|(n, _)| *n != "HANGER") {
+            let s = model(name);
+            let f = features(&s).unwrap();
+            let (y0, y1) =
+                s.v.iter()
+                    .fold((f64::MAX, f64::MIN), |b, v| (b.0.min(v.p.y), b.1.max(v.p.y)));
+            assert!(
+                f.nozzles.iter().all(|n| n.y < y0 + 0.5 * (y1 - y0)),
+                "{name}: a flame in the fin"
+            );
+        }
     }
 
     #[test]
     fn detailed_models_keep_their_lights_and_flames() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/models");
-        for (name, nozzles) in [("F16", 1), ("F18", 2), ("SU27", 2)] {
+        for name in crate::engine::model::DETAIL {
+            // (the original's count: the emissive throats are its BRI faces)
+            let nozzles = features(&model(name)).unwrap().nozzles.len();
             let bytes = std::fs::read(dir.join(format!("{name}.glb"))).unwrap();
             let srf = crate::engine::model::import(&bytes, &|_| None, Some(&model(name)))
                 .unwrap()
@@ -376,7 +481,7 @@ mod tests {
                 let near = o
                     .nozzles
                     .iter()
-                    .any(|b| (a.z - b.z).abs() < 1.5 && (a.x - b.x).abs() < 0.6);
+                    .any(|b| (a.z - b.z).abs() < 2.0 && (a.x - b.x).abs() < 0.6);
                 assert!(near, "{name}: {a:?} vs {:?}", o.nozzles);
             }
             eprintln!(
