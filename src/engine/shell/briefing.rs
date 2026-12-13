@@ -46,189 +46,244 @@ const START_HINTS: &[&str] = &[
     "4 km out on final, on the glide path: land on the main runway.",
     "Low up the valley, heading for the Grand Teton.",
 ];
+/// A few lines about each aircraft, for the showroom.
+fn aircraft_blurb(name: &str) -> &'static str {
+    match name {
+        "random" => "Leave it to chance: a different aircraft is rolled out of the hangar for every flight.",
+        "A6" => "A subsonic, all-weather carrier bomber with side-by-side seats. Heavy and steady rather than nimble.",
+        "ANGELS" => "The Hornet in display-team blue and gold, tuned for tight formation work and crisp rolls.",
+        "AV8B" => "The jump jet: a small, thrust-vectoring attack aircraft. Slow for a jet, but light on its feet.",
+        "EA6B" => "A stretched Intruder packed with jamming gear and four seats. Big, slow and very stable.",
+        "F1" => "A compact twin-engine support fighter with short wings: quick in a straight line, wide in a turn.",
+        "F117A" => "Faceted for stealth, not speed. Draggy and reluctant to turn; fly it gently and plan ahead.",
+        "F14SPRD" => "A heavy twin-tail interceptor with its swing wings forward: plenty of lift for slow flight.",
+        "F14SWBK" => "The Tomcat with its wings swept back for the dash: fast and stable, less eager to turn.",
+        "F15" => "A big, powerful air-superiority fighter. Thrust to spare: it climbs like a rocket.",
+        "F16" => "The light, agile fighter: a blended body, a bubble canopy and a quick roll. Easy to love.",
+        "F18" => "A twin-engine carrier fighter with big leading-edge extensions: it keeps its nose up at slow speed.",
+        "F86BLUE" => {
+            "A classic swept-wing jet in display-team blue. Light and graceful, best below the speed of sound."
+        }
+        "MIG21" => "A slim delta interceptor: fast, simple and light, at its best going straight and level.",
+        "MIG23SPD" => "A variable-sweep fighter with its wings spread for take-off, landing and slow turns.",
+        "MIG23WBK" => "The MiG-23 swept back for speed: a dart at low level, wide in the turns.",
+        "MRG2000" => "A tailless delta with fly-by-wire: a high roll rate and a big wing for hard turns.",
+        "SU27" => "A long-range heavy fighter with a huge wing and twin engines: powerful and surprisingly agile.",
+        "T2BLUE" => "A supersonic trainer in display-team colours, a small twin-engine jet with a quick roll.",
+        "T400" => "A business-jet trainer for navigation and tanker crews: smooth, stable and forgiving.",
+        "T4BLUE" => "A nimble subsonic trainer flown by a display team: light, tight-turning and easy to fly.",
+        "THUNDER" => "The F-16 in display-team red, white and blue: agile and quick to roll.",
+        "TU160SPD" => "A huge swing-wing bomber with its wings spread wide. Ponderous, but it climbs well when light.",
+        "TU160WBK" => "The bomber swept back for its dash: very fast in a straight line, slow to change its mind.",
+        "VIGGEN" => "A canard delta built to fly from roads: strong short-field manners and a fast dash.",
+        "Swift" => "A single-engine jet trainer built for this simulator: light, honest and easy to fly.",
+        "Meridian" => "A twin-engine jet trainer built for this simulator: smooth, stable and roomy.",
+        _ => "",
+    }
+}
+
 const WEATHER_NAMES: &[&str] = &["Dynamic", "Clear", "Scattered", "Overcast", "Rain", "Fog"];
 
 impl Shell {
+    /// The aircraft chosen on the open briefing (a `sim_aircraft` index).
+    pub(crate) fn briefing_aircraft(&self) -> Option<usize> {
+        self.briefing.as_ref().map(|o| o.get("sim_aircraft") as usize)
+    }
+
     /// Open the briefing (from the main menu's FREE FLIGHT).
     pub(crate) fn open_briefing(&mut self, mut o: OptionsDialog) {
-        // start with the chosen aircraft in view
-        o.scroll = ((o.get("sim_aircraft") as f32 - 3.0) * BRIEF_ROW).max(0.0);
+        o.tab = 0;
+        o.scroll = ((o.get("sim_aircraft") as f32 - 4.0) * LIST_ROW).max(0.0);
         self.briefing = Some(o);
+        self.briefing_keys.clear();
     }
 
     pub(super) fn draw_briefing(&mut self, ui: &mut Ui, e: &Engine, cmds: &mut Vec<String>) {
         let Some(mut o) = self.briefing.take() else { return };
         let (w, h) = ui.c.size();
-        ui.c.fill(Rect::new(0.0, 0.0, w, h), INK.with_alpha(215));
-        let pw = (w - 32.0).min(900.0);
-        let ph = (h - 32.0).min(560.0);
-        let r = Rect::new(((w - pw) / 2.0).round(), ((h - ph) / 2.0).round(), pw, ph);
-        ui.c.fill(r, PAGE_BG);
-        ui.c.outline(r, ORANGE);
+        let showroom = e.gpu_mode();
+        let n = AIRCRAFT_CHOICES.len();
 
-        // header
-        let head = Rect::new(r.x, r.y, r.w, 40.0);
-        ui.c.fill(head, ORANGE);
-        let jw = ui.c.text(r.x + 14.0, r.y + 9.0, "飛行設定", Face::Mincho, 19.0, INK);
-        ui.c.text(
-            r.x + 28.0 + jw,
-            r.y + 8.0,
-            "FREE FLIGHT BRIEFING",
-            Face::Bold,
-            21.0,
-            INK,
-        );
-        ui.stripes(Rect::new(r.right() - 160.0, r.y + 9.0, 144.0, 22.0), INK);
-
-        let body = Rect::new(r.x + 18.0, head.bottom() + 16.0, r.w - 36.0, r.h - 40.0 - 16.0 - 64.0);
-        let lw = (body.w * 0.4).round().clamp(220.0, 340.0);
-
-        // aircraft list
-        let lg = Rect::new(body.x, body.y, lw, body.h);
-        group(ui, lg, "Aircraft");
-        let list = Rect::new(lg.x + 10.0, lg.y + 22.0, lg.w - 20.0 - 16.0, lg.h - 32.0);
-        ui.sunken(list, Rgba(20, 14, 14, 255));
-        let inner = list.inset(1.0);
-        let content = AIRCRAFT_CHOICES.len() as f32 * BRIEF_ROW;
-        let p = ui.s.ptr;
-        if inner.contains(p.pos) && p.wheel != 0.0 {
-            o.scroll += p.wheel * BRIEF_ROW * 2.0;
+        // keys: Up / Down pick, Tab switches pages, Enter flies
+        let mut go = false;
+        for vk in std::mem::take(&mut self.briefing_keys) {
+            let cur = o.get("sim_aircraft") as usize;
+            match vk {
+                0x26 if o.tab == 0 => o.set("sim_aircraft", ((cur + n - 1) % n) as f64),
+                0x28 if o.tab == 0 => o.set("sim_aircraft", ((cur + 1) % n) as f64),
+                0x09 | 0x51 | 0x45 => o.tab = 1 - o.tab.min(1),
+                0x0D => go = true,
+                _ => {}
+            }
         }
-        ui.scrollbar(
-            id("brief-sb"),
-            Rect::new(list.right() + 2.0, list.y, 14.0, list.h),
-            content,
-            inner.h,
-            &mut o.scroll,
+
+        // backdrop: the hangar (GPU), else a dark screen; shade the edges
+        // so the text reads over it
+        if showroom {
+            ui.c.gradient_h(Rect::new(0.0, 0.0, 460.0, h), INK.with_alpha(215), INK.with_alpha(0));
+            ui.c.gradient_h(
+                Rect::new(w - 440.0, 0.0, 440.0, h),
+                INK.with_alpha(0),
+                INK.with_alpha(200),
+            );
+            ui.c.gradient_v(
+                Rect::new(0.0, h - 150.0, w, 150.0),
+                INK.with_alpha(0),
+                INK.with_alpha(225),
+            );
+        } else {
+            ui.c.fill(Rect::new(0.0, 0.0, w, h), INK.with_alpha(235));
+        }
+
+        // title and page tabs
+        let x = 34.0;
+        let top = 28.0;
+        let tag = Rect::new(x, top, 104.0, 22.0);
+        ui.c.fill(tag, ORANGE);
+        ui.text_in(tag, 6.0, "飛行設定", Face::Mincho, 15.0, INK);
+        ui.stripes(
+            Rect::new(tag.right() + 6.0, top + 3.0, 60.0, 16.0),
+            ORANGE.with_alpha(200),
         );
-        let chosen = o.get("sim_aircraft") as usize;
-        ui.c.set_clip(Some(inner));
+        let title = if o.tab == 0 { "SELECT AIRCRAFT" } else { "FLIGHT SETUP" };
+        ui.c.text(x - 2.0, top + 24.0, title, Face::Display, 46.0, OFF_WHITE);
+        let mut tx = x;
+        let ty = top + 80.0;
+        for (i, name) in ["AIRCRAFT", "FLIGHT"].iter().enumerate() {
+            let tw = ui.c.measure(name, Face::Bold, 15.0);
+            let r = Rect::new(tx - 4.0, ty - 2.0, tw + 8.0, 24.0);
+            let (hover, clicked) = ui.interact(id("brief-tab").wrapping_add(i as u64), r);
+            let on = o.tab == i;
+            let col = if on {
+                ORANGE
+            } else if hover {
+                OFF_WHITE
+            } else {
+                DULL_WHITE
+            };
+            ui.c.text(tx, ty, name, Face::Bold, 15.0, col);
+            if on {
+                ui.c.fill(Rect::new(tx, ty + 20.0, tw, 2.0), ORANGE);
+            }
+            if clicked {
+                o.tab = i;
+            }
+            tx += tw + 22.0;
+        }
+        keycap(ui, tx - 6.0, ty - 1.0, "TAB");
+
+        // the aircraft list
+        let chosen = (o.get("sim_aircraft") as usize).min(n - 1);
+        let list = Rect::new(x - 10.0, ty + 40.0, 330.0, (h - ty - 40.0 - 170.0).max(LIST_ROW * 4.0));
+        let content = n as f32 * LIST_ROW;
+        let max_scroll = (content - list.h).max(0.0);
+        let p = ui.s.ptr;
+        if list.contains(p.pos) && p.wheel != 0.0 {
+            o.scroll += p.wheel * LIST_ROW * 2.0;
+        }
+        // keep the chosen row in view
+        let row_y = chosen as f32 * LIST_ROW;
+        if row_y < o.scroll {
+            o.scroll = row_y;
+        } else if row_y + LIST_ROW > o.scroll + list.h {
+            o.scroll = row_y + LIST_ROW - list.h;
+        }
+        o.scroll = o.scroll.clamp(0.0, max_scroll);
+        ui.c.vline(list.x, list.y, list.h, ORANGE.with_alpha(90));
+        if max_scroll > 0.0 {
+            let th = list.h * list.h / content;
+            let ty = list.y + (list.h - th) * o.scroll / max_scroll;
+            ui.c.fill(Rect::new(list.x - 1.0, ty, 3.0, th), ORANGE);
+        }
+        ui.c.set_clip(Some(list));
         for (i, name) in AIRCRAFT_CHOICES.iter().enumerate() {
-            let y = inner.y + i as f32 * BRIEF_ROW - o.scroll;
-            if y + BRIEF_ROW < inner.y || y > inner.bottom() {
+            let y = list.y + i as f32 * LIST_ROW - o.scroll;
+            if y + LIST_ROW < list.y || y > list.bottom() {
                 continue;
             }
-            let rr = Rect::new(inner.x, y, inner.w, BRIEF_ROW);
-            let (hover, clicked) = if inner.contains(p.pos) {
+            let rr = Rect::new(list.x + 8.0, y, list.w - 8.0, LIST_ROW);
+            let (hover, clicked) = if list.contains(p.pos) {
                 ui.interact(id(name), rr)
             } else {
                 (false, false)
             };
             let sel = i == chosen;
             if sel {
-                ui.c.fill(rr, SELECTION);
+                let a = ui.s.anim(id("brief-sel"), true, 8.0);
+                ui.c.gradient_h(rr, ORANGE.with_alpha((200.0 * a) as u8), ORANGE.with_alpha(0));
+                ui.c.fill(Rect::new(list.x - 2.0, y + 3.0, 5.0, LIST_ROW - 6.0), WHITE);
             } else if hover {
-                ui.c.fill(rr, Rgba(255, 255, 255, 16));
+                ui.c.gradient_h(rr, Rgba(255, 255, 255, 30), Rgba(255, 255, 255, 0));
             }
-            let (title, sub) = aircraft_label(name);
-            let (tc, sc) = if sel { (INK, INK) } else { (OFF_WHITE, DULL_WHITE) };
-            ui.c.text(rr.x + 10.0, rr.y + 3.0, title, Face::Bold, 15.0, tc);
-            ui.c.text(rr.x + 10.0, rr.y + 20.0, sub, Face::Regular, 11.5, sc);
+            let (title, _) = aircraft_label(name);
+            let col = if sel {
+                WHITE
+            } else if hover {
+                OFF_WHITE
+            } else {
+                DULL_WHITE
+            };
+            let lh = ui.c.line_height(Face::Bold, 18.0);
+            let tw =
+                ui.c.text(rr.x + 12.0, y + (LIST_ROW - lh) / 2.0, title, Face::Bold, 18.0, col);
+            if let Some(tag) = variant(name) {
+                let th = ui.c.line_height(Face::Mono, 12.0);
+                let c = if sel { INK } else { ORANGE.with_alpha(200) };
+                ui.c.text(rr.x + 22.0 + tw, y + (LIST_ROW - th) / 2.0, tag, Face::Mono, 12.0, c);
+            }
             if clicked {
                 o.set("sim_aircraft", i as f64);
             }
         }
         ui.c.set_clip(None);
 
-        // the settings column
-        let cx = body.x + lw + 18.0;
-        let cw = body.right() - cx;
-        let mut y = body.y;
-
-        let g = Rect::new(cx, y, cw, 86.0);
-        group(ui, g, "Start position");
-        let start = (o.get("sim_start") as usize).min(START_POSITIONS.len() - 1);
-        if let Some(i) = ui.segmented(
-            id("brief-start"),
-            Rect::new(g.x + 14.0, g.y + 24.0, g.w - 28.0, 28.0),
-            START_NAMES,
-            Some(start),
-            true,
-        ) {
-            o.set("sim_start", i as f64);
-        }
-        ui.text(g.x + 14.0, g.y + 60.0, START_HINTS[start], FONT_SMALL, DULL_WHITE);
-        y = g.bottom() + 12.0;
-
-        let g = Rect::new(cx, y, cw, 104.0);
-        group(ui, g, "Weather and time");
-        let weather = o.get("env_weather") as usize;
-        if let Some(i) = ui.segmented(
-            id("brief-wx"),
-            Rect::new(g.x + 14.0, g.y + 24.0, g.w - 28.0, 28.0),
-            WEATHER_NAMES,
-            Some(weather),
-            true,
-        ) {
-            o.set("env_weather", i as f64);
-        }
-        let ir = Rect::new(g.x + 14.0, g.y, g.w - 28.0, 24.0);
-        slider_row(
-            ui,
-            &mut o,
-            ir,
-            g.y + 64.0,
-            "Time of day",
-            "env_time",
-            0.0,
-            24.0,
-            0.25,
-            &|v| format!("{:02}:{:02}", v as i32 % 24, (v.fract() * 60.0) as i32),
-        );
-        y = g.bottom() + 12.0;
-
-        let g = Rect::new(cx, y, cw, 88.0);
-        group(ui, g, "Flight");
-        check_row(
-            ui,
-            &mut o,
-            g.x + 14.0,
-            g.y + 26.0,
-            "Flight assist (gentle controls, self-levelling wings)",
-            "sim_assist",
-        );
-        check_row(
-            ui,
-            &mut o,
-            g.x + 14.0,
-            g.y + 54.0,
-            "Mountains around the airfield (GPU renderer)",
-            "sim_terrain",
-        );
-        y = g.bottom() + 14.0;
-
-        // the chosen aircraft, large
-        let (title, sub) = aircraft_label(AIRCRAFT_CHOICES[chosen.min(AIRCRAFT_CHOICES.len() - 1)]);
-        if y + 60.0 < body.bottom() {
-            ui.c.text(cx, y, title, Face::Display, 44.0, OFF_WHITE);
-            ui.c.text(cx + 2.0, y + 46.0, sub, Face::Bold, 14.0, ORANGE);
+        // the right-hand panel: the aircraft's data, or the flight setup
+        let pw = 380.0f32.min(w * 0.42);
+        let px = w - pw - 34.0;
+        let (title, role) = aircraft_label(AIRCRAFT_CHOICES[chosen]);
+        if o.tab == 0 {
+            draw_specs(ui, Rect::new(px, top, pw, h - top - 170.0), chosen, title, role);
+        } else {
+            draw_setup(ui, &mut o, Rect::new(px - 40.0, top + 24.0, pw + 40.0, 360.0));
         }
 
-        // footer
-        let fy = r.bottom() - 52.0;
-        ui.c.hline(r.x + 18.0, fy - 10.0, r.w - 36.0, ORANGE.with_alpha(120));
-        ui.c.text(
-            r.x + 18.0,
-            fy + 12.0,
-            "ENTER  FLY      ESC  BACK",
-            Face::Mono,
-            14.0,
-            DULL_WHITE,
-        );
-        let fly = Rect::new(r.right() - 18.0 - 160.0, fy, 160.0, 38.0);
-        let back = Rect::new(fly.x - 12.0 - 110.0, fy + 6.0, 110.0, 28.0);
+        // the description, bottom left
+        let blurb = aircraft_blurb(AIRCRAFT_CHOICES[chosen]);
+        let bw = (w - pw - 140.0).clamp(300.0, 720.0);
+        let mut by = h - 132.0;
+        for line in wrap(ui, blurb, Face::Regular, 16.0, bw) {
+            ui.c.text(x, by, &line, Face::Regular, 16.0, OFF_WHITE);
+            by += 21.0;
+        }
+
+        // the key bar and FLY
+        let ky = h - 44.0;
+        ui.c.hline(x - 10.0, ky - 12.0, w - 2.0 * x + 20.0, ORANGE.with_alpha(110));
+        let mut kx = x;
+        for (k, label) in [
+            ("ENTER", "FLY"),
+            ("ESC", "BACK"),
+            ("UP / DOWN", "AIRCRAFT"),
+            ("TAB", "FLIGHT SETUP"),
+        ] {
+            let kw = keycap(ui, kx, ky + 2.0, k);
+            kx += kw + 8.0;
+            kx += ui.c.text(kx, ky + 3.0, label, Face::Bold, 14.0, OFF_WHITE) + 24.0;
+        }
+        let fly = Rect::new(w - 34.0 - 170.0, ky - 6.0, 170.0, 38.0);
+        let back = Rect::new(fly.x - 12.0 - 100.0, ky, 100.0, 28.0);
         let mut close = ui.button(id("brief-back"), back, "Back", true);
         let (hover, clicked) = ui.interact(id("brief-fly"), fly);
         let t = ui.s.anim(id("brief-fly"), hover, 10.0);
         ui.c.fill(fly, ORANGE.lerp(WHITE, t * 0.25));
         ui.c.outline(fly, WHITE.with_alpha((120.0 + 135.0 * t) as u8));
         let tw = ui.c.measure("FLY", Face::Bold, 22.0);
-        let tx = fly.x + (fly.w - tw - 22.0) / 2.0;
+        let fx = fly.x + (fly.w - tw - 22.0) / 2.0;
         let lh = ui.c.line_height(Face::Bold, 22.0);
-        ui.c.text(tx, fly.y + (fly.h - lh) / 2.0, "FLY", Face::Bold, 22.0, INK);
-        let (ax, ay) = (tx + tw + 10.0, fly.y + fly.h / 2.0);
+        ui.c.text(fx, fly.y + (fly.h - lh) / 2.0, "FLY", Face::Bold, 22.0, INK);
+        let (ax, ay) = (fx + tw + 10.0, fly.y + fly.h / 2.0);
         ui.c.fill_poly(&[(ax, ay - 7.0), (ax + 12.0, ay), (ax, ay + 7.0)], INK);
-        if clicked || std::mem::take(&mut self.briefing_go) {
+        if clicked || go {
             o.apply_commands(e, cmds);
             cmds.push("sim_mode flight".into());
             cmds.push("respawn".into());
@@ -244,5 +299,180 @@ impl Shell {
     }
 }
 
+/// A tag telling apart aircraft listed under the same name.
+fn variant(name: &str) -> Option<&'static str> {
+    match name {
+        "F14SPRD" | "MIG23SPD" | "TU160SPD" => Some("WINGS OUT"),
+        "F14SWBK" | "MIG23WBK" | "TU160WBK" => Some("SWEPT"),
+        "ANGELS" | "THUNDER" | "F86BLUE" | "T2BLUE" | "T4BLUE" => Some("DISPLAY"),
+        _ => None,
+    }
+}
+
 /// Height of a row in the aircraft list.
-pub(super) const BRIEF_ROW: f32 = 38.0;
+const LIST_ROW: f32 = 30.0;
+
+/// Words of `text` in lines no wider than `width`.
+fn wrap(ui: &mut Ui, text: &str, face: Face, size: f32, width: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let try_line = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if !line.is_empty() && ui.c.measure(&try_line, face, size) > width {
+            lines.push(std::mem::take(&mut line));
+            line = word.to_string();
+        } else {
+            line = try_line;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The figures the spec bars compare, for every choice but "random":
+/// top speed (thrust against parasite drag), roll rate, thrust to weight,
+/// turn (g limit and pitch rate), and lift (low wing loading).
+fn figures(choice: usize) -> [f64; 5] {
+    let a = crate::engine::hangar::airframe_of(choice);
+    let speed = libm::sqrt(2.0 * a.thrust / (1.225 * a.wing_area * a.cd0));
+    [
+        speed,
+        a.roll_rate,
+        a.thrust / (a.mass * 9.81),
+        a.g_limit * a.pitch_rate,
+        a.wing_area / a.mass,
+    ]
+}
+
+fn draw_specs(ui: &mut Ui, r: Rect, chosen: usize, title: &str, role: &str) {
+    let right = r.right();
+    // name and role, right-aligned
+    let tw = ui.c.measure(title, Face::Display, 44.0);
+    ui.c.text(right - tw, r.y + 6.0, title, Face::Display, 44.0, WHITE);
+    let rw = ui.c.measure(role, Face::Bold, 15.0);
+    ui.c.text(right - rw, r.y + 58.0, role, Face::Bold, 15.0, ORANGE);
+    let mut y = r.y + 100.0;
+    if chosen == 0 {
+        ui.c.text(r.x, y, "[ SPECIFICATIONS ]", Face::Mono, 13.0, DULL_WHITE);
+        ui.c.text(r.x, y + 26.0, "Unknown until take-off.", Face::Regular, 15.0, OFF_WHITE);
+        return;
+    }
+    ui.c.text(r.x, y, "[ SPECIFICATIONS ]", Face::Mono, 13.0, DULL_WHITE);
+    y += 26.0;
+    let all: Vec<[f64; 5]> = (1..AIRCRAFT_CHOICES.len()).map(figures).collect();
+    let me = figures(chosen);
+    let labels = ["SPEED", "ROLL", "CLIMB", "TURN", "LIFT"];
+    let bx = r.x + 108.0;
+    let bw = right - bx;
+    for (k, label) in labels.iter().enumerate() {
+        let lo = all.iter().map(|f| f[k]).fold(f64::MAX, f64::min);
+        let hi = all.iter().map(|f| f[k]).fold(f64::MIN, f64::max);
+        let v = if hi > lo { (me[k] - lo) / (hi - lo) } else { 1.0 };
+        let v = (0.12 + 0.88 * v) as f32;
+        ui.c.text(r.x, y, label, Face::Bold, 16.0, OFF_WHITE);
+        let cells = 24;
+        let cw = bw / cells as f32;
+        for c in 0..cells {
+            let on = (c as f32 + 0.5) / cells as f32 <= v;
+            let col = if on { MINT } else { Rgba(255, 255, 255, 34) };
+            ui.c.fill(Rect::new(bx + c as f32 * cw, y + 4.0, cw - 2.0, 12.0), col);
+        }
+        y += 30.0;
+    }
+    y += 10.0;
+    ui.c.text(r.x, y, "[ DATA ]", Face::Mono, 13.0, DULL_WHITE);
+    y += 26.0;
+    let a = crate::engine::hangar::airframe_of(chosen);
+    let rows = [
+        ("LENGTH", format!("{:.0} m", a.size * 2.0)),
+        ("WEIGHT", format!("{:.1} t", a.mass / 1000.0)),
+        ("THRUST", format!("{:.0} kN", a.thrust / 1000.0)),
+        ("THRUST / WEIGHT", format!("{:.2}", a.thrust / (a.mass * 9.81))),
+        ("MAX LOAD", format!("{:.1} g", a.g_limit)),
+        ("ROLL RATE", format!("{:.0}\u{b0}/s", a.roll_rate.to_degrees())),
+    ];
+    for (label, value) in rows {
+        ui.c.text(r.x, y, label, Face::Bold, 15.0, OFF_WHITE);
+        let vw = ui.c.measure(&value, Face::Mono, 16.0);
+        ui.c.text(right - vw, y, &value, Face::Mono, 16.0, MINT);
+        ui.c.hline(r.x, y + 22.0, r.w, Rgba(255, 255, 255, 24));
+        y += 28.0;
+    }
+}
+
+fn draw_setup(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
+    ui.c.fill(r, INK.with_alpha(170));
+    ui.c.outline(r, ORANGE.with_alpha(150));
+    let x = r.x + 16.0;
+    let cw = r.w - 32.0;
+    let mut y = r.y + 14.0;
+    ui.c.text(x, y, "[ START POSITION ]", Face::Mono, 13.0, DULL_WHITE);
+    y += 22.0;
+    let start = (o.get("sim_start") as usize).min(START_POSITIONS.len() - 1);
+    if let Some(i) = ui.segmented(
+        id("brief-start"),
+        Rect::new(x, y, cw, 28.0),
+        START_NAMES,
+        Some(start),
+        true,
+    ) {
+        o.set("sim_start", i as f64);
+    }
+    y += 34.0;
+    for line in wrap(ui, START_HINTS[start], Face::Regular, FONT_SMALL, cw) {
+        ui.text(x, y, &line, FONT_SMALL, DULL_WHITE);
+        y += 15.0;
+    }
+    y += 14.0;
+    ui.c.text(x, y, "[ WEATHER ]", Face::Mono, 13.0, DULL_WHITE);
+    y += 22.0;
+    let weather = o.get("env_weather") as usize;
+    let half = WEATHER_NAMES.len() / 2;
+    for (row, names) in [&WEATHER_NAMES[..half], &WEATHER_NAMES[half..]].iter().enumerate() {
+        let sel = weather.checked_sub(row * half).filter(|i| *i < names.len());
+        if let Some(i) = ui.segmented(
+            id("brief-wx").wrapping_add(row as u64 * 16),
+            Rect::new(x, y, cw, 28.0),
+            names,
+            sel,
+            true,
+        ) {
+            o.set("env_weather", (row * half + i) as f64);
+        }
+        y += 31.0;
+    }
+    y += 14.0;
+    ui.c.text(x, y, "[ TIME OF DAY ]", Face::Mono, 13.0, DULL_WHITE);
+    y += 22.0;
+    let mut v = o.get("env_time");
+    if ui.slider(
+        id("brief-time"),
+        Rect::new(x, y, cw - 70.0, 22.0),
+        0.0,
+        24.0,
+        0.25,
+        &mut v,
+    ) {
+        o.set("env_time", v);
+    }
+    let clock = format!("{:02}:{:02}", v as i32 % 24, (v.fract() * 60.0) as i32);
+    ui.c.text(x + cw - 56.0, y + 1.0, &clock, Face::Mono, 17.0, MINT);
+    y += 40.0;
+    ui.c.text(x, y, "[ FLIGHT ]", Face::Mono, 13.0, DULL_WHITE);
+    y += 24.0;
+    check_row(
+        ui,
+        o,
+        x,
+        y,
+        "Flight assist (gentle controls, self-levelling)",
+        "sim_assist",
+    );
+    check_row(ui, o, x, y + 26.0, "Mountains around the airfield (GPU)", "sim_terrain");
+}

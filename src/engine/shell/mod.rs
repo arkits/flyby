@@ -442,8 +442,8 @@ pub struct Shell {
     pub options: Option<OptionsDialog>,
     /// The free-flight briefing (over the main menu), its pending settings.
     pub briefing: Option<OptionsDialog>,
-    /// Enter pressed on the briefing: take off.
-    briefing_go: bool,
+    /// Keys for the briefing (handled when it is drawn).
+    briefing_keys: Vec<u32>,
     pub console_open: bool,
     pub console: Console,
     pub(super) started: bool,
@@ -487,7 +487,7 @@ impl Shell {
             pending_submit: None,
             menu_focus: None,
             briefing: None,
-            briefing_go: false,
+            briefing_keys: Vec::new(),
             menu_activate: None,
             menu_len: 0,
             overlay_off: [(0.0, 0.0); 4],
@@ -507,9 +507,7 @@ impl Shell {
     /// Up / Down / Enter on the main menu (true if consumed).
     pub fn menu_key(&mut self, vk: u32) -> bool {
         if self.menu_open && self.options.is_none() && self.briefing.is_some() {
-            if vk == 0x0D {
-                self.briefing_go = true;
-            }
+            self.briefing_keys.push(vk);
             return true;
         }
         if !self.menu_open || self.options.is_some() || self.menu_len == 0 {

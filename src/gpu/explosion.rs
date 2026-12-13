@@ -71,7 +71,7 @@ fn billboard(out: &mut Vec<SmokeVertex>, eye: Point, p: Point, r: f64, color: [f
 }
 
 /// A round additive light (`fs_glow`, colour.a 0).
-fn light(out: &mut Vec<SmokeVertex>, eye: Point, p: Point, r: f64, rgb: [f64; 3], k: f64) {
+pub(crate) fn light(out: &mut Vec<SmokeVertex>, eye: Point, p: Point, r: f64, rgb: [f64; 3], k: f64) {
     if k > 0.003 && r > 0.0 {
         let c = [(rgb[0] * k) as f32, (rgb[1] * k) as f32, (rgb[2] * k) as f32, 0.0];
         billboard(out, eye, p, r, c);

@@ -14,6 +14,8 @@ mod commands;
 pub mod cvar;
 mod environment;
 pub mod game;
+mod gear;
+mod hangar;
 pub(crate) mod jets;
 pub mod metrics;
 pub mod model;
@@ -192,6 +194,15 @@ pub struct Engine {
     focus_time: f64,
     field_mesh: Option<std::rc::Rc<crate::gpu::scene::FieldMesh>>,
     field_gen: u64,
+    /// The briefing's showroom: the hangar mesh, a built-in jet shown in
+    /// it (Swift, Meridian) and when the showroom opened (wall ms).
+    hangar_mesh: Option<std::rc::Rc<crate::gpu::scene::FieldMesh>>,
+    showroom_jet: Option<(&'static str, jets::Jet)>,
+    showroom_since: Option<f64>,
+    /// Gear-down copies of the models on the ground.
+    gear: gear::GearCache,
+    /// Seconds the showroom has been open (this frame).
+    showroom_t: f64,
     /// Imported models replacing built-in aircraft (`mdl_load`), kept
     /// across new flights.
     model_overrides: Vec<(usize, std::rc::Rc<crate::impulse::srf::Srf>)>,
@@ -270,6 +281,11 @@ impl Engine {
             focus_time: 0.0,
             field_mesh: None,
             field_gen: 0,
+            hangar_mesh: None,
+            showroom_jet: None,
+            showroom_since: None,
+            gear: gear::GearCache::default(),
+            showroom_t: 0.0,
             model_overrides: Vec::new(),
             detail_src: Vec::new(),
             detail: Vec::new(),
@@ -687,7 +703,9 @@ impl Engine {
             self.menu_cached = false;
         }
         let gpu = self.gpu_mode();
-        let reuse = menu && self.menu_cached && gpu == self.scene.is_some();
+        // the free-flight briefing shows the chosen jet in a hangar
+        let showroom = gpu && self.shell.menu_open && self.shell.options.is_none() && self.shell.briefing.is_some();
+        let reuse = menu && self.menu_cached && gpu == self.scene.is_some() && !showroom;
         if reuse
             && !self.ui.changing
             && !self.shell.console_open
@@ -783,20 +801,31 @@ impl Engine {
                     self.overlay_prev = None;
                 }
             }
+            if showroom {
+                self.prepare_showroom();
+            } else {
+                self.showroom_since = None;
+            }
             if !reuse {
-                let terrain = self.terrain_on();
+                let terrain = self.terrain_on() && !showroom;
                 let glow = self.on("r_drawglow");
                 let trees = self.on("r_drawtrees");
+                let show = showroom.then(|| self.showroom_view());
+                self.prepare_gear(show.as_ref());
                 let Engine {
                     fb,
                     game,
                     field_mesh,
                     field_gen,
                     detail,
+                    hangar_mesh,
+                    showroom_jet,
+                    gear,
                     ..
                 } = self;
                 let parts = match (&game.world, &game.view) {
-                    (Some(w), Some(v)) => Some(game::world_parts(w, fb, v, game.jet.as_ref())),
+                    _ if show.is_some() => show.as_ref().map(|s| hangar::parts(s, fb, showroom_jet.as_ref(), gear)),
+                    (Some(w), Some(v)) => Some(game::world_parts(w, fb, v, game.jet.as_ref(), gear)),
                     (Some(_), None) => None,
                     (None, _) => fb.scene_parts(),
                 };
@@ -835,6 +864,9 @@ impl Engine {
                     focus_range = Some((r, parts.time));
                     let mut s = crate::gpu::scene::build(&parts, field, sw as f64, sh as f64, 0.9, true);
                     s.weather = self.environment.sample;
+                    if let Some(sv) = &show {
+                        hangar::dress(&mut s, hangar_mesh, sv.time);
+                    }
                     if glow && parts.draw.aircraft {
                         // engine output: the simulator's, else a steady
                         // display power
@@ -855,7 +887,11 @@ impl Engine {
                             .map(|(i, (srf, pose))| crate::gpu::glow::Glowing {
                                 srf,
                                 pose: *pose,
-                                thrust: thrust.get(i).copied().unwrap_or(0.75),
+                                thrust: if show.is_some() {
+                                    0.0
+                                } else {
+                                    thrust.get(i).copied().unwrap_or(0.75)
+                                },
                             })
                             .collect();
                         let w = &s.weather;
@@ -864,7 +900,7 @@ impl Engine {
                         crate::gpu::glow::push(&mut s.glow, &planes, &parts.eye.p, parts.time, night, px);
                     }
                     // a crashed aircraft burns
-                    if let Some(w) = &game.world {
+                    if let (Some(w), None) = (&game.world, &show) {
                         for p in &w.planes {
                             if let Some(k) = p.wreck {
                                 let ground = if terrain {
@@ -884,7 +920,7 @@ impl Engine {
                             }
                         }
                     }
-                    s.frozen = menu.then(|| std::rc::Rc::new(()));
+                    s.frozen = (menu && show.is_none()).then(|| std::rc::Rc::new(()));
                     s.terrain = terrain;
                     s.trees = terrain && trees;
                     if terrain {
@@ -1081,6 +1117,7 @@ impl Engine {
         let mut fresh = false;
         if want && !self.detail_src.is_empty() {
             let mut used = vec![self.fb.current_aircraft()];
+            used.extend(self.showroom_model());
             if let Some(w) = &self.game.world {
                 used.extend(w.planes.iter().map(|p| p.model));
             }

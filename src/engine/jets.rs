@@ -22,14 +22,14 @@ impl Jet {
     }
 }
 
-type Paint = [i32; 3];
+pub(super) type Paint = [i32; 3];
 const PEARL: Paint = [226, 231, 234];
 const INK: Paint = [21, 40, 62];
 const GLASS: Paint = [7, 22, 199];
 const ALLOY: Paint = [117, 129, 136];
 
 // Each section has a centre and two perpendicular semi-axis vectors.
-type Section = (V3, V3, V3);
+pub(super) type Section = (V3, V3, V3);
 
 /// Catmull-Rom between sections (ends repeated), `sub` steps per span.
 fn smooth(sections: &[Section], sub: usize) -> Vec<(Section, usize)> {
@@ -85,7 +85,7 @@ fn loft_fine(
     }
 }
 
-fn loft(s: &mut Srf, sections: &[Section], count: usize, paint: impl Fn(usize, usize) -> Paint) {
+pub(super) fn loft(s: &mut Srf, sections: &[Section], count: usize, paint: impl Fn(usize, usize) -> Paint) {
     let base = s.v.len();
     let at = |i: usize, j: usize| {
         let (c, u, v) = sections[i];

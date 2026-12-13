@@ -254,6 +254,7 @@ pub(super) fn world_parts<'a>(
     fb: &'a crate::flyby::FlyBy,
     view: &View,
     jet: Option<&'a super::jets::Jet>,
+    gear: &'a super::gear::GearCache,
 ) -> SceneParts<'a> {
     let (models, field) = fb.models();
     let (smoke, vapor) = fb.smoke_classes();
@@ -262,7 +263,13 @@ pub(super) fn world_parts<'a>(
     for (i, p) in w.planes.iter().enumerate() {
         if !(i == 0 && view.hide_target) && p.wreck.is_none() {
             if let Some(m) = models.get(p.model) {
-                aircraft.push((jet.map_or(m, |j| j.mesh(p.body.on_ground)).as_ref(), p.pos_att(w.alpha)));
+                // on the ground: wheels down (the engine's own jets have theirs)
+                let m = match jet {
+                    Some(j) => j.mesh(p.body.on_ground),
+                    None if p.body.on_ground => gear.peek(m).unwrap_or(m),
+                    None => m,
+                };
+                aircraft.push((m.as_ref(), p.pos_att(w.alpha)));
             }
         }
         smokes.push((smoke, &p.smoke, false));
@@ -649,7 +656,11 @@ impl Engine {
     /// This frame's sound: every aircraft heard from the camera.
     pub(super) fn update_audio(&mut self, wall_dt: f64) {
         use crate::audio::{mix, Emitter, Listener};
-        let master = if self.get("snd_enable") != 0.0 && !self.paused() && !self.sim.menu_paused {
+        let master = if self.get("snd_enable") != 0.0
+            && !self.paused()
+            && !self.sim.menu_paused
+            && self.showroom_since.is_none()
+        {
             self.get("snd_volume") as f32
         } else {
             0.0

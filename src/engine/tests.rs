@@ -645,3 +645,50 @@ fn detailed_models_only_on_the_gpu() {
     step(&mut e, &t, &Input::default());
     assert_eq!(faces(&e), original, "the software renderer is the original's");
 }
+
+#[test]
+fn old_config_gains_new_default_binds() {
+    // A config saved before the flight controls existed: its full bind
+    // list (after `unbindall`) has none of them and no `bindversion`.
+    let (mut e, _) = engine(64, 48);
+    let old =
+        "unbindall\nbind \"N\" \"nextshow\"\nbind \"R\" \"incrementvar mat_renderer 0 2 1\"\nbind \"Q\" \"pause\"\n";
+    assert!(e.load_config(old));
+    assert_eq!(e.binds.get(0x26), Some("+pitchdown")); // UPARROW
+    assert_eq!(e.binds.get(b'W' as u32), Some("+pitchdown"));
+    assert_eq!(e.binds.get(b'N' as u32), Some("nextshow"));
+    // A user's own binding wins over a default key...
+    assert_eq!(e.binds.get(b'Q' as u32), Some("pause"));
+    // ...and retired commands give their key back.
+    assert_eq!(e.binds.get(b'R' as u32), Some("incrementvar r_renderer 0 1 1"));
+
+    // A current config keeps a deliberate unbind.
+    e.exec("unbind W");
+    let text = e.config_text();
+    let (mut f, _) = engine(64, 48);
+    assert!(!f.load_config(&text));
+    assert_eq!(f.binds.get(b'W' as u32), None);
+}
+
+#[test]
+fn crash_then_fly_again() {
+    let (mut e, t) = engine(320, 240);
+    e.exec("sim_mode flight; sim_goto 0 40 0; +pitchdown; throttle 1");
+    let mut crashed = false;
+    for _ in 0..600 {
+        step(&mut e, &t, &Input::default());
+        if e.game.flight.crash.is_some() {
+            crashed = true;
+            break;
+        }
+    }
+    assert!(crashed, "dived into the ground");
+    // no PULL UP alarm over a wreck, but a boom
+    assert_eq!(e.game.flight.alarm(), crate::audio::Alarm::None);
+    e.exec("-pitchdown; nextshow");
+    for _ in 0..3 {
+        step(&mut e, &t, &Input::default());
+    }
+    assert!(e.game.flight.crash.is_none());
+    assert!(e.game.world.as_ref().unwrap().planes[0].wreck.is_none());
+}
