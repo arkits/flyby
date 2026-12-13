@@ -436,20 +436,14 @@ pub struct Shell {
     pub pending_submit: Option<String>,
     menu_focus: Option<usize>,
     menu_activate: Option<usize>,
-    menu_len: usize,
+    pub(crate) menu_len: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuAction {
-    Resume,
     AirShow,
     FreeFlight,
-    Advance,
-    NewFlight,
     Options,
-    Console,
-    Tiff,
-    Quit,
 }
 
 impl Shell {
@@ -528,6 +522,10 @@ impl Shell {
             if e.on("hud_telemetry") {
                 draw_telemetry(ui, e);
             }
+            // (not over the original software frame, which stays as shipped)
+            if e.on("hud_hints") && (e.gpu_mode() || e.game.world.is_some()) {
+                draw_shortcuts(ui, e);
+            }
             draw_toast(ui, e, now);
             if e.paused() {
                 draw_paused(ui, now);
@@ -584,180 +582,49 @@ impl Shell {
         ui.c.text(x + 264.0 - sw, top + 153.0, status, Face::Mono, 15.0, MINT);
         ui.c.fill(Rect::new(x + 251.0 - sw, top + 158.0, 7.0, 7.0), MINT);
         let mut y = top + 187.0;
-        let step = ((h - y - 33.0) / 8.5).clamp(34.0, 42.0);
+        let step = 42.0;
         let modal = self.options.is_none() && !self.console_open;
         let mode = e.sim_mode();
-        let resume = match (self.started, mode) {
-            (true, 0) => "RESUME SHOW",
-            (true, _) => "RESUME FLIGHT",
-            (false, 0) => "START AIR SHOW",
-            _ => "START FLIGHT",
-        };
-        let mut items = vec![(MenuAction::Resume, resume)];
-        if mode == 0 {
-            items.push((MenuAction::FreeFlight, "FREE FLIGHT"));
-        } else {
-            items.push((MenuAction::AirShow, "AIR SHOW"));
-        }
-        items.push((MenuAction::Advance, if mode == 0 { "NEXT DISPLAY" } else { "RESPAWN" }));
-        items.push((MenuAction::NewFlight, "NEW FLIGHT"));
-        items.push((MenuAction::Options, "OPTIONS"));
-        if e.on("con_enable") {
-            items.push((MenuAction::Console, "DEVELOPER CONSOLE"));
-        }
-        items.push((MenuAction::Tiff, "RENDER TIFF SNAPSHOT"));
-        if e.can_quit {
-            items.push((MenuAction::Quit, "QUIT"));
-        }
+        let items = [
+            (MenuAction::AirShow, "AIR SHOW"),
+            (MenuAction::FreeFlight, "FREE FLIGHT"),
+            (MenuAction::Options, "OPTIONS"),
+        ];
         self.menu_len = items.len();
+        if self.menu_focus.is_none() {
+            // start on the mode being played
+            self.menu_focus = Some(if mode == 0 { 0 } else { 1 });
+        }
         let activate = self.menu_activate.take();
         for (i, (action, label)) in items.into_iter().enumerate() {
-            if action == MenuAction::Quit {
-                y += step * 0.4;
-            }
             let wid = id("mm").wrapping_add(action as u64);
-            let focused = self.menu_focus.unwrap_or(0) == i;
+            let focused = self.menu_focus == Some(i);
             let (hover, clicked) = ui.menu_item(wid, x, y, label, i + 1, modal, focused);
             if hover {
                 self.menu_focus = Some(i);
             }
             if clicked || (modal && activate == Some(i)) {
                 match action {
-                    MenuAction::Resume => {
-                        self.started = true;
-                        cmds.push("resume".into());
-                        self.hints_from = Some(f64::MIN);
-                    }
-                    MenuAction::NewFlight => {
-                        self.started = true;
-                        cmds.push("newflight; resume".into());
-                    }
-                    MenuAction::Advance => {
-                        self.started = true;
-                        cmds.push("nextshow; resume".into());
-                    }
                     MenuAction::AirShow | MenuAction::FreeFlight => {
+                        let want = if action == MenuAction::AirShow { 0 } else { 1 };
+                        // the mode being played resumes; the other one starts
+                        if !(self.started && mode == want) {
+                            let m = if want == 0 { "show" } else { "flight" };
+                            cmds.push(format!("sim_mode {m}"));
+                        }
+                        cmds.push("resume".into());
                         self.started = true;
-                        let m = if action == MenuAction::AirShow {
-                            "show"
-                        } else {
-                            "flight"
-                        };
-                        cmds.push(format!("sim_mode {m}; resume"));
                         self.hints_from = Some(f64::MIN);
                     }
                     MenuAction::Options => cmds.push("options".into()),
-                    MenuAction::Console => self.console_open = true,
-                    MenuAction::Tiff => cmds.push("render_tiff".into()),
-                    MenuAction::Quit => cmds.push("quit".into()),
                 }
             }
             y += step;
         }
-
-        self.draw_quick_settings(ui, e, x + 330.0, modal, cmds);
-
-        // Flight identification and local clock stay clear of the aircraft.
-        let t = e.telemetry();
-        let r = Rect::new(w - 324.0, 24.0, 300.0, 85.0);
-        ui.c.fill(r, INK.with_alpha(236));
-        ui.c.outline(r, ORANGE);
-        ui.c.text(r.x + 11.0, r.y + 6.0, "現在時刻", Face::Mincho, 15.0, ORANGE);
-        ui.c.text(
-            r.x + 10.0,
-            r.y + 21.0,
-            &e.environment.clock(),
-            Face::Display,
-            49.0,
-            ORANGE,
-        );
-        ui.c.vline(r.x + 112.0, r.y + 9.0, 67.0, BEVEL_LIGHT);
-        let weather = e.cvars[e.cvar_index("env_weather").unwrap()].display().to_uppercase();
-        for (i, (label, value)) in [
-            ("MODE", if mode == 0 { "AIR SHOW" } else { "FREE FLIGHT" }),
-            ("UNIT", &t.aircraft),
-            ("WX", &weather),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let row = r.y + 10.0 + 22.0 * i as f32;
-            ui.c.text(r.x + 125.0, row, label, Face::Bold, 14.0, ORANGE);
-            ui.c.text(r.x + 179.0, row, value, Face::Mono, 15.0, MINT);
+        if self.started {
+            ui.c.text(x, y + 6.0, "ESC  RESUME", Face::Mono, 14.0, DULL_WHITE);
         }
-    }
-
-    /// The quick settings panel in the main menu's bottom-right corner:
-    /// sound on / off and the graphics preset, one click each.  Skipped when
-    /// the window is too narrow to keep it clear of the menu (`min_x`).
-    fn draw_quick_settings(&mut self, ui: &mut Ui, e: &Engine, min_x: f32, enabled: bool, cmds: &mut Vec<String>) {
-        let (w, h) = ui.c.size();
-        let (pw, ph) = (300.0, 124.0);
-        let r = Rect::new((w - pw - 24.0).round(), (h - ph - 52.0).round(), pw, ph);
-        if r.x < min_x || r.y < 8.0 {
-            return;
-        }
-        ui.c.fill(r, INK.with_alpha(240));
-        ui.c.outline(r, ORANGE);
-        ui.c.text(r.x + 12.0, r.y + 6.0, "設定", Face::Mincho, 18.0, ORANGE);
-        ui.c.text(r.x + 58.0, r.y + 8.0, "QUICK SETTINGS", Face::Bold, 17.0, ORANGE);
-        ui.stripes(Rect::new(r.x + 180.0, r.y + 10.0, 110.0, 14.0), ORANGE);
-        let lx = r.x + 14.0;
-        let cx = r.x + 92.0;
-        let cw = r.right() - 14.0 - cx;
-        let mut y = r.y + 42.0;
-
-        ui.text_in(
-            Rect::new(lx, y, 70.0, 26.0),
-            0.0,
-            "Sound",
-            Face::Regular,
-            FONT_NORMAL,
-            OFF_WHITE,
-        );
-        let snd = if e.on("snd_enable") { 0 } else { 1 };
-        if let Some(i) = ui.segmented(
-            id("qs-sound"),
-            Rect::new(cx, y, cw, 26.0),
-            &["On", "Off"],
-            Some(snd),
-            enabled,
-        ) {
-            if i != snd {
-                cmds.push(format!("snd_enable {}", if i == 0 { 1 } else { 0 }));
-            }
-        }
-        y += 36.0;
-
-        ui.text_in(
-            Rect::new(lx, y, 70.0, 26.0),
-            0.0,
-            "Graphics",
-            Face::Regular,
-            FONT_NORMAL,
-            OFF_WHITE,
-        );
-        let preset = e.gfx_preset();
-        if let Some(i) = ui.segmented(
-            id("qs-gfx"),
-            Rect::new(cx, y, cw, 26.0),
-            &["Original", "Improved"],
-            preset,
-            enabled,
-        ) {
-            if Some(i) != preset {
-                let name = crate::engine::GFX_PRESETS[i].0;
-                cmds.push(format!("gfx_preset {name}"));
-            }
-        }
-        y += 30.0;
-        let note = match preset {
-            None => "Custom mix (see Options)",
-            Some(0) => "Software renderer, 16-bit, as shipped",
-            Some(_) if e.gpu_available => "GPU: shadows, clouds, bloom, depth of field",
-            Some(_) => "2x supersampling, 32-bit colour",
-        };
-        ui.text(lx, y, note, FONT_SMALL, DULL_WHITE);
+        let _ = w;
     }
 
     fn draw_options(&mut self, ui: &mut Ui, e: &Engine, cmds: &mut Vec<String>) {
@@ -780,7 +647,7 @@ impl Shell {
 
         let inner = page.inset(18.0);
         match o.tab {
-            0 => page_video(ui, &mut o, e, inner),
+            0 => page_video(ui, &mut o, e, inner, cmds),
             1 => page_effects(ui, &mut o, inner),
             2 => page_sim(ui, &mut o, e, inner, cmds),
             3 => page_hud(ui, &mut o, inner),

@@ -27,8 +27,8 @@ share cameras, photo mode, sound and graphics settings.
 * a **pause menu** over a cached view of the flight (Esc), an **options dialog** with
   Video / Effects / Simulation / HUD / Keyboard / World tabs, and a **developer
   console** (`` ` ``) with completion and history;
-* **quick settings** on the main menu: sound on / off and the graphics
-  preset in one click each.  `gfx_preset original` (F7 toggles) is the
+* a short **main menu**: Air Show, Free Flight and Options.  The graphics
+  preset is the first row of Options › Video.  `gfx_preset original` (F7 toggles) is the
   shipped look: software renderer, 16-bit colour, millisecond clock, no
   post effects; `gfx_preset improved` is the GPU renderer with its effects
   (shadows, clouds, bloom, depth of field, motion blur), or 2×
@@ -103,10 +103,13 @@ picks what flies:
 
 * **show** (default) alternates between the original solo routines and
   AI formation displays every 45 simulation seconds. N skips to the next
-  display. Choose the team size with `sim_formation`. Old `classic` and
+  display (shown in the top-right corner with the GPU renderer). Choose the team size with `sim_formation`. Old `classic` and
   `airshow` commands start the same mode with solo or team flying first.
 * **flight** — you fly the selected aircraft (`sim_aircraft`, or random).  Arrow keys or WASD are the stick, Q/E the rudder,
-  Shift/Z the throttle, B the brakes, Space the smoke.  `runway` starts on
+  Shift/Z the throttle, B the brakes, Space the smoke.  A key legend stays
+  in the top-right corner.  **Flight assist** (`sim_assist`, on by default,
+  Options › Simulation) builds held keys up over about half a second and
+  levels the wings from gentle banks when you let go.  `runway` starts on
   the runway and N respawns after a crash.  A gamepad works too: left stick
   = stick, triggers = throttle down/up, bumpers = rudder, right stick =
   look, A = smoke, B = brakes, Y = camera, X = respawn (next display in
@@ -215,8 +218,8 @@ cargo run --release -- [--size 1280x720] [--seed N|time] [--smoke solid] [--time
                        [--exec "cl_showfps 1; mat_vignette 1"] [--no-menu] [--no-config] [--enhanced]
 ```
 
-T writes `flyby000.tif`, `flyby001.tif`, … (or `--tiff NAME`); Quit is on the
-main menu (or `quit` in the console).  Settings are saved to
+T writes `flyby000.tif`, `flyby001.tif`, … (or `--tiff NAME`); close the
+window (or `quit` in the console) to exit.  Settings are saved to
 `~/.config/flyby2/config.cfg` (`%APPDATA%\flyby2\config.cfg` on Windows).  The
 window is `winit` presenting through `wgpu` (Metal on macOS, Vulkan or GL on
 Linux, DX12/Vulkan on Windows); Linux needs the usual X11 / Wayland

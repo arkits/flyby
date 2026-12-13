@@ -126,6 +126,9 @@ pub struct Game {
     pub actions: Actions,
     /// Keys holding a `+` command, and the command.
     pub held: Vec<(u32, String)>,
+    /// Keys pressed and released between the same two frames: released
+    /// on the next one, so a quick tap acts for a frame and never sticks.
+    pending_up: Vec<u32>,
     stick: (f64, f64, f64),
     pub throttle: f64,
     last_sim_ms: Option<f64>,
@@ -209,6 +212,18 @@ fn key_axis(value: f64, target: f64, dt: f64) -> f64 {
     value + (target - value) * (1.0 - libm::exp(-dt * speed))
 }
 
+/// Keyboard deflection with flight assist: a held key builds up to full
+/// deflection over ~0.6 s (a tap is a small correction, not a snap roll);
+/// letting go or reversing centres it at once.
+fn key_ramp(value: f64, target: f64, dt: f64) -> f64 {
+    if target == 0.0 || value * target < 0.0 {
+        let v = value * libm::exp(-dt * 14.0);
+        return if target == 0.0 { v } else { 0.0 };
+    }
+    let start = if value == 0.0 { 0.15 * target } else { value };
+    start + (target - start).clamp(-1.6 * dt, 1.6 * dt)
+}
+
 impl Engine {
     pub fn sim_mode(&self) -> usize {
         self.get("sim_mode") as usize
@@ -231,6 +246,7 @@ impl Engine {
             self.exec(&minus);
         }
         self.game.actions = Actions::default();
+        self.game.pending_up.clear();
     }
 
     /// Keys released this frame end their `+` commands.
@@ -239,7 +255,15 @@ impl Engine {
             self.release_held();
             return;
         }
+        let mut ups = std::mem::take(&mut self.game.pending_up);
         for &vk in &input.keys_up {
+            if input.keys.contains(&vk) {
+                self.game.pending_up.push(vk);
+            } else {
+                ups.push(vk);
+            }
+        }
+        for vk in ups {
             if let Some(i) = self.game.held.iter().position(|(k, _)| *k == vk) {
                 let (_, cmd) = self.game.held.remove(i);
                 let minus = format!("-{}", &cmd[1..]);
@@ -393,8 +417,10 @@ impl Engine {
             }
         };
         let (sp, sr, sy) = self.game.stick;
-        let mut pitch = key_axis(sp, key(a.pitch_up, a.pitch_down), dt);
-        let mut roll = key_axis(sr, key(a.roll_right, a.roll_left), dt);
+        let assist = self.on("sim_assist");
+        let axis = if assist { key_ramp } else { key_axis };
+        let mut pitch = axis(sp, key(a.pitch_up, a.pitch_down), dt);
+        let mut roll = axis(sr, key(a.roll_right, a.roll_left), dt);
         let rudder = self.game.pad.filter(|_| !modal).map_or(0.0, |p| {
             ((p.buttons & PAD_RB != 0) as i32 - (p.buttons & PAD_LB != 0) as i32) as f64
         });
@@ -427,9 +453,16 @@ impl Engine {
             brake |= p.buttons & PAD_B != 0;
         }
         self.game.throttle = thr.clamp(0.0, 1.0);
+        // Flight assist: with no roll input the wings come back level from
+        // gentle banks (not from steep turns or inverted flight).
+        let f = &self.game.flight;
+        let mut roll_cmd = roll;
+        if assist && !modal && f.player && !f.on_ground && roll.abs() < 0.02 && f.bank.abs() < 75.0 {
+            roll_cmd = (-f.bank.to_radians() * 0.8).clamp(-0.4, 0.4);
+        }
         Controls {
             pitch,
-            roll,
+            roll: roll_cmd,
             yaw,
             throttle: self.game.throttle,
             brake,

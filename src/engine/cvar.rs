@@ -230,6 +230,12 @@ pub fn registry() -> Vec<Cvar> {
             "Aircraft for the air show and free flight (random = a new one each flight)",
         ),
         c(
+            "sim_assist",
+            Kind::Bool,
+            1.0,
+            "Flight assist: keys build up gently and the wings level themselves when you let go",
+        ),
+        c(
             "sim_formation",
             Kind::Int(0, 5),
             3.0,

@@ -55,14 +55,17 @@ fn menu_keyboard_navigation() {
     let (mut e, t) = engine(640, 480);
     e.set_menu(true);
     step(&mut e, &t, &Input::default());
-    // The first Down selects Resume; four more (past Free Flight,
-    // Next Display and New Flight) reach Options.
-    step(&mut e, &t, &keys(&[0x28, 0x28, 0x28, 0x28, 0x28, 0x0D]));
+    // Air Show, Free Flight, Options: focus starts on the mode in play
+    assert_eq!(e.shell.menu_len, 3);
+    step(&mut e, &t, &keys(&[0x28, 0x28, 0x0D]));
     assert!(e.shell.options.is_some());
     step(&mut e, &t, &keys(&[cvar::VK_ESCAPE]));
     assert!(e.shell.options.is_none() && e.shell.menu_open);
-    step(&mut e, &t, &keys(&[0x26, 0x26, 0x0D]));
+    // Up to Free Flight starts it
+    step(&mut e, &t, &keys(&[0x26, 0x0D]));
+    step(&mut e, &t, &Input::default());
     assert!(!e.shell.menu_open);
+    assert_eq!(e.sim_mode(), 1);
 }
 
 #[test]
@@ -333,10 +336,11 @@ fn graphics_presets() {
 }
 
 #[test]
-fn quick_settings_in_the_main_menu() {
+fn graphics_preset_in_the_video_options() {
     let (mut e, t) = engine(1024, 768);
     e.gpu_available = true;
-    e.set_menu(true);
+    e.exec("options 0");
+    step(&mut e, &t, &Input::default());
     let click = |e: &mut Engine, x: f32, y: f32| {
         for (pressed, released, down) in [(false, false, false), (true, false, true), (false, true, false)] {
             let i = Input {
@@ -349,15 +353,12 @@ fn quick_settings_in_the_main_menu() {
             step(e, &t, &i);
         }
     };
-    // Panel at (700, 592) 300x124: Sound row at y 634, Graphics at 670;
-    // the buttons span x 792..986, two to a row.
-    click(&mut e, 940.0, 646.0);
-    assert_eq!(e.get("snd_enable"), 0.0);
-    click(&mut e, 840.0, 646.0);
-    assert_eq!(e.get("snd_enable"), 1.0);
-    click(&mut e, 840.0, 682.0);
+    // the dialog is centred: 620x540 at (202, 114); the page starts at
+    // y 114+64+18 = 196, the preset buttons at x 202+30+190 = 422..702
+    click(&mut e, 480.0, 208.0);
     assert_eq!(e.gfx_preset(), Some(0));
-    click(&mut e, 940.0, 682.0);
+    assert!(e.shell.options.is_some(), "the dialog stays open");
+    click(&mut e, 640.0, 208.0);
     assert_eq!(e.gfx_preset(), Some(1));
 }
 
@@ -460,4 +461,68 @@ fn world_clock_wraps_holds_and_weather_moves_independently() {
     assert_eq!(env.sample.mist, 1.0);
     env.update(32000.0, 18.0, 0.0, 1);
     assert!(env.sample.dusk > 0.9 && env.sample.cover == 0.0);
+}
+
+#[test]
+fn a_tap_within_one_frame_does_not_stick() {
+    let (mut e, t) = engine(320, 240);
+    e.exec("sim_mode flight");
+    step(&mut e, &t, &Input::default());
+    // key down and up arrive between the same two frames
+    let tap = Input {
+        keys: vec![0x25],
+        keys_up: vec![0x25],
+        ..Input::default()
+    };
+    step(&mut e, &t, &tap);
+    assert!(e.game.actions.roll_left, "the tap is felt for a frame");
+    step(&mut e, &t, &Input::default());
+    assert!(!e.game.actions.roll_left && e.game.held.is_empty(), "and then released");
+}
+
+#[test]
+fn flight_assist_levels_the_wings() {
+    let (mut e, t) = engine(320, 240);
+    e.exec("sim_mode flight");
+    for _ in 0..10 {
+        step(&mut e, &t, &Input::default());
+    }
+    // a short roll right banks the jet ...
+    step(&mut e, &t, &keys(&[0x27]));
+    for _ in 0..15 {
+        step(&mut e, &t, &Input::default());
+    }
+    step(
+        &mut e,
+        &t,
+        &Input {
+            keys_up: vec![0x27],
+            ..Input::default()
+        },
+    );
+    let banked = e.game.flight.bank;
+    assert!(banked > 10.0 && banked < 75.0, "banked right {banked}");
+    // ... and letting go brings the wings back level
+    for _ in 0..240 {
+        step(&mut e, &t, &Input::default());
+    }
+    assert!(e.game.flight.bank.abs() < 5.0, "levelled {}", e.game.flight.bank);
+    // without the assist the bank stays
+    e.exec("sim_assist 0");
+    step(&mut e, &t, &keys(&[0x27]));
+    for _ in 0..15 {
+        step(&mut e, &t, &Input::default());
+    }
+    step(
+        &mut e,
+        &t,
+        &Input {
+            keys_up: vec![0x27],
+            ..Input::default()
+        },
+    );
+    for _ in 0..120 {
+        step(&mut e, &t, &Input::default());
+    }
+    assert!(e.game.flight.bank.abs() > 10.0, "held {}", e.game.flight.bank);
 }

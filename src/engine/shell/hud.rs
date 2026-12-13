@@ -645,3 +645,54 @@ pub(super) fn draw_perf(ui: &mut Ui, e: &Engine) {
 pub(super) fn metrics_cap() -> usize {
     crate::engine::metrics::HISTORY
 }
+
+/// Always-on key legend in the top-right corner: the next display in the
+/// air show, the flight controls in free flight (the hint strip fades).
+pub(super) fn draw_shortcuts(ui: &mut Ui, e: &Engine) {
+    let (w, _) = ui.c.size();
+    // the shortest key bound to a command ("W" rather than "UPARROW")
+    let key = |cmd: &str| {
+        e.binds
+            .keys_for(cmd)
+            .iter()
+            .map(|k| cvar::key_name(*k))
+            .min_by_key(|n| n.len())
+    };
+    let pair = |a: &str, b: &str| match (key(a), key(b)) {
+        (Some(a), Some(b)) => Some(format!("{a}/{b}")),
+        (a, b) => a.or(b),
+    };
+    let rows: Vec<(Option<String>, &str)> = if e.sim_mode() == 0 {
+        vec![(key("nextshow"), "NEXT DISPLAY")]
+    } else {
+        vec![
+            (pair("+pitchdown", "+pitchup"), "PITCH"),
+            (pair("+rollleft", "+rollright"), "ROLL"),
+            (pair("+yawleft", "+yawright"), "RUDDER"),
+            (pair("+throttleup", "+throttledown"), "THROTTLE"),
+            (key("nextshow"), "RESPAWN"),
+        ]
+    };
+    let rows: Vec<(String, &str)> = rows.into_iter().filter_map(|(k, l)| k.map(|k| (k, l))).collect();
+    if rows.is_empty() {
+        return;
+    }
+    let lw = rows
+        .iter()
+        .map(|(_, l)| ui.c.measure(l, Face::Bold, 12.0))
+        .fold(0.0, f32::max);
+    let kw = rows
+        .iter()
+        .map(|(k, _)| ui.c.measure(k, Face::Bold, 10.5).max(10.0) + 12.0)
+        .fold(0.0, f32::max);
+    let bw = kw + lw + 30.0;
+    let r = Rect::new(w - bw - 18.0, 14.0, bw, 6.0 + rows.len() as f32 * 22.0);
+    ui.c.fill(r, HUD_BG);
+    ui.c.outline(r, ORANGE.with_alpha(150));
+    for (i, (k, l)) in rows.iter().enumerate() {
+        let y = r.y + 3.0 + i as f32 * 22.0;
+        let cw = ui.c.measure(k, Face::Bold, 10.5).max(10.0) + 12.0;
+        keycap(ui, r.x + 9.0 + kw - cw, y + 1.0, k);
+        ui.c.text(r.x + 19.0 + kw, y + 3.0, l, Face::Bold, 12.0, ORANGE);
+    }
+}

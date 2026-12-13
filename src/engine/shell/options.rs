@@ -111,9 +111,31 @@ pub(super) fn hint(ui: &mut Ui, r: Rect, text: &str) {
     ui.text(r.x, r.bottom() - 14.0, text, FONT_SMALL, DULL_WHITE);
 }
 
-pub(super) fn page_video(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect) {
+pub(super) fn page_video(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect, cmds: &mut Vec<String>) {
     let mut y = r.y;
     let sp = 34.0;
+    // One-click presets; the dialog reopens on the values they set.
+    ui.text_in(
+        Rect::new(r.x, y, 180.0, 24.0),
+        0.0,
+        "Graphics preset",
+        Face::Regular,
+        FONT_NORMAL,
+        OFF_WHITE,
+    );
+    let preset = e.gfx_preset();
+    if let Some(i) = ui.segmented(
+        id("opt-gfx"),
+        Rect::new(r.x + 190.0, y, (r.w - 190.0).min(280.0), 24.0),
+        &["Original", "Improved"],
+        preset,
+        true,
+    ) {
+        if Some(i) != preset {
+            cmds.push(format!("gfx_preset {}; options 0", crate::engine::GFX_PRESETS[i].0));
+        }
+    }
+    y += sp;
     if e.gpu_available {
         combo_row(ui, o, r, y, "Renderer", "r_renderer", RENDERER_NAMES);
         y += sp;
@@ -291,12 +313,13 @@ pub(super) fn page_sim(ui: &mut Ui, o: &mut OptionsDialog, e: &Engine, r: Rect, 
         &|v| format!("{v:.2}x"),
     );
     y += 32.0;
+    check_row(ui, o, r.x, y, "Flight assist", "sim_assist");
     check_row(
         ui,
         o,
-        r.x,
+        r.x + 170.0,
         y,
-        "High-resolution clock for solo routines",
+        "High-resolution clock (solo routines)",
         "host_hires_clock",
     );
     y += 34.0;
