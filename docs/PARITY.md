@@ -112,7 +112,10 @@ and is kept outside the ported code:
   the photographs grow 3D trees (camera-facing conifer and broadleaf
   cards, `gpu/trees.rs`, `r_drawtrees`) within 2.6 km of the camera
   and below 3.5 km altitude. The terrain mesh's finest cell is 50 m.
-  The GPU rounds short
+  Aircraft paint is muted toward real finishes (cool colours more than
+  warm display-team colours) and carries panel seams, uneven plate tints,
+  grime streaks and exhaust soot, laid out in each model's own frame
+  (`Vertex::local`). The GPU rounds short
   smooth edges on aircraft within 150 m. Tone mapping adds sky reflections
   and treats saturated blue panels as glazing. Live simulator views use
   less lens blur than photo mode.

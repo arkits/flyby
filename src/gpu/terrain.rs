@@ -141,6 +141,7 @@ pub fn build(eye: [f32; 3], ground: [f32; 3]) -> Vec<Vertex> {
             let h = hs[j * n + i];
             let nrm = terrain::normal(gx, gz, cell * 0.5);
             Vertex {
+                local: [0.0; 4],
                 pos: [gx as f32, h as f32, gz as f32],
                 normal: nrm.map(|v| v as f32),
                 color: colour(ground, h, nrm),

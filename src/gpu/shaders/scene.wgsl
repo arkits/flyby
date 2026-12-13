@@ -31,17 +31,21 @@ struct Globals {
 @group(0) @binding(6) var aerial: texture_2d_array<f32>;
 @group(0) @binding(7) var aerial_sampler: sampler;
 var<private> ground_grad: vec4<f32>;
+// Aircraft skin detail for shade(): x albedo, y gloss (1 = clean paint).
+var<private> skin_mod: vec2<f32> = vec2(1.0, 1.0);
 
 struct VIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) local: vec4<f32>,
 };
 struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) local: vec4<f32>,
 };
 
 @vertex
@@ -51,6 +55,7 @@ fn vs_mesh(v: VIn) -> VOut {
     o.world = v.pos;
     o.normal = v.normal;
     o.color = v.color;
+    o.local = v.local;
     return o;
 }
 
@@ -337,6 +342,37 @@ fn terrain(base: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     return base * (1.0 + (n - 0.5) * 0.22 * (0.35 + 0.65 * detail(world, 4000.0)));
 }
 
+// Aircraft skin in the model's own frame (metres; w = model length):
+// panel seams on a staggered grid of plates, slightly uneven plate tints,
+// grime streaking aft and exhaust soot at the tail. Returns (albedo, gloss).
+fn skin(l: vec4<f32>) -> vec2<f32> {
+    let p = l.xyz;
+    let scale = clamp(l.w / 15.0, 0.6, 1.6);
+    let size = vec3(1.15, 0.85, 1.55) * scale;
+    var q = p / size;
+    // plates of uneven length, offset row by row
+    let row = floor(q.xy);
+    q.z = q.z * (0.75 + 0.5 * hash(row + vec2(3.7, 1.3))) + hash(row);
+    let cell = floor(q);
+    let edge = (0.5 - abs(fract(q) - 0.5)) * size;
+    // a seam only where the skin crosses the plane steeply (no contour rings)
+    let nl = normalize(cross(dpdx(p), dpdy(p)));
+    let fw = max(length(fwidth(p)), 1e-4);
+    let w = 0.012 * scale;
+    var seam = 0.0;
+    for (var k = 0; k < 3; k++) {
+        let steep = 1.0 - smoothstep(0.45, 0.8, abs(nl[k]));
+        seam = max(seam, steep * (1.0 - smoothstep(w, w + fw, edge[k])));
+    }
+    seam *= 1.0 - smoothstep(0.02, 0.09, fw);
+    let tint = 0.95 + 0.09 * hash(cell.xz + vec2(cell.y * 7.1, cell.y * 3.3));
+    let streak = vnoise(vec2((p.x + p.y) * 5.0, p.z * 0.35)) * vnoise(vec2((p.x - p.y) * 2.3, p.z * 0.2 + 4.0));
+    let aft = clamp(-p.z / max(l.w, 1.0) * 2.0, 0.0, 1.0);
+    let soot = smoothstep(0.55, 0.95, aft);
+    let grime = streak * (0.1 + 0.12 * aft) + soot * 0.3;
+    return vec2((1.0 - 0.36 * seam) * tint * (1.0 - grime), (1.0 - 0.5 * seam) * (1.0 - 1.6 * grime));
+}
+
 // ---- shading --------------------------------------------------------------
 // Materials (Vertex::color.a): 0 unlit, 1 matte, 2 metal (aircraft),
 // 3 ground marking (asphalt / paint), 4 building (concrete), 5 terrain.
@@ -387,10 +423,14 @@ fn shade(base_in: vec3<f32>, mat: f32, n_in: vec3<f32>, world: vec3<f32>) -> vec
             let dome = mix(horizon(), lin(g.sky.rgb) * 2.6, sqrt(max(r.y, 0.0)));
             let env = mix(lin(g.ground.rgb) * 1.8, dome, smoothstep(-0.13, 0.07, r.y));
             let glass = base.b > 0.7 && max(base.r, base.g) < 0.12;
-            let paint = select(mix(b, vec3(dot(b, vec3(0.21,0.72,0.07))), 0.26), vec3(0.012,0.035,0.05), glass);
-            let fres = 0.05 + 0.95 * pow(1.0 - clamp(dot(n,v),0.0,1.0), 5.0);
-            let glint = pow(max(dot(r,l),0.0), select(75.0, 350.0, glass)) * sh;
-            return paint * (ambient + sun * diff) + env * (fres + select(0.0,0.18,glass)) + sun * glint * 2.0;
+            // painted aircraft read as muted, slightly uneven colours
+            let k = select(skin_mod, vec2(1.0), glass);
+            // (cool hues toward military greys; display-team reds and yellows keep more colour)
+            let mute = select(0.3, 0.6, base.b > base.r);
+            let paint = select(mix(b, vec3(dot(b, vec3(0.21,0.72,0.07))), mute) * 0.9 * k.x, vec3(0.012,0.035,0.05), glass);
+            let fres = 0.04 + 0.96 * pow(1.0 - clamp(dot(n,v),0.0,1.0), 5.0);
+            let glint = pow(max(dot(r,l),0.0), select(60.0, 350.0, glass)) * sh;
+            return paint * (ambient + sun * diff) + env * (fres * mix(0.45, 1.0, k.y) + select(0.0,0.18,glass)) + sun * glint * 2.0 * max(k.y, 0.2);
         }
         return b * (ambient + sun * diff);
     }
@@ -404,7 +444,7 @@ fn shade(base_in: vec3<f32>, mat: f32, n_in: vec3<f32>, world: vec3<f32>) -> vec
         let h = normalize(l + v);
         let spec = pow(max(dot(n, h), 0.0), 80.0) * sh;
         let fres = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
-        c = c + sun * spec * 1.6 + lin(g.horizon.rgb) * fres * 0.9;
+        c = c * skin_mod.x + (sun * spec * 1.6 + lin(g.horizon.rgb) * fres * 0.9) * max(skin_mod.y, 0.3);
     }
     return c;
 }
@@ -430,6 +470,9 @@ fn fs_mesh(i: VOut) -> @location(0) vec4<f32> {
         let lamp = select(i.color.rgb,lin(i.color.rgb)*(4.0+8.0*(1.0-g.extra.z)),hdr());
         return vec4(finish(mix(horizon(),lamp,exp(-d*(1.0+d)))),depth_code(i.world));
     }
+    // (derivatives are taken here, in uniform control flow)
+    let sk = skin(i.local);
+    if (i.local.w > 0.0 && hdr()) { skin_mod = sk; }
     let c = shade(i.color.rgb, i.color.a, i.normal, i.world);
     return vec4(rain(finish(fog(c, i.world)),i.clip.xy), depth_code(i.world));
 }

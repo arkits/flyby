@@ -40,6 +40,9 @@ pub struct Vertex {
     pub normal: [f32; 3],
     /// sRGB colour 0..1 and the material (`MAT_*`).
     pub color: [f32; 4],
+    /// Aircraft only: the point in the model's own frame (metres) and the
+    /// model's length, for skin detail that stays put; zero elsewhere.
+    pub local: [f32; 4],
 }
 
 /// Translucent smoke vertex.
@@ -150,6 +153,7 @@ fn rounded_midpoint(a: Vertex, b: Vertex, round: bool) -> Vertex {
             m.pos[i] += (db * b.normal[i] - da * a.normal[i]) * 0.125;
         }
         m.normal[i] = (a.normal[i] + b.normal[i]) * 0.5;
+        m.local[i] = (a.local[i] + b.local[i]) * 0.5;
     }
     m
 }
@@ -159,6 +163,16 @@ fn mesh_srf(out: &mut Vec<Vertex>, srf: &Srf, pos: &PosAtt, material: f32, refin
     let wp: Vec<Point> = srf.v.iter().map(|v| conv_l2g(&v.p, &axs)).collect();
     // (the axis's trigonometry once, not per vertex: same result)
     let wn: Vec<Point> = srf.v.iter().map(|v| rot_fast_l2g(&v.n, &axs.t)).collect();
+    // skin detail (panel lines, grime) only on aircraft
+    let length = if material == MAT_METAL {
+        let (lo, hi) = srf
+            .v
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v.p.z), hi.max(v.p.z)));
+        (hi - lo).max(0.0) as f32
+    } else {
+        0.0
+    };
     for plg in &srf.p {
         if plg.vt.len() < 3 {
             continue;
@@ -171,10 +185,16 @@ fn mesh_srf(out: &mut Vec<Vertex>, srf: &Srf, pos: &PosAtt, material: f32, refin
             // Vertices flagged round (`R`) are smooth-shaded with the
             // vertex normal; the rest keep the flat face normal.
             let n = if srf.v[i].r { wn[i] } else { face_n };
+            let l = &srf.v[i].p;
             Vertex {
                 pos: p3(&wp[i]),
                 normal: p3(&n),
                 color: [c[0], c[1], c[2], mat],
+                local: if length > 0.0 {
+                    [l.x as f32, l.y as f32, l.z as f32, length]
+                } else {
+                    [0.0; 4]
+                },
             }
         };
         for k in 1..plg.vt.len() - 1 {
@@ -260,6 +280,7 @@ fn push_pc2(tris: &mut Vec<Vertex>, lines: &mut Vec<Vertex>, pic: &Pc2, pos: &Po
     for ob in &pic.obj {
         let c = col(&ob.col);
         let v = |q: &Point2| Vertex {
+            local: [0.0; 4],
             pos: p3(&conv_l2g(&Point::new(q.x, q.y, 0.0), &axs)),
             normal,
             color: [c[0], c[1], c[2], mat],
@@ -331,6 +352,7 @@ fn push_field(m: &mut FieldMesh, fld: &Field, pos: &PosAtt) {
                 let n = p3(&rot_l2g(&b.n[k], &obj.a));
                 for p in tr {
                     m.opaque.push(Vertex {
+                        local: [0.0; 4],
                         pos: p3(&conv_l2g(p, &tax)),
                         normal: n,
                         color: [c[0], c[1], c[2], MAT_TERRAIN],
@@ -348,6 +370,7 @@ fn push_field(m: &mut FieldMesh, fld: &Field, pos: &PosAtt) {
             for k in 1..w.len() - 1 {
                 for p in [&w[0], &w[k], &w[k + 1]] {
                     m.opaque.push(Vertex {
+                        local: [0.0; 4],
                         pos: p3(p),
                         normal: p3(&n),
                         color: [c[0], c[1], c[2], MAT_TERRAIN],
@@ -643,6 +666,7 @@ pub fn build(
                 if alt < 900.0 {
                     for v in &aircraft[start..] {
                         shadow.push(Vertex {
+                            local: [0.0; 4],
                             pos: [v.pos[0], 0.05, v.pos[2]],
                             normal: [0.0, 1.0, 0.0],
                             color: [0.0, 0.0, 0.0, a.max(0.04)],
@@ -662,11 +686,13 @@ pub fn build(
                 ([-20000.0, 0.0, x], [20000.0, 0.0, x]),
             ] {
                 grid.push(Vertex {
+                    local: [0.0; 4],
                     pos: a,
                     normal: [0.0, 1.0, 0.0],
                     color: c,
                 });
                 grid.push(Vertex {
+                    local: [0.0; 4],
                     pos: b,
                     normal: [0.0, 1.0, 0.0],
                     color: c,

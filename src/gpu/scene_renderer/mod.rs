@@ -200,7 +200,7 @@ impl SceneRenderer {
             bind_group_layouts: &[Some(&glayout)],
             immediate_size: 0,
         });
-        let mesh_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
+        let mesh_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4];
         let smoke_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x2];
         let mesh_buf = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
@@ -716,6 +716,7 @@ impl SceneRenderer {
             let r = 40000.0;
             let c = [scene.ground[0], scene.ground[1], scene.ground[2], 0.0];
             let v = |x: f32, z: f32| Vertex {
+                local: [0.0; 4],
                 pos: [ex + x, 0.0, ez + z],
                 normal: [0.0, 1.0, 0.0],
                 color: c,

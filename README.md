@@ -55,7 +55,8 @@ share cameras, photo mode, sound and graphics settings.
   card comes up when the air show starts and whenever the mouse moves,
   and fades after three seconds.
 
-With the GPU renderer every aircraft gets engine flames (afterburner
+With the GPU renderer every aircraft gets a weathered skin (muted paint,
+panel seams, grime and exhaust soot), engine flames (afterburner
 plumes with shock diamonds at full power) and blinking navigation lights
 and strobes that stand out at dusk and night (`r_drawglow`).
 

@@ -11,6 +11,7 @@ const LAMP: Paint = [1.0, 0.94, 0.77, MAT_LAMP];
 
 fn quad(out: &mut Vec<Vertex>, corners: [[f32; 3]; 4], normal: [f32; 3], color: Paint) {
     out.extend([0, 1, 2, 0, 2, 3].map(|i| Vertex {
+        local: [0.0; 4],
         pos: corners[i],
         normal,
         color,
