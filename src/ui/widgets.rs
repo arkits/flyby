@@ -1,4 +1,4 @@
-//! Immediate-mode widgets drawn in the VGUI style.
+//! Immediate-mode flight deck controls.
 
 use std::collections::HashMap;
 
@@ -198,15 +198,23 @@ impl<'a> Ui<'a> {
         if r.contains(p.pos) {
             self.s.over_ui = true;
         }
-        self.c.drop_shadow(*r, 8.0, 4);
-        self.c.fill_round_edge(*r, 8.0, 9.0, FRAME_BORDER);
-        self.c.fill_round(r.inset(1.0 / self.c.scale), 7.0, FRAME_BG);
-        self.c.hline(r.x + 8.0, r.y + 1.0, r.w - 16.0, Rgba(255, 255, 255, 34));
-        self.bold(r.x + 14.0, r.y + 9.0, title, FONT_TITLE, WHITE);
+        self.c.fill(*r, FRAME_BG);
+        self.c.outline(*r, ORANGE);
+        self.c.fill(Rect::new(r.x, r.y, r.w, 30.0), ORANGE);
+        self.c.text(
+            r.x + 10.0,
+            r.y + 2.0,
+            if title == "Options" { "設定" } else { "記録" },
+            Face::Mincho,
+            18.0,
+            INK,
+        );
+        self.bold(r.x + 57.0, r.y + 3.0, &title.to_uppercase(), 19.0, INK);
+        self.stripes(Rect::new(r.right() - 138.0, r.y + 6.0, 98.0, 18.0), INK);
         // close box
         let cb = Rect::new(r.right() - 28.0, r.y + 7.0, 18.0, 18.0);
         let (hover, clicked) = self.interact(wid ^ 0xC105E, cb);
-        let col = if hover { WHITE } else { DULL_WHITE };
+        let col = if hover { WHITE } else { INK };
         let (x0, y0, x1, y1) = (cb.x + 5.0, cb.y + 5.0, cb.right() - 5.0, cb.bottom() - 5.0);
         self.c.line((x0, y0), (x1, y1), 1.6, col);
         self.c.line((x1, y0), (x0, y1), 1.6, col);
@@ -223,11 +231,7 @@ impl<'a> Ui<'a> {
             CONTROL_BG.lerp(CONTROL_HOVER, t)
         };
         self.c.fill(r, bg);
-        if down {
-            self.c.bevel(r, BEVEL_DARK, BEVEL_LIGHT);
-        } else {
-            self.c.bevel(r, BEVEL_LIGHT, BEVEL_DARK);
-        }
+        self.c.outline(r, if enabled { ORANGE } else { BEVEL_DARK });
         if enabled {
             let col = OFF_WHITE.lerp(WHITE, t);
             let o = if down { 1.0 / self.c.scale } else { 0.0 };
@@ -263,20 +267,16 @@ impl<'a> Ui<'a> {
                 CONTROL_BG.lerp(CONTROL_HOVER, t)
             };
             self.c.fill(b, bg);
-            if on {
-                self.c.bevel(b, BEVEL_DARK, BEVEL_LIGHT.with_alpha(120));
-            } else {
-                self.c.bevel(b, BEVEL_LIGHT, BEVEL_DARK);
-            }
+            self.c.outline(b, ORANGE);
             let col = if !enabled {
                 DISABLED
             } else if on {
-                WHITE
+                INK
             } else {
                 OFF_WHITE.lerp(WHITE, t)
             };
             let face = if on { Face::Bold } else { Face::Regular };
-            self.text_centered(b, label, face, FONT_NORMAL, col);
+            self.text_centered(b, &label.to_uppercase(), face, FONT_NORMAL, col);
             if clicked {
                 out = Some(i);
             }
@@ -355,8 +355,8 @@ impl<'a> Ui<'a> {
         let pos = self.s.ptr.pos;
         self.c
             .fill(Rect::new(rect.x + 2.0, rect.y + 3.0, rect.w, rect.h), Rgba(0, 0, 0, 80));
-        self.c.fill(rect, Rgba(50, 50, 50, 252));
-        self.c.outline(rect, Rgba(120, 120, 120, 255));
+        self.c.fill(rect, ENTRY_BG);
+        self.c.outline(rect, ORANGE);
         for (i, it) in items.iter().enumerate() {
             let rr = Rect::new(rect.x + 2.0, rect.y + 2.0 + i as f32 * row_h, rect.w - 4.0, row_h);
             let hover = rr.contains(pos);
@@ -364,7 +364,7 @@ impl<'a> Ui<'a> {
                 self.c.fill(rr, SELECTION);
             }
             let col = if hover {
-                WHITE
+                INK
             } else if i == selected {
                 ORANGE
             } else {
@@ -397,11 +397,13 @@ impl<'a> Ui<'a> {
         } else {
             0.0
         };
-        self.sunken(track, ENTRY_BG);
-        self.c.fill(
-            Rect::new(track.x + 1.0, track.y + 1.0, (track.w - 2.0) * t, track.h - 2.0),
-            SELECTION_DIM,
-        );
+        let segment = track.w / 36.0;
+        for i in 0..36 {
+            self.c.fill(
+                Rect::new(track.x + i as f32 * segment, track.y - 2.0, segment - 1.5, 9.0),
+                if (i as f32 + 0.5) < 36.0 * t { MINT } else { BEVEL_DARK },
+            );
+        }
         for i in 0..=10 {
             let x = track.x + track.w * i as f32 / 10.0;
             self.c.vline(
@@ -412,9 +414,9 @@ impl<'a> Ui<'a> {
             );
         }
         let tx = track.x + track.w * t;
-        let thumb = Rect::new(tx - 4.0, r.y + 1.0, 8.0, 16.0);
+        let thumb = Rect::new(tx - 2.5, r.y + 1.0, 5.0, 16.0);
         let hot = hover || self.s.active == Some(wid);
-        self.raised(thumb, if hot { CONTROL_HOVER } else { CONTROL_BG });
+        self.c.fill(thumb, if hot { WHITE } else { ORANGE });
         changed
     }
 
@@ -435,35 +437,23 @@ impl<'a> Ui<'a> {
             if hover && self.s.ptr.pressed {
                 *sel = i;
             }
-            let bg = if active {
-                PAGE_BG
-            } else if hover {
-                Rgba(66, 66, 66, 255)
-            } else {
-                TAB_BG
-            };
-            // rounded top: draw a rounded rect and square off the bottom
-            self.c
-                .fill_round(r, 4.0, BEVEL_LIGHT.with_alpha(if active { 140 } else { 60 }));
-            let inner = Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 1.0);
-            self.c.fill_round(inner, 3.5, bg);
-            self.c.fill(Rect::new(inner.x, inner.bottom() - 4.0, inner.w, 4.0), bg);
-            if !active {
-                self.c.hline(r.x, y + h, r.w, BEVEL_LIGHT.with_alpha(120));
-            }
-            let col = if active {
-                WHITE
-            } else if hover {
-                OFF_WHITE
-            } else {
-                DULL_WHITE
-            };
+            self.c.fill(
+                r,
+                if active {
+                    ORANGE
+                } else if hover {
+                    CONTROL_HOVER
+                } else {
+                    TAB_BG
+                },
+            );
+            self.c.outline(r, if active { ORANGE } else { BEVEL_LIGHT });
             self.text_centered(
-                Rect::new(r.x, y + 2.0, r.w, h - 2.0),
-                name,
-                Face::Regular,
-                FONT_NORMAL,
-                col,
+                r,
+                &name.to_uppercase(),
+                Face::Bold,
+                15.0,
+                if active { INK } else { ORANGE },
             );
             tx += w + 2.0;
         }
@@ -489,7 +479,7 @@ impl<'a> Ui<'a> {
             self.c.fill(r, Rgba(255, 255, 255, 14));
         }
         for &(x, t) in cols {
-            let col = if selected { WHITE } else { OFF_WHITE };
+            let col = if selected { INK } else { OFF_WHITE };
             self.text_in(
                 Rect::new(r.x + x, r.y, r.w - x, r.h),
                 6.0,
@@ -506,7 +496,7 @@ impl<'a> Ui<'a> {
     pub fn scrollbar(&mut self, wid: u64, r: Rect, content: f32, view: f32, scroll: &mut f32) {
         let max = (content - view).max(0.0);
         *scroll = scroll.clamp(0.0, max);
-        self.sunken(r, Rgba(46, 46, 46, 255));
+        self.sunken(r, ENTRY_BG);
         if max <= 0.0 {
             return;
         }
@@ -526,36 +516,53 @@ impl<'a> Ui<'a> {
         self.raised(thumb, if hot { CONTROL_HOVER } else { CONTROL_BG });
     }
 
-    /// A Half-Life 2 style main-menu entry; `focused` highlights it as the
-    /// keyboard selection.  Returns (hovered, clicked).
+    /// Diagonal hatching bounded by a rectangular plate.
+    pub fn stripes(&mut self, r: Rect, color: Rgba) {
+        let mut x = r.x;
+        let dx = r.h * 0.55;
+        while x + dx + 6.0 <= r.right() {
+            self.c.fill_poly(
+                &[
+                    (x, r.bottom()),
+                    (x + dx, r.y),
+                    (x + dx + 6.0, r.y),
+                    (x + 6.0, r.bottom()),
+                ],
+                color,
+            );
+            x += 11.0;
+        }
+    }
+
     pub fn menu_item(
         &mut self,
         wid: u64,
         x: f32,
         y: f32,
         label: &str,
-        size: f32,
+        number: usize,
         enabled: bool,
         focused: bool,
     ) -> (bool, bool) {
-        let r = Rect::new(x - 9.0, y - 3.0, 256.0, 32.0);
+        let r = Rect::new(x, y, 264.0, 31.0);
         let (hover, clicked) = if enabled { self.interact(wid, r) } else { (false, false) };
-        let t = self.s.anim(wid, enabled && (hover || focused), 10.0);
-        if t > 0.0 {
-            self.c
-                .gradient_h(r, Rgba(60, 166, 151, (110.0 * t) as u8), Rgba(31, 83, 96, 0));
-        }
-        self.c.fill(
-            Rect::new(r.x, y + 5.0, 3.0, 15.0),
-            DULL_WHITE.with_alpha(65).lerp(ORANGE, t),
+        let t = self.s.anim(wid, enabled && (hover || focused), 12.0);
+        let bg = ENTRY_BG.lerp(ORANGE, t);
+        let fg = ORANGE.lerp(INK, t);
+        self.c.fill(r, bg);
+        self.c.outline(r, BEVEL_LIGHT.lerp(ORANGE, t));
+        self.text_centered(
+            Rect::new(x, y, 36.0, r.h),
+            &format!("{number:02}"),
+            Face::Mono,
+            15.0,
+            fg,
         );
-        self.c.text(
-            x + 8.0 + 6.0 * t,
-            y,
-            label,
-            Face::Bold,
-            size,
-            OFF_WHITE.lerp(HUD_YELLOW, t),
+        self.c.vline(x + 35.0, y + 5.0, 21.0, fg);
+        self.text_in(r, 47.0, label, Face::Bold, 18.0, OFF_WHITE.lerp(INK, t));
+        self.c.fill_poly(
+            &[(x + 245.0, y + 10.0), (x + 253.0, y + 15.5), (x + 245.0, y + 21.0)],
+            fg,
         );
         (hover, clicked)
     }

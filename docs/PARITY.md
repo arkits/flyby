@@ -93,7 +93,10 @@ and is kept outside the ported code:
   `FlyBy::draw_external` on software.
 * The menu stops the simulation clock independently of manual pause. It
   retains the background and skips unchanged overlays. The engine uses
-  Rajdhani and Share Tech Mono for menus and instruments.
+  Barlow Condensed and League Gothic for controls and headings, Share Tech
+  Mono for readings and a subset of Shippori Mincho for Japanese labels.
+  Orange panel outlines and mint numbers are drawn on the UI overlay.
+  Warnings retain a readable white label while red stripes pulse.
 * Both modes use `r_drawgrid` (off by default, legacy alias `sim_grid`)
   and the same GPU material, lighting and lens settings. They share
   dynamic sun and moon lighting, aerial haze, cloud shadows, procedural farmland and asphalt,

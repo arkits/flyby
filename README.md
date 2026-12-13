@@ -340,8 +340,13 @@ docs/PARITY.md  parity notes and known deviations
 The original FLYBY2 sources and data are Copyright 2022 Soji Yamakawa and
 distributed under the BSD 3-Clause licence reproduced in
 [`assets/LICENSE-FLYBY2`](assets/LICENSE-FLYBY2).  This port is offered under
-the same terms. The menus and instruments use [Rajdhani](assets/fonts/rajdhani/OFL.txt)
-and [Share Tech Mono](assets/fonts/sharetechmono/OFL.txt), both under the
+the same terms. The flight deck takes visual cues from the Original theme of
+[Evangelion UI](https://www.ff.bio/ui/evangelion). Its controls are drawn
+by the simulator's own Rust painter. The embedded faces are
+[Barlow Condensed](assets/fonts/barlowcondensed/OFL.txt),
+[League Gothic](assets/fonts/leaguegothic/OFL.txt),
+[Share Tech Mono](assets/fonts/sharetechmono/OFL.txt) and a small Japanese
+label subset of [Shippori Mincho](assets/fonts/shipporimincho/OFL.txt), under the
 SIL Open Font License. The fallback face is a Latin subset of Wine's Tahoma replacement
 (LGPL 2.1, [`assets/fonts/LICENSE-WineTahoma`](assets/fonts/LICENSE-WineTahoma)),
 a metric-compatible stand-in for Microsoft Tahoma, which cannot be

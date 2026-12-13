@@ -566,39 +566,25 @@ impl Shell {
 
     fn draw_main_menu(&mut self, ui: &mut Ui, e: &Engine, cmds: &mut Vec<String>) {
         let (w, h) = ui.c.size();
-        let x = (w * 0.065).clamp(30.0, 94.0);
-        let panel = x + 272.0;
-        ui.c.fill(Rect::new(0.0, 0.0, panel, h), Rgba(4, 16, 28, 222));
-        ui.c.vline(panel, 0.0, h, Rgba(152, 236, 230, 120));
-        let top = (h * 0.14).max(18.0);
-        let status = if self.started {
-            "SIMULATION PAUSED"
-        } else {
-            "FLIGHT SIMULATOR"
-        };
-        ui.c.text(x, top, status, Face::Mono, 14.0, HUD_YELLOW);
-        let lw = ui.c.text(x - 3.0, top + 11.0, "FLYBY", Face::Bold, 76.0, WHITE);
-        ui.c.text(x + lw + 3.0, top + 11.0, "2", Face::Bold, 76.0, ORANGE);
-        ui.c.hline(x, top + 101.0, 224.0, BEVEL_LIGHT);
-        for i in 0..4 {
-            let sx = x + 184.0 + i as f32 * 10.0;
-            ui.c.line((sx, top + 106.0), (sx + 6.0, top + 96.0), 3.0, HUD_YELLOW);
-        }
-        ui.c.text(
-            x,
-            top + 115.0,
-            &format!(
-                "{}  /  {}",
-                e.environment.clock(),
-                e.cvars[e.cvar_index("env_weather").unwrap()].display().to_uppercase()
-            ),
-            Face::Mono,
-            14.0,
-            OFF_WHITE,
-        );
-        let mut y = top + 160.0;
-        let step = ((h - y - 22.0) / 8.5).clamp(32.0, 41.0);
-        let size = FONT_MENU;
+        let x = 26.0;
+        let panel = x * 2.0 + 264.0;
+        ui.c.fill(Rect::new(0.0, 0.0, panel, h), INK.with_alpha(243));
+        ui.c.vline(panel, 0.0, h, ORANGE);
+        let top = (h * 0.15 - 54.0).clamp(22.0, 160.0);
+        let status = if self.started { "PAUSED" } else { "STANDBY" };
+        let title = Rect::new(x, top, 264.0, 28.0);
+        ui.c.fill(title, ORANGE);
+        ui.text_in(title, 7.0, "飛行制御装置", Face::Mincho, 17.0, INK);
+        ui.stripes(Rect::new(x + 120.0, top + 4.0, 144.0, 20.0), INK);
+        let lw = ui.c.text(x - 1.0, top + 23.0, "FLYBY", Face::Display, 108.0, OFF_WHITE);
+        ui.c.text(x + lw + 7.0, top + 23.0, "02", Face::Display, 108.0, ORANGE);
+        ui.c.hline(x, top + 146.0, 264.0, ORANGE);
+        ui.c.text(x, top + 151.0, "FLIGHT SIMULATOR", Face::Bold, 16.0, ORANGE);
+        let sw = ui.c.measure(status, Face::Mono, 15.0);
+        ui.c.text(x + 264.0 - sw, top + 153.0, status, Face::Mono, 15.0, MINT);
+        ui.c.fill(Rect::new(x + 251.0 - sw, top + 158.0, 7.0, 7.0), MINT);
+        let mut y = top + 187.0;
+        let step = ((h - y - 33.0) / 8.5).clamp(34.0, 42.0);
         let modal = self.options.is_none() && !self.console_open;
         let mode = e.sim_mode();
         let resume = match (self.started, mode) {
@@ -630,8 +616,8 @@ impl Shell {
                 y += step * 0.4;
             }
             let wid = id("mm").wrapping_add(action as u64);
-            let focused = self.menu_focus == Some(i);
-            let (hover, clicked) = ui.menu_item(wid, x, y, label, size, modal, focused);
+            let focused = self.menu_focus.unwrap_or(0) == i;
+            let (hover, clicked) = ui.menu_item(wid, x, y, label, i + 1, modal, focused);
             if hover {
                 self.menu_focus = Some(i);
             }
@@ -671,18 +657,34 @@ impl Shell {
 
         self.draw_quick_settings(ui, e, x + 330.0, modal, cmds);
 
-        // Footer
+        // Flight identification and local clock stay clear of the aircraft.
         let t = e.telemetry();
-        let mode = MODE_NAMES
-            .get(e.sim_mode())
-            .copied()
-            .unwrap_or("")
-            .split(" (")
-            .next()
-            .unwrap_or("");
-        let foot = format!("{mode}   ·   seed {}   ·   {}   ·   {}", e.seed, t.aircraft, t.maneuver);
-        let fw = ui.c.measure(&foot, Face::Regular, FONT_SMALL);
-        ui.text(w - fw - 16.0, h - 24.0, &foot, FONT_SMALL, OFF_WHITE);
+        let r = Rect::new(w - 324.0, 24.0, 300.0, 85.0);
+        ui.c.fill(r, INK.with_alpha(236));
+        ui.c.outline(r, ORANGE);
+        ui.c.text(r.x + 11.0, r.y + 6.0, "現在時刻", Face::Mincho, 15.0, ORANGE);
+        ui.c.text(
+            r.x + 10.0,
+            r.y + 21.0,
+            &e.environment.clock(),
+            Face::Display,
+            49.0,
+            ORANGE,
+        );
+        ui.c.vline(r.x + 112.0, r.y + 9.0, 67.0, BEVEL_LIGHT);
+        let weather = e.cvars[e.cvar_index("env_weather").unwrap()].display().to_uppercase();
+        for (i, (label, value)) in [
+            ("MODE", if mode == 0 { "AIR SHOW" } else { "FREE FLIGHT" }),
+            ("UNIT", &t.aircraft),
+            ("WX", &weather),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let row = r.y + 10.0 + 22.0 * i as f32;
+            ui.c.text(r.x + 125.0, row, label, Face::Bold, 14.0, ORANGE);
+            ui.c.text(r.x + 179.0, row, value, Face::Mono, 15.0, MINT);
+        }
     }
 
     /// The quick settings panel in the main menu's bottom-right corner:
@@ -695,11 +697,11 @@ impl Shell {
         if r.x < min_x || r.y < 8.0 {
             return;
         }
-        ui.c.fill(r, Rgba(5, 19, 31, 225));
-        ui.c.hline(r.x, r.y, r.w, HUD_YELLOW);
-        ui.c.fill_round(Rect::new(r.x, r.y + 10.0, 3.0, 18.0), 1.5, ORANGE);
-        ui.bold(r.x + 14.0, r.y + 11.0, "QUICK SETTINGS", FONT_TITLE, WHITE);
-
+        ui.c.fill(r, INK.with_alpha(240));
+        ui.c.outline(r, ORANGE);
+        ui.c.text(r.x + 12.0, r.y + 6.0, "設定", Face::Mincho, 18.0, ORANGE);
+        ui.c.text(r.x + 58.0, r.y + 8.0, "QUICK SETTINGS", Face::Bold, 17.0, ORANGE);
+        ui.stripes(Rect::new(r.x + 180.0, r.y + 10.0, 110.0, 14.0), ORANGE);
         let lx = r.x + 14.0;
         let cx = r.x + 92.0;
         let cw = r.right() - 14.0 - cx;
@@ -830,7 +832,7 @@ impl Shell {
         self.console.rect = Some(r);
 
         let text_r = Rect::new(r.x + 12.0, r.y + 38.0, r.w - 24.0 - 16.0, r.h - 38.0 - 48.0);
-        ui.c.fill(text_r, Rgba(26, 26, 26, 235));
+        ui.c.fill(text_r, ENTRY_BG);
         ui.c.bevel(text_r, BEVEL_DARK, BEVEL_LIGHT.with_alpha(100));
         let lh = 15.0;
         let visible = ((text_r.h - 8.0) / lh).floor().max(1.0) as usize;

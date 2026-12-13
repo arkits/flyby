@@ -3,16 +3,17 @@
 
 use super::*;
 
-/// An HL2-style HUD panel: label in small caps, value large with glow.
+/// Compact telemetry plate.
 pub(super) fn hud_box(ui: &mut Ui, x: f32, y: f32, label: &str, value: &str, min_w: f32) -> f32 {
     let vs = 30.0;
     let lw = ui.c.measure(label, Face::Bold, 9.5);
     let vw = ui.c.measure(value, Face::Bold, vs);
     let w = (lw + vw + 34.0).max(min_w);
     let h = 50.0;
-    ui.c.fill_round(Rect::new(x, y, w, h), 7.0, HUD_BG);
-    ui.c.text(x + 12.0, y + h - 20.0, label, Face::Bold, 9.5, HUD_YELLOW_DIM);
-    ui.c.text_glow(x + w - vw - 12.0, y + 6.0, value, Face::Bold, vs, HUD_YELLOW, HUD_GLOW);
+    ui.c.fill(Rect::new(x, y, w, h), HUD_BG);
+    ui.c.outline(Rect::new(x, y, w, h), ORANGE);
+    ui.c.text(x + 12.0, y + h - 20.0, label, Face::Bold, 12.0, ORANGE);
+    ui.c.text_glow(x + w - vw - 12.0, y + 6.0, value, Face::Bold, vs, MINT, HUD_GLOW);
     w
 }
 
@@ -32,15 +33,16 @@ pub(super) fn draw_telemetry(ui: &mut Ui, e: &Engine) {
     let sw = ui.c.measure(&sub, Face::Bold, 9.5);
     let bw = vw.max(sw) + 28.0;
     let bx = w - bw - 18.0;
-    ui.c.fill_round(Rect::new(bx, y, bw, 50.0), 7.0, HUD_BG);
-    ui.c.text_glow(bx + 14.0, y + 5.0, &name, Face::Bold, 26.0, HUD_YELLOW, HUD_GLOW);
-    ui.c.text(bx + 14.0, y + 34.0, &sub, Face::Bold, 9.5, HUD_YELLOW_DIM);
+    ui.c.fill(Rect::new(bx, y, bw, 50.0), HUD_BG);
+    ui.c.outline(Rect::new(bx, y, bw, 50.0), ORANGE);
+    ui.c.text_glow(bx + 14.0, y + 5.0, &name, Face::Bold, 26.0, MINT, HUD_GLOW);
+    ui.c.text(bx + 14.0, y + 34.0, &sub, Face::Bold, 9.5, MINT_DIM);
 
     // attitude strip above the right panel
     let s = format!("PITCH {:+.0}°   BANK {:+.0}°", t.pitch, t.bank);
     let aw = ui.c.measure(&s, Face::Bold, 9.5);
     ui.c.fill_round(Rect::new(w - aw - 18.0 - 24.0, y - 28.0, aw + 24.0, 20.0), 5.0, HUD_BG);
-    ui.c.text(w - aw - 18.0 - 12.0, y - 24.0, &s, Face::Bold, 9.5, HUD_YELLOW_DIM);
+    ui.c.text(w - aw - 18.0 - 12.0, y - 24.0, &s, Face::Bold, 9.5, MINT_DIM);
 }
 
 /// Project a world direction into UI coordinates (None if behind).
@@ -63,8 +65,8 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
     use crate::sim::math::v3;
     let f = e.game.flight;
     let (w, h) = ui.c.size();
-    let green = HUD_YELLOW;
-    let dim = HUD_YELLOW_DIM;
+    let green = MINT;
+    let dim = MINT_DIM;
     let cam = e.get("cam_mode") as usize;
     if let (Some(v), true) = (e.game.view, cam == 1 || cam == 2) {
         // pitch ladder around the nose
@@ -132,7 +134,7 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
         }
     }
     // Scales roll continuously past the fixed centre indices.
-    let glass = Rgba(2, 22, 30, 168);
+    let glass = INK.with_alpha(201);
     let cy = h * 0.5;
     for (left, value, increment, label, aux) in [
         (true, f.speed * 3.6, 10.0, "KM/H", format!("M {:.2}", f.mach)),
@@ -141,8 +143,14 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
         let x = if left { w * 0.085 } else { w * 0.915 };
         let dir = if left { 1.0 } else { -1.0 };
         let edge = x + dir * 37.0;
-        ui.c.fill(Rect::new(x - 38.0, cy - 139.0, 76.0, 278.0), glass);
-        ui.c.vline(edge, cy - 109.0, 218.0, dim);
+        let tape = Rect::new(x - 38.0, cy - 139.0, 76.0, 278.0);
+        ui.c.fill(tape, glass);
+        ui.c.outline(tape, ORANGE);
+        let header = Rect::new(tape.x, tape.y, tape.w, 25.0);
+        ui.c.fill(header, ORANGE);
+        ui.text_in(header, 4.0, if left { "速度" } else { "高度" }, Face::Mincho, 14.0, INK);
+        ui.text_in(header, 38.0, label, Face::Bold, 14.0, INK);
+        ui.c.vline(edge, cy - 109.0, 218.0, ORANGE);
         let mark = value / increment;
         for n in -6..=6 {
             let k = mark.floor() as i32 + n;
@@ -152,7 +160,7 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
             }
             let major = k % 5 == 0;
             let len = if major { 14.0 } else { 7.0 };
-            ui.c.line((edge, y), (edge - dir * len, y), 1.3, green);
+            ui.c.line((edge, y), (edge - dir * len, y), 1.3, ORANGE);
             if major {
                 ui.text_centered(
                     Rect::new(x - 32.0 - dir * 6.0, y - 10.0, 64.0, 20.0),
@@ -164,21 +172,22 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
             }
         }
         let index = Rect::new(x - 41.0, cy - 17.0, 82.0, 34.0);
-        ui.c.fill(index, Rgba(3, 24, 31, 245));
-        ui.c.outline(index, green);
-        ui.text_centered(index, &format!("{value:.0}"), Face::Mono, 24.0, WHITE);
-        for (offset, text) in [(-137.0, label), (113.0, aux.as_str())] {
-            ui.text_centered(
-                Rect::new(x - 38.0, cy + offset, 76.0, 24.0),
-                text,
-                Face::Mono,
-                14.0,
-                green,
-            );
-        }
+        ui.c.fill(index, INK);
+        ui.c.outline(index, ORANGE);
+        ui.text_centered(index, &format!("{value:.0}"), Face::Mono, 25.0, MINT);
+        ui.c.hline(tape.x, cy + 110.0, tape.w, ORANGE);
+        ui.text_centered(
+            Rect::new(tape.x, cy + 113.0, tape.w, 24.0),
+            &aux,
+            Face::Mono,
+            14.0,
+            OFF_WHITE,
+        );
     }
     let cx = w * 0.5;
-    ui.c.fill(Rect::new(cx - 159.0, 15.0, 318.0, 40.0), glass);
+    let compass = Rect::new(cx - 159.0, 15.0, 318.0, 40.0);
+    ui.c.fill(compass, glass);
+    ui.c.outline(compass, ORANGE);
     let heading = f.heading as f32;
     for k in -6..=6 {
         let deg = (heading / 5.0).floor() as i32 * 5 + k * 5;
@@ -198,32 +207,51 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
         }
     }
     let hdg = Rect::new(cx - 26.0, 15.0, 52.0, 40.0);
-    ui.c.fill(hdg, Rgba(3, 24, 31, 255));
-    ui.c.outline(hdg, green);
+    ui.c.fill(hdg, ORANGE);
     ui.text_centered(
         hdg,
         &format!("{:03}", (heading.round() as i32).rem_euclid(360)),
         Face::Mono,
         23.0,
-        WHITE,
+        INK,
     );
     let by = h - 68.0 - if e.on("hud_telemetry") { 64.0 } else { 0.0 };
-    let strip = Rect::new(18.0, by + 16.0, 360.0, 34.0);
+    let strip = Rect::new(18.0, by, 378.0, 50.0);
     ui.c.fill(strip, glass);
-    ui.c.hline(strip.x, strip.y, strip.w * f.throttle as f32, green);
-    ui.text_centered(
-        strip,
-        &format!(
-            "THR {:3.0}%    G {:+.1}    AOA {:+.1}    {}",
-            f.throttle * 100.0,
-            f.nz,
-            f.alpha.to_degrees(),
-            e.environment.clock()
-        ),
+    ui.c.outline(strip, ORANGE);
+    ui.c.text(26.0, by + 3.0, "推力", Face::Mincho, 14.0, ORANGE);
+    ui.c.text(61.0, by + 4.0, "THR", Face::Bold, 14.0, ORANGE);
+    ui.c.text(
+        110.0,
+        by + 4.0,
+        &format!("{:3.0}%", 100.0 * f.throttle),
         Face::Mono,
         16.0,
-        green,
+        MINT,
     );
+    for k in 0..22 {
+        let col = if k as f64 + 0.5 > f.throttle * 22.0 {
+            BEVEL_DARK
+        } else if k >= 19 {
+            ORANGE
+        } else {
+            MINT
+        };
+        ui.c.fill(Rect::new(27.0 + k as f32 * 5.5, by + 27.0, 4.0, 14.0), col);
+    }
+    for (i, (label, readout)) in [
+        ("G LOAD", format!("{:+.1}", f.nz)),
+        ("AOA", format!("{:+.1}", f.alpha.to_degrees())),
+        ("LOCAL", e.environment.clock()),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let x = 157.0 + i as f32 * 79.0;
+        ui.c.vline(x, by, 50.0, BEVEL_LIGHT);
+        ui.text_centered(Rect::new(x, by + 2.0, 79.0, 18.0), label, Face::Bold, 14.0, ORANGE);
+        ui.text_centered(Rect::new(x, by + 19.0, 79.0, 27.0), readout, Face::Mono, 21.0, MINT);
+    }
     // warnings
     let blink = (now / 300.0) as i64 % 2 == 0;
     let mut warn = Vec::new();
@@ -235,18 +263,14 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
         warn.push("PULL UP");
     }
     for (i, t) in warn.iter().enumerate() {
-        if blink {
-            let tw = ui.c.measure(t, Face::Bold, 26.0);
-            ui.c.text_glow(
-                (w - tw) / 2.0,
-                h * 0.64 + i as f32 * 34.0,
-                t,
-                Face::Bold,
-                26.0,
-                HUD_RED,
-                Rgba(255, 0, 0, 60),
-            );
+        let alert = Rect::new(cx - 96.0, h * 0.64 + i as f32 * 40.0, 192.0, 36.0);
+        ui.c.fill(alert, INK);
+        ui.c.outline(alert, HUD_RED);
+        let color = if blink { HUD_RED } else { Rgba::rgb(155, 24, 8) };
+        for x in [alert.x + 4.0, alert.right() - 44.0] {
+            ui.stripes(Rect::new(x, alert.y + 4.0, 40.0, 28.0), color);
         }
+        ui.text_centered(alert, t, Face::Bold, 26.0, WHITE);
     }
     let mut tags = Vec::new();
     if f.smoke {
@@ -284,7 +308,8 @@ impl Shell {
         }
         let saved = ui.c.opacity;
         ui.c.opacity = saved * t;
-        ui.c.fill_round(r, 8.0, Rgba(20, 20, 20, 200));
+        ui.c.fill(r, FRAME_BG);
+        ui.c.outline(r, ORANGE);
         let col = |i: usize| r.x + 16.0 + i as f32 * (pw - 32.0) / 2.0;
         let sw = (pw - 32.0) / 2.0 - 150.0;
         let mut row = |ui: &mut Ui,
@@ -374,37 +399,31 @@ pub(super) fn draw_toast(ui: &mut Ui, e: &Engine, now: f64) {
     ui.c.opacity *= a;
     let tw = ui.c.measure(msg, Face::Bold, 13.0);
     let r = Rect::new(18.0, 18.0, tw + 28.0, 32.0);
-    ui.c.fill_round(r, 6.0, HUD_BG);
-    ui.c.fill_round(Rect::new(r.x, r.y, 4.0, r.h), 2.0, HUD_YELLOW_DIM);
-    ui.c.text(r.x + 15.0, r.y + 8.0, msg, Face::Bold, 13.0, HUD_YELLOW);
+    ui.c.fill(r, HUD_BG);
+    ui.c.outline(r, ORANGE);
+    ui.c.fill(Rect::new(r.x, r.y, 4.0, r.h), ORANGE);
+    ui.c.text(r.x + 15.0, r.y + 8.0, msg, Face::Bold, 13.0, MINT);
     ui.c.opacity = saved;
 }
 
 pub(super) fn draw_paused(ui: &mut Ui, now: f64) {
     let (w, _) = ui.c.size();
-    let pulse = 0.75 + 0.25 * ((now / 1000.0 * 3.0).sin() as f32);
-    let t = "PAUSED";
-    let tw = ui.c.measure(t, Face::Bold, 18.0);
-    let r = Rect::new((w - tw) / 2.0 - 20.0, 18.0, tw + 40.0, 36.0);
-    ui.c.fill_round(r, 7.0, HUD_BG);
-    ui.c.text_glow(
-        r.x + 20.0,
-        r.y + 7.0,
-        t,
-        Face::Bold,
-        18.0,
-        HUD_YELLOW.mul_alpha(pulse),
-        HUD_GLOW,
-    );
+    let pulse = 0.8 + 0.2 * libm::sin(now * 0.003) as f32;
+    let r = Rect::new(w * 0.5 - 87.0, 67.0, 174.0, 30.0);
+    ui.c.fill(r, INK);
+    ui.c.outline(r, ORANGE);
+    ui.stripes(Rect::new(r.x + 4.0, r.y + 4.0, 36.0, 22.0), ORANGE.mul_alpha(pulse));
+    ui.text_in(r, 44.0, "一時停止", Face::Mincho, 15.0, ORANGE);
+    ui.text_in(r, 112.0, "PAUSED", Face::Bold, 17.0, ORANGE);
 }
 
 pub(super) fn keycap(ui: &mut Ui, x: f32, y: f32, k: &str) -> f32 {
     let kw = ui.c.measure(k, Face::Bold, 10.5).max(10.0) + 12.0;
     let r = Rect::new(x, y, kw, 20.0);
-    ui.c.fill_round(r, 3.0, Rgba(255, 220, 0, 40));
-    ui.c.outline(r, Rgba(255, 220, 0, 110));
+    ui.c.fill(r, INK);
+    ui.c.outline(r, ORANGE);
     let tw = ui.c.measure(k, Face::Bold, 10.5);
-    ui.c.text(x + (kw - tw) / 2.0, y + 3.5, k, Face::Bold, 10.5, HUD_YELLOW);
+    ui.c.text(x + (kw - tw) / 2.0, y + 3.5, k, Face::Bold, 10.5, MINT);
     kw
 }
 
@@ -446,17 +465,20 @@ pub(super) fn draw_hints(ui: &mut Ui, e: &Engine) {
         total += ui.c.measure(what, Face::Bold, 11.0) + 16.0;
     }
     let bw = total + 16.0;
-    let y = if e.on("hud_telemetry") {
-        h - 50.0 - 18.0 - 44.0
-    } else {
-        h - 52.0
-    };
+    let mut y = h - 52.0;
+    if e.on("hud_telemetry") {
+        y -= 64.0;
+    }
+    if e.game.flight.player && e.on("hud_flight") {
+        y -= 58.0;
+    }
     let r = Rect::new(((w - bw) / 2.0).max(4.0), y, bw, 30.0);
-    ui.c.fill_round(r, 7.0, HUD_BG);
+    ui.c.fill(r, HUD_BG);
+    ui.c.outline(r, BEVEL_LIGHT);
     let mut x = r.x + 12.0;
     for (k, what) in &items {
         x += keycap(ui, x, r.y + 5.0, k) + 6.0;
-        x += ui.c.text(x, r.y + 7.5, what, Face::Bold, 11.0, HUD_YELLOW_DIM) + 16.0;
+        x += ui.c.text(x, r.y + 7.5, what, Face::Bold, 11.0, MINT_DIM) + 16.0;
     }
 }
 
@@ -508,7 +530,8 @@ pub(super) fn draw_perf(ui: &mut Ui, e: &Engine) {
         12.0
     };
     let r = Rect::new(w - pw - 12.0, top, pw, ph);
-    ui.c.fill_round(r, 6.0, Rgba(0, 0, 0, 140));
+    ui.c.fill(r, HUD_BG);
+    ui.c.outline(r, ORANGE);
 
     // graph: stacked bars per frame, 0..50 ms
     let g = Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, gh);

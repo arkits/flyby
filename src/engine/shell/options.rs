@@ -458,7 +458,7 @@ pub(super) fn page_world(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     // Select a quarter hour on a 24-hour strip. The colours indicate daylight,
     // independent of the weather profile selected below.
     let bar = Rect::new(r.x + 12.0, r.y + 33.0, r.w - 24.0, 56.0);
-    ui.c.text(bar.x, r.y, "LOCAL TIME   /   24 H", Face::Mono, 14.0, HUD_YELLOW);
+    ui.c.text(bar.x, r.y, "LOCAL TIME   /   24 H", Face::Mono, 14.0, MINT);
     let key = id("day-strip");
     ui.interact(key, bar);
     if ui.s.active == Some(key) {

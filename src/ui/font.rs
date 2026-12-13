@@ -10,6 +10,8 @@ pub enum Face {
     Regular,
     Bold,
     Mono,
+    Display,
+    Mincho,
 }
 
 pub struct Glyph {
@@ -18,7 +20,7 @@ pub struct Glyph {
 }
 
 pub struct Fonts {
-    faces: [Font; 3],
+    faces: [Font; 5],
     fallback: Font,
     cache: HashMap<(Face, char, u32), Glyph>,
 }
@@ -38,9 +40,11 @@ impl Fonts {
     pub fn new() -> Self {
         Fonts {
             faces: [
-                include_bytes!("../../assets/fonts/rajdhani/Rajdhani-SemiBold.ttf").as_slice(),
-                include_bytes!("../../assets/fonts/rajdhani/Rajdhani-Bold.ttf").as_slice(),
+                include_bytes!("../../assets/fonts/barlowcondensed/BarlowCondensed-Medium.ttf").as_slice(),
+                include_bytes!("../../assets/fonts/barlowcondensed/BarlowCondensed-Bold.ttf").as_slice(),
                 include_bytes!("../../assets/fonts/sharetechmono/ShareTechMono-Regular.ttf").as_slice(),
+                include_bytes!("../../assets/fonts/leaguegothic/LeagueGothic.ttf").as_slice(),
+                include_bytes!("../../assets/fonts/shipporimincho/FlightLabels.ttf").as_slice(),
             ]
             .map(|data| Font::from_bytes(data, FontSettings::default()).expect("embedded font")),
             fallback: Font::from_bytes(REGULAR, FontSettings::default()).expect("embedded font"),
