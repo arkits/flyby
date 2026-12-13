@@ -130,6 +130,37 @@ impl<'a> Ui<'a> {
         (hover, clicked)
     }
 
+    /// A HUD overlay the user can drag anywhere: `r` is where it sits by
+    /// default, `off` the user's offset from there (kept by the caller).
+    /// Returns where to draw it this frame, kept on screen.
+    pub fn movable(&mut self, wid: u64, r: Rect, off: &mut (f32, f32)) -> Rect {
+        let (sw, sh) = self.c.size();
+        let p = self.s.ptr;
+        let mut m = Rect::new(r.x + off.0, r.y + off.1, r.w, r.h);
+        if !self.blocked() && self.s.active.is_none() && p.pressed && m.contains(p.pos) {
+            self.s.active = Some(wid);
+            self.s.drag = (p.pos.0 - m.x, p.pos.1 - m.y);
+        }
+        if self.s.active == Some(wid) && p.down {
+            m.x = p.pos.0 - self.s.drag.0;
+            m.y = p.pos.1 - self.s.drag.1;
+        }
+        m.x = m.x.clamp(0.0, (sw - m.w).max(0.0));
+        m.y = m.y.clamp(0.0, (sh - m.h).max(0.0));
+        if self.s.active == Some(wid) {
+            *off = (m.x - r.x, m.y - r.y);
+        }
+        if m.contains(p.pos) {
+            self.s.over_ui = true;
+        }
+        m
+    }
+
+    /// Whether the overlay `wid` is under the pointer or being dragged.
+    pub fn grabbed_or_hovered(&self, wid: u64, r: Rect) -> bool {
+        self.s.active == Some(wid) || (self.s.active.is_none() && r.contains(self.s.ptr.pos))
+    }
+
     /// True if this click on `wid` follows another within 400 ms.
     fn double_click(&mut self, wid: u64) -> bool {
         let now = self.s.time;

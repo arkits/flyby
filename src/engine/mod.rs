@@ -160,6 +160,8 @@ pub struct Engine {
     pub metrics: Metrics,
     fonts: Option<Fonts>,
     menu_cached: bool,
+    /// The last UI overlay was a menu that may be kept while nothing changes.
+    ui_still: bool,
     menu_background: Vec<u32>,
     environment: environment::Environment,
     ui: UiState,
@@ -229,6 +231,7 @@ impl Engine {
             metrics: Metrics::default(),
             fonts: Some(Fonts::new()),
             menu_cached: false,
+            ui_still: false,
             menu_background: Vec::new(),
             environment: Default::default(),
             ui: UiState::default(),
@@ -298,6 +301,7 @@ impl Engine {
             || self.shell.options.is_some()
             || self.shell.console_open
             || self.game.photo.is_some()
+            || self.shell.pointer_awake
             || matches!(self.get("cam_mode") as usize, 3 | 4)
     }
 
@@ -557,6 +561,11 @@ impl Engine {
         }
     }
 
+    /// The menus stop the simulation clock (free flight only).
+    pub(crate) fn menu_holds(&self) -> bool {
+        (self.shell.menu_open || self.shell.options.is_some()) && self.sim_mode() != 0
+    }
+
     fn handle_keys(&mut self, input: &Input) {
         for &vk in &input.keys {
             if self.shell.capture_key(vk) {
@@ -617,10 +626,13 @@ impl Engine {
         self.handle_key_ups(input);
         self.handle_keys(input);
         self.handle_pad(input);
-        let menu = self.shell.menu_open || self.shell.options.is_some();
-        if !menu {
+        let menu_up = self.shell.menu_open || self.shell.options.is_some();
+        if !menu_up {
             self.shell.started = true;
         }
+        // The air show plays on behind the menus; free flight holds still
+        // (nobody is flying the jet), and that still frame is cached.
+        let menu = self.menu_holds();
         if menu != self.sim.menu_paused {
             self.sim.rebase(t0);
             self.sim.menu_paused = menu;
@@ -652,6 +664,24 @@ impl Engine {
             );
             return &self.out;
         }
+        // The air show plays on behind an unchanged menu: redraw only the
+        // scene and keep last frame's UI overlay.
+        let still_ui = gpu
+            && menu_up
+            && !menu
+            && self.ui_still
+            && !self.ui.changing
+            && self.ui.popup.is_none()
+            && !self.shell.console_open
+            && !self.on("cl_showfps")
+            && !self.on("cl_showperf")
+            && !input.down
+            && !input.pressed
+            && !input.released
+            && input.wheel == 0.0
+            && input.keys.is_empty()
+            && input.text.is_empty()
+            && self.ui.ptr.pos == (input.pointer.0 / self.ui_scale(), input.pointer.1 / self.ui_scale());
         let dt = self.environment.update(
             self.sim.at(t0),
             self.get("env_time"),
@@ -691,6 +721,7 @@ impl Engine {
             // overlay composited on top of it.  Clear what the UI drew last
             // frame (the rest is still transparent).
             match self.overlay_prev {
+                _ if still_ui && self.out.len() == sw * sh => {}
                 Some((size, (x0, y0, x1, y1))) if size == (sw, sh) && self.out.len() == sw * sh => {
                     if x0 < x1 {
                         for y in y0 as usize..y1 as usize {
@@ -812,6 +843,10 @@ impl Engine {
         );
 
         self.menu_cached = menu;
+        if still_ui {
+            self.overlay_dirty = Some([0; 4]);
+            return &self.out;
+        }
         // UI
         let scale = self.ui_scale();
         let ptr = Pointer {
@@ -863,6 +898,7 @@ impl Engine {
             }
             self.shell = sh_state;
         }
+        self.ui_still = gpu && (self.shell.menu_open || self.shell.options.is_some()) && self.toast.is_none();
         if let Some(line) = self.shell.pending_submit.take() {
             self.print(&format!("] {line}"), Tone::Echo);
             self.exec(&line);

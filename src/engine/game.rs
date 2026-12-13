@@ -479,7 +479,8 @@ impl Engine {
         let modal = self.ui_modal();
         let last = self.game.last_pointer.replace(input.pointer);
         let sens = self.get("m_sensitivity");
-        if !modal && input.down && !input.pressed {
+        // (not while a HUD overlay is being dragged)
+        if !modal && input.down && !input.pressed && self.ui.active.is_none() {
             if let Some((lx, ly)) = last {
                 let (dx, dy) = ((input.pointer.0 - lx) as f64, (input.pointer.1 - ly) as f64);
                 let s = 0.0045 * sens / self.pixel_ratio.max(0.5) as f64;

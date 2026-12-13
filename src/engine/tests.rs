@@ -526,3 +526,65 @@ fn flight_assist_levels_the_wings() {
     }
     assert!(e.game.flight.bank.abs() > 10.0, "held {}", e.game.flight.bank);
 }
+
+#[test]
+fn the_air_show_plays_on_behind_the_menu() {
+    let (mut e, t) = engine(640, 360);
+    e.gpu_available = true;
+    e.exec("sim_mode show; cl_showfps 0; cl_showperf 0");
+    e.set_menu(true);
+    for _ in 0..30 {
+        step(&mut e, &t, &Input::default());
+    }
+    let before = e.telemetry().show_time;
+    for _ in 0..30 {
+        step(&mut e, &t, &Input::default());
+    }
+    assert!(e.telemetry().show_time > before, "the show runs under the menu");
+    assert!(e.gpu_scene().unwrap().frozen.is_none());
+    // an unchanged menu is not repainted
+    assert_eq!(e.overlay_dirty(), Some([0; 4]));
+    // free flight still holds still behind it
+    e.exec("sim_mode flight");
+    step(&mut e, &t, &Input::default());
+    step(&mut e, &t, &Input::default());
+    let held = e.telemetry().show_time;
+    for _ in 0..10 {
+        step(&mut e, &t, &Input::default());
+    }
+    assert_eq!(e.telemetry().show_time, held);
+}
+
+#[test]
+fn hotkey_card_and_draggable_overlays() {
+    let (mut e, t) = engine(1024, 768);
+    e.gpu_available = true;
+    e.exec("sim_mode show; cl_showperf 1; cl_showfps 0");
+    step(&mut e, &t, &Input::default());
+    // the card comes up at the start of the show (without the cursor)
+    for _ in 0..20 {
+        step(&mut e, &t, &Input::default());
+    }
+    assert!(e.shell.card_until > t.get() && !e.wants_cursor());
+    // and goes after a few seconds
+    for _ in 0..250 {
+        step(&mut e, &t, &Input::default());
+    }
+    assert!(e.shell.card_until < t.get());
+    // moving the mouse brings it back, with the cursor
+    let at = |x: f32, y: f32, down: bool, pressed: bool, released: bool| Input {
+        pointer: (x, y),
+        down,
+        pressed,
+        released,
+        ..Input::default()
+    };
+    step(&mut e, &t, &at(500.0, 500.0, false, false, false));
+    assert!(e.wants_cursor() && e.shell.card_until > t.get());
+    // drag the performance panel by 200 px left and 300 px down
+    let (x, y) = (1024.0 - 100.0, 40.0);
+    step(&mut e, &t, &at(x, y, true, true, false));
+    step(&mut e, &t, &at(x - 200.0, y + 300.0, true, false, false));
+    step(&mut e, &t, &at(x - 200.0, y + 300.0, false, false, true));
+    assert_eq!(e.shell.overlay_off[super::shell::OV_PERF_INDEX], (-200.0, 300.0));
+}

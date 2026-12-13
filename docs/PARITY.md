@@ -91,8 +91,10 @@ and is kept outside the ported code:
   original loop and raw reference path remain separate from this scheduling.
   Free flight and team displays use the 120 Hz simulator and draw through
   `FlyBy::draw_external` on software.
-* The menu stops the simulation clock independently of manual pause. It
-  retains the background and skips unchanged overlays. The engine uses
+* The air show keeps playing behind the main menu and the options (from
+  start-up); while that menu is unchanged its overlay is kept and only the
+  scene is redrawn.  In free flight the menu stops the simulation clock,
+  independently of manual pause, and retains the background. The engine uses
   Barlow Condensed and League Gothic for controls and headings, Share Tech
   Mono for readings and a subset of Shippori Mincho for Japanese labels.
   Orange panel outlines and mint numbers are drawn on the UI overlay.

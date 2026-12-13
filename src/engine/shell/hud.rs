@@ -497,7 +497,20 @@ pub(super) fn shadow_text(ui: &mut Ui, x: f32, y: f32, t: &str, face: Face, size
     ui.c.text(x, y, t, face, size, c);
 }
 
-pub(super) fn draw_fps(ui: &mut Ui, e: &Engine) {
+/// Which HUD overlay an offset in `Shell::overlay_off` belongs to.
+pub(super) const OV_FPS: usize = 0;
+pub(super) const OV_PERF: usize = 1;
+pub(super) const OV_LEGEND: usize = 2;
+pub(super) const OV_CARD: usize = 3;
+
+/// A faint frame while the pointer is over a movable overlay.
+fn grab_hint(ui: &mut Ui, wid: u64, r: Rect) {
+    if ui.grabbed_or_hovered(wid, r) {
+        ui.c.outline(r, OFF_WHITE.with_alpha(120));
+    }
+}
+
+pub(super) fn draw_fps(ui: &mut Ui, e: &Engine, off: &mut [(f32, f32); 4]) {
     let mode = e.get("cl_showfps") as i32;
     if mode == 0 {
         return;
@@ -506,11 +519,36 @@ pub(super) fn draw_fps(ui: &mut Ui, e: &Engine) {
     let m = &e.metrics;
     let main = format!("{:.0} fps", m.fps);
     let tw = ui.c.measure(&main, Face::Bold, 14.0);
-    shadow_text(ui, w - tw - 14.0, 10.0, &main, Face::Bold, 14.0, fps_color(m.fps));
+    let sub = format!("{:.1} ms  ·  min {:.1}  max {:.1}", m.avg_ms, m.min_ms, m.max_ms);
+    let sw = if mode >= 2 {
+        ui.c.measure(&sub, Face::Regular, 11.0)
+    } else {
+        0.0
+    };
+    let bw = tw.max(sw) + 10.0;
+    let home = Rect::new(w - bw - 9.0, 7.0, bw, if mode >= 2 { 40.0 } else { 23.0 });
+    let wid = id("overlay-fps");
+    let r = ui.movable(wid, home, &mut off[OV_FPS]);
+    grab_hint(ui, wid, r);
+    shadow_text(
+        ui,
+        r.right() - 5.0 - tw,
+        r.y + 3.0,
+        &main,
+        Face::Bold,
+        14.0,
+        fps_color(m.fps),
+    );
     if mode >= 2 {
-        let s = format!("{:.1} ms  ·  min {:.1}  max {:.1}", m.avg_ms, m.min_ms, m.max_ms);
-        let sw = ui.c.measure(&s, Face::Regular, 11.0);
-        shadow_text(ui, w - sw - 14.0, 29.0, &s, Face::Regular, 11.0, OFF_WHITE);
+        shadow_text(
+            ui,
+            r.right() - 5.0 - sw,
+            r.y + 22.0,
+            &sub,
+            Face::Regular,
+            11.0,
+            OFF_WHITE,
+        );
     }
 }
 
@@ -535,10 +573,11 @@ fn perf_height(e: &Engine) -> f32 {
 /// Where the shortcut legend's top-right corner goes: (right margin, top).
 /// Beside the performance panel when it is open (below it the legend would
 /// cover the altitude tape), below the FPS counter, else in the corner.
-fn legend_corner(e: &Engine) -> (f32, f32) {
-    if e.get("cl_showperf") > 0.0 {
+fn legend_corner(e: &Engine, off: &[(f32, f32); 4]) -> (f32, f32) {
+    let home = |i: usize| off[i] == (0.0, 0.0);
+    if e.get("cl_showperf") > 0.0 && home(OV_PERF) {
         (12.0 + PERF_W + 8.0, perf_top(e))
-    } else if e.get("cl_showfps") >= 1.0 {
+    } else if e.get("cl_showfps") >= 1.0 && home(OV_FPS) {
         (12.0, perf_top(e))
     } else {
         (18.0, 14.0)
@@ -547,15 +586,28 @@ fn legend_corner(e: &Engine) -> (f32, f32) {
 
 const PERF_W: f32 = 300.0;
 
-pub(super) fn draw_perf(ui: &mut Ui, e: &Engine) {
+pub(super) fn draw_perf(ui: &mut Ui, e: &Engine, off: &mut [(f32, f32); 4]) {
     let detailed = e.get("cl_showperf") >= 2.0;
     let (w, _) = ui.c.size();
     let m = &e.metrics;
     let pw = PERF_W;
     let gh = PERF_GRAPH_H;
-    let r = Rect::new(w - pw - 12.0, perf_top(e), pw, perf_height(e));
+    let top = if off[OV_FPS] == (0.0, 0.0) { perf_top(e) } else { 12.0 };
+    let wid = id("overlay-perf");
+    let r = ui.movable(
+        wid,
+        Rect::new(w - pw - 12.0, top, pw, perf_height(e)),
+        &mut off[OV_PERF],
+    );
     ui.c.fill(r, HUD_BG);
-    ui.c.outline(r, ORANGE);
+    ui.c.outline(
+        r,
+        if ui.grabbed_or_hovered(wid, r) {
+            OFF_WHITE
+        } else {
+            ORANGE
+        },
+    );
 
     // graph: stacked bars per frame, 0..50 ms
     let g = Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, gh);
@@ -672,7 +724,7 @@ pub(super) fn metrics_cap() -> usize {
 
 /// Always-on key legend in the top-right corner: the next display in the
 /// air show, the flight controls in free flight (the hint strip fades).
-pub(super) fn draw_shortcuts(ui: &mut Ui, e: &Engine) {
+pub(super) fn draw_shortcuts(ui: &mut Ui, e: &Engine, off: &mut [(f32, f32); 4]) {
     let (w, _) = ui.c.size();
     // the shortest key bound to a command ("W" rather than "UPARROW")
     let key = |cmd: &str| {
@@ -710,14 +762,84 @@ pub(super) fn draw_shortcuts(ui: &mut Ui, e: &Engine) {
         .map(|(k, _)| ui.c.measure(k, Face::Bold, 10.5).max(10.0) + 12.0)
         .fold(0.0, f32::max);
     let bw = kw + lw + 30.0;
-    let (right, top) = legend_corner(e);
-    let r = Rect::new(w - bw - right, top, bw, 6.0 + rows.len() as f32 * 22.0);
+    let (right, top) = legend_corner(e, off);
+    let home = Rect::new(w - bw - right, top, bw, 6.0 + rows.len() as f32 * 22.0);
+    let wid = id("overlay-legend");
+    let r = ui.movable(wid, home, &mut off[OV_LEGEND]);
     ui.c.fill(r, HUD_BG);
-    ui.c.outline(r, ORANGE.with_alpha(150));
+    ui.c.outline(
+        r,
+        if ui.grabbed_or_hovered(wid, r) {
+            OFF_WHITE
+        } else {
+            ORANGE.with_alpha(150)
+        },
+    );
     for (i, (k, l)) in rows.iter().enumerate() {
         let y = r.y + 3.0 + i as f32 * 22.0;
         let cw = ui.c.measure(k, Face::Bold, 10.5).max(10.0) + 12.0;
         keycap(ui, r.x + 9.0 + kw - cw, y + 1.0, k);
         ui.c.text(r.x + 19.0 + kw, y + 3.0, l, Face::Bold, 12.0, ORANGE);
+    }
+}
+
+/// The air show's hotkey card: shown at the start and while the mouse
+/// moves, then faded out.
+pub(super) fn draw_hotkey_card(ui: &mut Ui, e: &Engine, off: &mut [(f32, f32); 4]) {
+    let (w, h) = ui.c.size();
+    let key = |cmd: &str| {
+        e.binds
+            .keys_for(cmd)
+            .iter()
+            .map(|k| cvar::key_name(*k))
+            .min_by_key(|n| n.len())
+    };
+    let list: [(&str, &str); 12] = [
+        ("nextshow", "Next display"),
+        ("incrementvar cam_mode 0 5 1", "Camera"),
+        ("pause", "Pause"),
+        ("photomode", "Photo mode"),
+        ("incrementvar smoke_style 0 3 1", "Smoke style"),
+        ("toggle r_drawsmoke", "Smoke on / off"),
+        ("stepvar host_timescale -0.25", "Slower"),
+        ("stepvar host_timescale 0.25", "Faster"),
+        ("incrementvar cl_showfps 0 2 1", "FPS counter"),
+        ("incrementvar cl_showperf 0 2 1", "Performance graph"),
+        ("incrementvar sim_mode 0 1 1", "Free flight"),
+        ("toggle hud_telemetry", "Telemetry"),
+    ];
+    let mut items: Vec<(String, &str)> = vec![("ESC".into(), "Menu")];
+    items.extend(list.iter().filter_map(|(c, l)| key(c).map(|k| (k, *l))));
+    let rows = items.len().div_ceil(2);
+    let col = 214.0;
+    let (bw, bh) = (2.0 * col + 24.0, 40.0 + rows as f32 * 25.0 + 10.0);
+    let home = Rect::new(
+        ((w - bw) / 2.0).round(),
+        (h * 0.62 - bh / 2.0).round().max(60.0),
+        bw,
+        bh,
+    );
+    let wid = id("overlay-card");
+    let r = ui.movable(wid, home, &mut off[OV_CARD]);
+    ui.c.fill(r, HUD_BG);
+    ui.c.outline(
+        r,
+        if ui.grabbed_or_hovered(wid, r) {
+            OFF_WHITE
+        } else {
+            ORANGE
+        },
+    );
+    let bar = Rect::new(r.x, r.y, r.w, 28.0);
+    ui.c.fill(bar, ORANGE);
+    ui.text_in(bar, 10.0, "制御", Face::Mincho, 16.0, INK);
+    ui.c.text(r.x + 50.0, r.y + 3.0, "HOTKEYS", Face::Bold, 18.0, INK);
+    ui.c.text(r.x + 136.0, r.y + 7.0, "AIR SHOW", Face::Mono, 12.0, INK);
+    ui.stripes(Rect::new(r.right() - 110.0, r.y + 5.0, 98.0, 18.0), INK);
+    for (i, (k, l)) in items.iter().enumerate() {
+        let x = r.x + 12.0 + (i / rows) as f32 * col;
+        let y = r.y + 40.0 + (i % rows) as f32 * 25.0;
+        let kw = keycap(ui, x, y, k);
+        ui.c.text(x + kw.max(44.0) + 10.0, y + 2.5, l, Face::Bold, 13.0, OFF_WHITE);
     }
 }

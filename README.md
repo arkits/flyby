@@ -50,7 +50,10 @@ share cameras, photo mode, sound and graphics settings.
   per-pixel-lit renderer to a 640×480 TIFF;
 * **overlays**: FPS counter, a performance graph (frame time split into
   simulation + 3D, post-processing and UI), a heading ribbon, speed and altitude tapes, a pitch ladder and key
-  hints.
+  hints.  The FPS counter, performance graph, key legend and the air
+  show's hotkey card can be dragged anywhere with the mouse; the hotkey
+  card comes up when the air show starts and whenever the mouse moves,
+  and fades after three seconds.
 
 The original software renderer remains available. The engine draws overlays
 on a separate copy of the frame.

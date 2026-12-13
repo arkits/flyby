@@ -424,6 +424,11 @@ impl OptionsDialog {
 
 /* ------------------------------------------------------------------ */
 
+/// How long the air show's hotkey card stays after the last mouse move.
+const CARD_MS: f64 = 3000.0;
+#[cfg(test)]
+pub(crate) const OV_PERF_INDEX: usize = hud::OV_PERF;
+
 pub struct Shell {
     pub menu_open: bool,
     pub options: Option<OptionsDialog>,
@@ -437,6 +442,17 @@ pub struct Shell {
     menu_focus: Option<usize>,
     menu_activate: Option<usize>,
     pub(crate) menu_len: usize,
+    /// Where the user dragged the HUD overlays (`hud::OV_*`), from home.
+    pub(crate) overlay_off: [(f32, f32); 4],
+    /// The air show's hotkey card stays up until then (ms).
+    pub(crate) card_until: f64,
+    /// Show the hotkey card on the next air-show frame.
+    card_pending: bool,
+    /// The mouse moved over the air show lately: the cursor shows until then.
+    mouse_until: f64,
+    last_ptr: Option<(f32, f32)>,
+    /// The pointer moved lately over the air show: show the cursor.
+    pub(crate) pointer_awake: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,6 +476,12 @@ impl Shell {
             menu_focus: None,
             menu_activate: None,
             menu_len: 0,
+            overlay_off: [(0.0, 0.0); 4],
+            card_until: 0.0,
+            card_pending: true,
+            mouse_until: 0.0,
+            last_ptr: None,
+            pointer_awake: false,
         }
     }
 
@@ -524,13 +546,39 @@ impl Shell {
             }
             // (not over the original software frame, which stays as shipped)
             if e.on("hud_hints") && (e.gpu_mode() || e.game.world.is_some()) {
-                draw_shortcuts(ui, e);
+                draw_shortcuts(ui, e, &mut self.overlay_off);
             }
             draw_toast(ui, e, now);
             if e.paused() {
                 draw_paused(ui, now);
             }
-            if e.on("hud_hints") {
+            // the air show: a hotkey card at the start, after the menu and
+            // while the mouse moves
+            let ptr = ui.s.ptr.pos;
+            let moved = self.last_ptr.is_some_and(|p| p != ptr);
+            self.last_ptr = Some(ptr);
+            // (not over the original software frame, which stays as shipped)
+            let show = e.sim_mode() == 0 && menu_t == 0.0 && (e.gpu_mode() || e.game.world.is_some());
+            if show && e.on("hud_hints") {
+                if let Some(t0) = self.hints_from.take() {
+                    self.card_pending |= t0 > f64::MIN;
+                }
+                if moved || self.card_pending || ui.s.active == Some(id("overlay-card")) {
+                    self.card_until = now + CARD_MS;
+                    self.card_pending = false;
+                }
+                if moved {
+                    self.mouse_until = now + CARD_MS;
+                }
+            }
+            let card = ui.s.anim(id("hotkey-card"), show && now < self.card_until, 5.0);
+            self.pointer_awake = show && (now < self.mouse_until || ui.s.active.is_some());
+            if card > 0.0 {
+                ui.c.opacity = hud_t * card;
+                draw_hotkey_card(ui, e, &mut self.overlay_off);
+                ui.c.opacity = hud_t;
+            }
+            if e.on("hud_hints") && e.sim_mode() != 0 {
                 if let Some(t0) = self.hints_from {
                     let age = (now - t0) / 1000.0;
                     if age > 7.0 {
@@ -544,9 +592,9 @@ impl Shell {
             }
             ui.c.opacity = 1.0;
         }
-        draw_fps(ui, e);
+        draw_fps(ui, e, &mut self.overlay_off);
         if e.get("cl_showperf") > 0.0 {
-            draw_perf(ui, e);
+            draw_perf(ui, e, &mut self.overlay_off);
         }
 
         if menu_t > 0.0 && self.options.is_none() {
@@ -569,7 +617,7 @@ impl Shell {
         ui.c.fill(Rect::new(0.0, 0.0, panel, h), INK.with_alpha(243));
         ui.c.vline(panel, 0.0, h, ORANGE);
         let top = (h * 0.15 - 54.0).clamp(22.0, 160.0);
-        let status = if self.started { "PAUSED" } else { "STANDBY" };
+        let status = if e.menu_holds() { "PAUSED" } else { "LIVE" };
         let title = Rect::new(x, top, 264.0, 28.0);
         ui.c.fill(title, ORANGE);
         ui.text_in(title, 7.0, "飛行制御装置", Face::Mincho, 17.0, INK);
@@ -615,6 +663,7 @@ impl Shell {
                         cmds.push("resume".into());
                         self.started = true;
                         self.hints_from = Some(f64::MIN);
+                        self.card_pending = want == 0;
                     }
                     MenuAction::Options => cmds.push("options".into()),
                 }
