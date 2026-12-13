@@ -514,22 +514,46 @@ pub(super) fn draw_fps(ui: &mut Ui, e: &Engine) {
     }
 }
 
-pub(super) fn draw_perf(ui: &mut Ui, e: &Engine) {
-    let detailed = e.get("cl_showperf") >= 2.0;
-    let (w, _) = ui.c.size();
-    let m = &e.metrics;
-    let pw = 300.0;
-    let gh = 64.0;
-    let lines = if detailed { 6 } else { 1 };
-    let ph = gh + 16.0 + 16.0 * lines as f32 + 10.0;
-    let top = if e.get("cl_showfps") >= 2.0 {
+/// The top of the performance panel: below the FPS counter's lines.
+fn perf_top(e: &Engine) -> f32 {
+    if e.get("cl_showfps") >= 2.0 {
         50.0
     } else if e.get("cl_showfps") >= 1.0 {
         34.0
     } else {
         12.0
-    };
-    let r = Rect::new(w - pw - 12.0, top, pw, ph);
+    }
+}
+
+const PERF_GRAPH_H: f32 = 64.0;
+
+fn perf_height(e: &Engine) -> f32 {
+    let lines = if e.get("cl_showperf") >= 2.0 { 6 } else { 1 };
+    PERF_GRAPH_H + 16.0 + 16.0 * lines as f32 + 10.0
+}
+
+/// Where the shortcut legend's top-right corner goes: (right margin, top).
+/// Beside the performance panel when it is open (below it the legend would
+/// cover the altitude tape), below the FPS counter, else in the corner.
+fn legend_corner(e: &Engine) -> (f32, f32) {
+    if e.get("cl_showperf") > 0.0 {
+        (12.0 + PERF_W + 8.0, perf_top(e))
+    } else if e.get("cl_showfps") >= 1.0 {
+        (12.0, perf_top(e))
+    } else {
+        (18.0, 14.0)
+    }
+}
+
+const PERF_W: f32 = 300.0;
+
+pub(super) fn draw_perf(ui: &mut Ui, e: &Engine) {
+    let detailed = e.get("cl_showperf") >= 2.0;
+    let (w, _) = ui.c.size();
+    let m = &e.metrics;
+    let pw = PERF_W;
+    let gh = PERF_GRAPH_H;
+    let r = Rect::new(w - pw - 12.0, perf_top(e), pw, perf_height(e));
     ui.c.fill(r, HUD_BG);
     ui.c.outline(r, ORANGE);
 
@@ -686,7 +710,8 @@ pub(super) fn draw_shortcuts(ui: &mut Ui, e: &Engine) {
         .map(|(k, _)| ui.c.measure(k, Face::Bold, 10.5).max(10.0) + 12.0)
         .fold(0.0, f32::max);
     let bw = kw + lw + 30.0;
-    let r = Rect::new(w - bw - 18.0, 14.0, bw, 6.0 + rows.len() as f32 * 22.0);
+    let (right, top) = legend_corner(e);
+    let r = Rect::new(w - bw - right, top, bw, 6.0 + rows.len() as f32 * 22.0);
     ui.c.fill(r, HUD_BG);
     ui.c.outline(r, ORANGE.with_alpha(150));
     for (i, (k, l)) in rows.iter().enumerate() {
