@@ -466,14 +466,15 @@ fn rain(c: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
 @fragment
 fn fs_mesh(i: VOut) -> @location(0) vec4<f32> {
     ground_grad = vec4(dpdx(i.world.xz), dpdy(i.world.xz));
+    // Derivatives must be taken before any branch on varyings: Chrome's (Tint)
+    // uniformity analysis rejects them after the early return below.
+    let sk = skin(i.local);
     if (i.color.a == 6.0) {
         // Emissive runway and tower fixtures are attenuated by air, independent of sunlight.
         let d = distance(i.world,g.eye.xyz)/g.params.x;
         let lamp = select(i.color.rgb,lin(i.color.rgb)*(4.0+8.0*(1.0-g.extra.z)),hdr());
         return vec4(finish(mix(horizon(),lamp,exp(-d*(1.0+d)))),depth_code(i.world));
     }
-    // (derivatives are taken here, in uniform control flow)
-    let sk = skin(i.local);
     if (i.local.w > 0.0 && hdr()) { skin_mod = sk; }
     let c = shade(i.color.rgb, i.color.a, i.normal, i.world);
     return vec4(rain(finish(fog(c, i.world)),i.clip.xy), depth_code(i.world));
