@@ -110,6 +110,13 @@ and is kept outside the ported code:
   smooth edges on aircraft within 150 m. Tone mapping adds sky reflections
   and treats saturated blue panels as glazing. Live simulator views use
   less lens blur than photo mode.
+* The GPU renderer adds engine flames (a faint core at military power;
+  a long afterburner plume with shock diamonds above 85% engine output)
+  and navigation lights (red and green wing tips, a white tail light,
+  double-flash white strobes and a red beacon) to every aircraft, found
+  from each model's shape (`gpu/glow.rs`, `r_drawglow`).  They are small
+  by day and glow at dusk and night.  The air show's solo routines,
+  which have no engine model, show a steady flame.
 * Swift and Meridian are simulator-only meshes with T4BLUE and T400
   flight parameters respectively. They use the existing ground-contact
   state to show wheels. The software draw temporarily borrows the matching

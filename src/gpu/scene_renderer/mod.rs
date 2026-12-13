@@ -76,6 +76,7 @@ pub struct SceneRenderer {
     shadow: wgpu::RenderPipeline,
     opaque: wgpu::RenderPipeline,
     smoke: wgpu::RenderPipeline,
+    glow: wgpu::RenderPipeline,
     depth_code: wgpu::RenderPipeline,
     post: wgpu::RenderPipeline,
     post_prep: wgpu::RenderPipeline,
@@ -94,6 +95,7 @@ pub struct SceneRenderer {
     terrain_mesh: Option<(TerrainKey, wgpu::Buffer, u32)>,
     dynamic: Dyn,
     smoke_buf: Dyn,
+    glow_buf: Dyn,
     srgb: bool,
     /// The previous frame's clip-from-world and eye (motion blur).
     prev_camera: Option<([[f32; 4]; 4], [f32; 3])>,
@@ -347,11 +349,37 @@ impl SceneRenderer {
             "smoke",
             "vs_smoke",
             "fs_smoke",
-            &[Some(smoke_buf_layout)],
+            &[Some(smoke_buf_layout.clone())],
             T::TriangleList,
             false,
             C::Less,
             alpha,
+            samples,
+        );
+
+        // Flames and lights add light; the destination alpha (depth for the
+        // depth of field) stays.
+        let additive = Some(wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        });
+        let glow = pipe(
+            "glow",
+            "vs_smoke",
+            "fs_glow",
+            &[Some(smoke_buf_layout)],
+            T::TriangleList,
+            false,
+            C::Less,
+            additive,
             samples,
         );
 
@@ -451,6 +479,7 @@ impl SceneRenderer {
             shadow,
             opaque,
             smoke,
+            glow,
             depth_code,
             post,
             post_prep,
@@ -468,6 +497,7 @@ impl SceneRenderer {
             terrain_mesh: None,
             dynamic: Dyn::new(device, "dynamic"),
             smoke_buf: Dyn::new(device, "smoke"),
+            glow_buf: Dyn::new(device, "glow"),
             srgb,
             prev_camera: None,
         }
@@ -669,6 +699,7 @@ impl SceneRenderer {
         let end = dynv.len() as u32;
         self.dynamic.write(device, queue, bytemuck::cast_slice(&dynv));
         self.smoke_buf.write(device, queue, bytemuck::cast_slice(&scene.smoke));
+        self.glow_buf.write(device, queue, bytemuck::cast_slice(&scene.glow));
 
         if post.shadows {
             let mut draws = vec![(&self.dynamic.buf, air_at..grid_at)];
@@ -758,6 +789,11 @@ impl SceneRenderer {
                 pass.set_pipeline(&self.smoke);
                 pass.set_vertex_buffer(0, self.smoke_buf.buf.slice(..));
                 pass.draw(0..scene.smoke.len() as u32, 0..1);
+            }
+            if !scene.glow.is_empty() {
+                pass.set_pipeline(&self.glow);
+                pass.set_vertex_buffer(0, self.glow_buf.buf.slice(..));
+                pass.draw(0..scene.glow.len() as u32, 0..1);
             }
         }
 

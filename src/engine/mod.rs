@@ -14,7 +14,7 @@ mod commands;
 pub mod cvar;
 mod environment;
 pub mod game;
-mod jets;
+pub(crate) mod jets;
 pub mod metrics;
 pub mod model;
 pub mod post;
@@ -737,6 +737,7 @@ impl Engine {
             }
             if !reuse {
                 let terrain = self.terrain_on();
+                let glow = self.on("r_drawglow");
                 let Engine {
                     fb,
                     game,
@@ -769,6 +770,34 @@ impl Engine {
                     focus_range = Some((r, parts.time));
                     let mut s = crate::gpu::scene::build(&parts, field, sw as f64, sh as f64, 0.9, true);
                     s.weather = self.environment.sample;
+                    if glow && parts.draw.aircraft {
+                        // engine output: the simulator's, else a steady
+                        // display power
+                        let thrust: Vec<f64> = match (&game.world, &game.view) {
+                            (Some(w), Some(v)) => w
+                                .planes
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, _)| !(*i == 0 && v.hide_target))
+                                .map(|(_, p)| p.body.spool)
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        let planes: Vec<crate::gpu::glow::Glowing> = parts
+                            .aircraft
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (srf, pose))| crate::gpu::glow::Glowing {
+                                srf,
+                                pose: *pose,
+                                thrust: thrust.get(i).copied().unwrap_or(0.75),
+                            })
+                            .collect();
+                        let w = &s.weather;
+                        let night = ((1.0 - w.day) + 0.4 * w.dusk).clamp(0.0, 1.0);
+                        let px = 2.0 * parts.fov_tan.unwrap_or(std::f64::consts::SQRT_2 / 4.0) / sw as f64;
+                        crate::gpu::glow::push(&mut s.glow, &planes, &parts.eye.p, parts.time, night, px);
+                    }
                     s.frozen = menu.then(|| std::rc::Rc::new(()));
                     s.terrain = terrain;
                     if terrain {

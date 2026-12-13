@@ -86,6 +86,8 @@ pub struct Scene {
     pub shadow: Vec<Vertex>,
     pub grid: Vec<Vertex>,
     pub smoke: Vec<SmokeVertex>,
+    /// Additive engine flames and navigation lights (`glow`).
+    pub glow: Vec<SmokeVertex>,
     /// Clip-from-world (column-major) and its inverse.
     pub view_proj: [[f32; 4]; 4],
     pub inv_view_proj: [[f32; 4]; 4],
@@ -695,6 +697,7 @@ pub fn build(
         shadow,
         grid,
         smoke,
+        glow: Vec::new(),
         view_proj: f32m(&vp),
         inv_view_proj: f32m(&invert(&vp)),
         eye: [e[0] as f32, e[1] as f32, e[2] as f32],

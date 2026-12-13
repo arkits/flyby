@@ -210,6 +210,12 @@ pub fn registry() -> Vec<Cvar> {
         c("r_drawaircraft", Kind::Bool, 1.0, "Draw the aircraft"),
         c("r_drawsmoke", Kind::Bool, 1.0, "Draw the smoke trail"),
         c("r_drawvapor", Kind::Bool, 1.0, "Draw wing-tip vapour trails"),
+        c(
+            "r_drawglow",
+            Kind::Bool,
+            1.0,
+            "Engine flames and navigation lights (GPU renderer)",
+        ),
         // Game
         c(
             "sim_mode",

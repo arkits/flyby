@@ -573,3 +573,39 @@ fn fs_smoke(i: SOut) -> @location(0) vec4<f32> {
     let c = i.color.rgb * (0.82 + 0.18 * max(g.light.y, 0.0));
     return vec4(fog(c, i.world), a);
 }
+
+// Additive glows (`glow.rs`): colour.a 0 = a round light, 1 = an engine
+// flame (colour.r strength, .g afterburner 0..1, .b a per-aircraft seed;
+// uv.x across the flame, uv.y from the nozzle to its tip).
+@fragment
+fn fs_glow(i: SOut) -> @location(0) vec4<f32> {
+    let d = distance(i.world, g.eye.xyz);
+    let keep = exp(-d / (g.params.x * 1.6));
+    if (i.color.a < 0.5) {
+        let r2 = dot(i.uv, i.uv);
+        if (r2 >= 1.0) { discard; }
+        let f = exp(-r2 * 6.0) * (1.0 - r2) + 1.4 * exp(-r2 * 70.0);
+        return vec4(i.color.rgb * f * keep, 0.0);
+    }
+    let t = clamp(i.uv.y, 0.0, 1.0);
+    let ab = i.color.g;
+    let seed = i.color.b;
+    let time = g.params.y;
+    // the plume narrows to a point and shivers
+    let wobble = 0.07 * t * sin(t * 17.0 - time * 55.0 + seed * 3.1);
+    let radius = mix(1.0, 0.22, pow(t, 1.15));
+    let r = abs(i.uv.x + wobble) / radius;
+    if (r >= 1.0) { discard; }
+    let along = pow(1.0 - t, 1.3);
+    let core = exp(-r * r * 7.0) * (1.0 - smoothstep(0.0, mix(0.35, 0.78, ab), t));
+    let outer = exp(-r * r * 2.6) * along;
+    // shock diamonds in an afterburner plume
+    let diamonds = ab * pow(max(cos(t * 6.2832 * 4.5), 0.0), 6.0) * exp(-r * r * 14.0)
+        * (1.0 - t) * smoothstep(0.05, 0.15, t);
+    let edge = mix(vec3(1.0, 0.42, 0.1), vec3(0.65, 0.1, 0.03), t);
+    let hot = mix(vec3(0.45, 0.55, 1.0) * 0.8, vec3(1.0, 0.93, 0.85), ab);
+    let inner = mix(hot, vec3(1.0, 0.5, 0.15), smoothstep(0.2, 0.7, t));
+    var c = edge * outer * (0.4 + 0.8 * ab) + inner * core * 1.8 + vec3(1.0, 0.85, 0.62) * diamonds * 2.4;
+    c *= (0.85 + 0.15 * sin(t * 40.0 - time * 90.0 + seed)) * i.color.r * (1.0 - smoothstep(0.85, 1.0, t));
+    return vec4(c * keep, 0.0);
+}

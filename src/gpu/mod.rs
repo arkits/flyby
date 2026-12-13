@@ -12,6 +12,7 @@
 //! The ported software renderer stays the parity reference and the
 //! fallback when no GPU adapter is available.
 
+pub mod glow;
 pub mod scene;
 mod scene_renderer;
 mod shadow;
