@@ -182,6 +182,14 @@ pub(super) fn globals_bind_group(
                 binding: 5,
                 resource: wgpu::BindingResource::Sampler(&materials.sampler),
             },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&materials.aerial),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::Sampler(&materials.aerial_sampler),
+            },
         ],
     })
 }

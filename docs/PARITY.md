@@ -99,19 +99,23 @@ and is kept outside the ported code:
   Warnings retain a readable white label while red stripes pulse.
 * Both modes use `r_drawgrid` (off by default, legacy alias `sim_grid`)
   and the same GPU material, lighting and lens settings. They share
-  dynamic sun and moon lighting, aerial haze, cloud shadows, procedural farmland and asphalt,
-  and decorative tree lines without collision geometry. The GPU rounds short
+  dynamic sun and moon lighting, aerial haze, cloud shadows, procedural asphalt,
+  and the aerial photographs of the real terrain (with mown grass blended in
+  around the airfield). The GPU rounds short
   smooth edges on aircraft within 150 m. Tone mapping adds sky reflections
   and treats saturated blue panels as glazing. Live simulator views use
   less lens blur than photo mode.
 * Swift and Meridian are simulator-only meshes with T4BLUE and T400
   flight parameters respectively. They use the existing ground-contact
   state to show wheels. The software draw temporarily borrows the matching
-  aircraft slot and restores it afterward. Random selection and solo displays
-  keep the original roster. The simulator runway start now uses the main
+  aircraft slot and restores it afterward. Swift is the simulator's default
+  aircraft (team displays and free flight); solo displays keep the original
+  show and its models, and random selection the whole roster.  Both jets are
+  lofted through Catmull-Rom-smoothed sections and carry unlit navigation
+  lights and strobes. The simulator runway start now uses the main
   runway centreline at x = 92.81 m near the south threshold.
 * The GPU simulator keeps both runway pictures and replaces the field's
-  placeholder buildings with a detailed airport. Buildings, trees and
+  placeholder buildings with a detailed airport. Buildings and
   lights are scenery only. Grass, asphalt and concrete use embedded
   photographic textures with mipmaps. Cloud density is sampled through a
   2,400–3,340 m layer up to 31 km from the camera, including views looking
@@ -139,8 +143,8 @@ and is kept outside the ported code:
   (`r_clouds`) and camera motion blur (`mat_motionblur`, reprojected from
   the depth code; nearer than the autofocus distance stays sharp),
   cascaded sun shadow maps (`r_shadows`; the flattened ground shadow
-  remains beyond their 3 km reach and when they are off) and mountains
-  beyond 5 km from the field (`sim_terrain`, drawn with less fog:
+  remains beyond their 3 km reach and when they are off) and the real
+  relief of Jackson Hole beyond 5 km from the field (`sim_terrain`, drawn with less fog:
   `fog_dist` 20000 instead of 12000).  Like the other GPU effects they do
   not touch the software frame.  The mountains are also solid in the
   engine's air show and free flight, but only while the GPU renderer

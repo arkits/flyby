@@ -26,6 +26,11 @@ struct Globals {
 @group(0) @binding(3) var scans: texture_2d_array<f32>;
 @group(0) @binding(4) var volume: texture_3d<f32>;
 @group(0) @binding(5) var repeat_sampler: sampler;
+// Aerial photographs of the real terrain (layer 0 near, 1 far), sampled
+// anisotropically with gradients taken where control flow is uniform.
+@group(0) @binding(6) var aerial: texture_2d_array<f32>;
+@group(0) @binding(7) var aerial_sampler: sampler;
+var<private> ground_grad: vec4<f32>;
 
 struct VIn {
     @location(0) pos: vec3<f32>,
@@ -267,31 +272,46 @@ fn concrete(base: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return base * mix(1.0, (1.0 + (grain - 0.5) * 0.18 - (stain - 0.5) * 0.10) * seam, k);
 }
 
+// The aerial photographs: ±8 km at 3.9 m and ±40 km at 19.5 m a texel,
+// north up (world +z north, +x east).  Past the far photograph the ground
+// fades to its average colour.
+const NEAR_HALF: f32 = 8000.0;
+const FAR_HALF: f32 = 40000.0;
+fn photo(p: vec2<f32>, half: f32, layer: i32) -> vec3<f32> {
+    let k = 0.5 / half;
+    let uv = vec2(0.5 + p.x * k, 0.5 - p.y * k);
+    let gx = vec2(ground_grad.x, -ground_grad.y) * k;
+    let gy = vec2(ground_grad.z, -ground_grad.w) * k;
+    return textureSampleGrad(aerial, aerial_sampler, uv, layer, gx, gy).rgb;
+}
+fn aerial_photo(p: vec2<f32>) -> vec3<f32> {
+    let edge = max(abs(p.x), abs(p.y));
+    let far = photo(p, FAR_HALF, 1);
+    let mean = textureSampleLevel(aerial, aerial_sampler, vec2(0.5), 1, 12.0).rgb;
+    var c = mix(far, mean, smoothstep(0.86 * FAR_HALF, FAR_HALF, edge));
+    if (edge < NEAR_HALF) {
+        c = mix(photo(p, NEAR_HALF, 0), c, smoothstep(0.8 * NEAR_HALF, 0.97 * NEAR_HALF, edge));
+    }
+    return c;
+}
+
 // Terrain: the ground's noise, so hills blend with the plain.
 fn terrain(base: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let p = world.xz;
     let n = vnoise(p / 23.0) * 0.5 + vnoise(p / 97.0) * 0.3 + vnoise(p / 611.0) * 0.2;
     if (simulator()) {
-        // Rotated, staggered field boundaries with hedgerows. Fade to
-        // undivided grass at the airfield and above the valley floor.
-        let q = mat2x2<f32>(0.86, 0.51, -0.51, 0.86) * p;
-        let row = q.y / 230.0;
-        let cell = vec2(q.x / 365.0 + hash(vec2(floor(row), 6.0)), row);
-        let crop = hash(floor(cell));
-        let edge = abs(fract(cell) - 0.5);
-        let hedge = smoothstep(0.476, 0.499, max(edge.x, edge.y)) * detail(world, 5500.0);
-        let fields = smoothstep(480.0, 1100.0, length(p * vec2(1.0, 0.28))) *
-                     (1.0 - smoothstep(30.0, 290.0, world.y));
-        let pasture = mix(vec3(0.21,0.30,0.16), vec3(0.58,0.50,0.29), crop);
-        let grass = mix(base, pasture * (1.0 - 0.45 * hedge), fields * 0.79);
-        let grit = (vnoise(p * 0.85) - 0.5) * detail(world, 380.0)
-                 + (vnoise(q / vec2(3.0, 9.0)) - 0.5) * detail(world, 1950.0);
-        let ridge = abs(vnoise(p / 48.0 + world.y / 58.0) - 0.5);
-        let rock = smoothstep(150.0, 700.0, world.y) * (ridge - 0.25);
+        // The real valley, photographed from the air.  Around the airfield
+        // the photograph gives way to mown grass (the airfield's own).
+        var c = aerial_photo(p) * 1.18;
+        let field = vec2(abs(p.x + 60.0) - 420.0, abs(p.y) - 1650.0);
+        let inside = 1.0 - smoothstep(-160.0, 220.0, max(field.x, field.y));
+        let mown = vec3(0.40, 0.42, 0.25) * (0.82 + 0.36 * vnoise(p / 31.0)) * (0.9 + 0.2 * vnoise(p / 7.0));
+        c = mix(c, mown, inside * 0.92);
+        // close up, the photograph's texels get the grain of a grass scan
         let close = scan(p, 12.0, world, 0);
-        let broad = scan(q, 183.0, world, 0);
-        let variation = dot(mix(broad,close,detail(world, 350.0)),vec3(0.8,1.5,0.48));
-        return grass * (0.41 + 0.59 * variation) * (1.0 + 0.58 * (n - 0.5) + 0.32 * grit + 0.45 * rock);
+        let grain = dot(close, vec3(0.8, 1.5, 0.48));
+        let k = detail(world, 450.0);
+        return c * mix(1.0, 0.55 + 0.9 * grain, k * 0.6);
     }
     return base * (1.0 + (n - 0.5) * 0.22 * (0.35 + 0.65 * detail(world, 4000.0)));
 }
@@ -379,6 +399,7 @@ fn rain(c: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_mesh(i: VOut) -> @location(0) vec4<f32> {
+    ground_grad = vec4(dpdx(i.world.xz), dpdy(i.world.xz));
     if (i.color.a == 6.0) {
         // Emissive runway and tower fixtures are attenuated by air, independent of sunlight.
         let d = distance(i.world,g.eye.xyz)/g.params.x;
@@ -391,6 +412,7 @@ fn fs_mesh(i: VOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_ground(i: VOut) -> @location(0) vec4<f32> {
+    ground_grad = vec4(dpdx(i.world.xz), dpdy(i.world.xz));
     if (hdr()) {
         let c = shade(g.ground.rgb, 5.0, vec3(0.0, 1.0, 0.0), i.world);
         return vec4(rain(finish(fog(c, i.world)),i.clip.xy), depth_code(i.world));
@@ -404,6 +426,7 @@ fn fs_ground(i: VOut) -> @location(0) vec4<f32> {
 // they are flat, so the two meet without a seam), with their own normals.
 @fragment
 fn fs_terrain(i: VOut) -> @location(0) vec4<f32> {
+    ground_grad = vec4(dpdx(i.world.xz), dpdy(i.world.xz));
     let n = normalize(i.normal);
     if (hdr()) {
         let c = shade(i.color.rgb, 5.0, n, i.world);

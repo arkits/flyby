@@ -19,6 +19,8 @@ pub const AIRCRAFT_CHOICES: &[&str] = &[
     "MIG21", "MIG23SPD", "MIG23WBK", "MRG2000", "SU27", "T2BLUE", "T400", "T4BLUE", "THUNDER", "TU160SPD", "TU160WBK",
     "VIGGEN", "Swift", "Meridian",
 ];
+/// The detailed simulator jet flown unless another is chosen (Swift).
+pub const DEFAULT_AIRCRAFT: usize = AIRCRAFT_CHOICES.len() - 2;
 /// Where the air show's spectators (the tower camera) stand.
 pub const CROWD: V3 = v3(420.0, 5.0, -260.0);
 

@@ -30,6 +30,61 @@ const ALLOY: Paint = [117, 129, 136];
 
 // Each section has a centre and two perpendicular semi-axis vectors.
 type Section = (V3, V3, V3);
+
+/// Catmull-Rom between sections (ends repeated), `sub` steps per span.
+fn smooth(sections: &[Section], sub: usize) -> Vec<(Section, usize)> {
+    let n = sections.len();
+    let at = |i: isize| sections[i.clamp(0, n as isize - 1) as usize];
+    let cr = |p0: V3, p1: V3, p2: V3, p3: V3, t: f64| {
+        let (t2, t3) = (t * t, t * t * t);
+        (p1 * 2.0 + (p2 - p0) * t + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2 + (p1 * 3.0 - p0 - p2 * 3.0 + p3) * t3)
+            * 0.5
+    };
+    let mut out = Vec::new();
+    for i in 0..n - 1 {
+        let (a, b, c, d) = (
+            at(i as isize - 1),
+            at(i as isize),
+            at(i as isize + 1),
+            at(i as isize + 2),
+        );
+        for k in 0..sub {
+            let t = k as f64 / sub as f64;
+            out.push((
+                (
+                    cr(a.0, b.0, c.0, d.0, t),
+                    cr(a.1, b.1, c.1, d.1, t),
+                    cr(a.2, b.2, c.2, d.2, t),
+                ),
+                i,
+            ));
+        }
+    }
+    out.push((sections[n - 1], n - 1));
+    out
+}
+
+/// A lofted skin: sections smoothed `sub` times along, `count` × `around`
+/// facets around.  `paint` sees the original section and facet indices.
+fn loft_fine(
+    s: &mut Srf,
+    sections: &[Section],
+    count: usize,
+    sub: usize,
+    around: usize,
+    paint: impl Fn(usize, usize) -> Paint,
+) {
+    let fine = smooth(sections, sub);
+    let rings: Vec<Section> = fine.iter().map(|(sec, _)| *sec).collect();
+    let first = s.p.len();
+    loft(s, &rings, count * around, |_, _| [0, 0, 0]);
+    for (k, p) in s.p[first..].iter_mut().enumerate() {
+        let (i, j) = (k / (count * around), k % (count * around));
+        let [r, g, b] = paint(fine[i].1, j / around);
+        p.col = Color::rgb(r, g, b);
+    }
+}
+
 fn loft(s: &mut Srf, sections: &[Section], count: usize, paint: impl Fn(usize, usize) -> Paint) {
     let base = s.v.len();
     let at = |i: usize, j: usize| {
@@ -73,6 +128,17 @@ fn loft(s: &mut Srf, sections: &[Section], count: usize, paint: impl Fn(usize, u
     }
 }
 
+/// A small glowing light (unlit, so it reads at night and blooms).
+fn lamp(s: &mut Srf, at: V3, r: f64, paint: Paint) {
+    let first = s.p.len();
+    let rings = [(-1.0, 0.05), (-0.6, 0.8), (0.0, 1.0), (0.6, 0.8), (1.0, 0.05)]
+        .map(|(dz, k)| (at + v3(0., 0., dz * r), v3(r * k, 0., 0.), v3(0., r * k, 0.)));
+    loft(s, &rings, 8, |_, _| paint);
+    for p in &mut s.p[first..] {
+        p.bright = true;
+    }
+}
+
 fn body(x: f64, y: f64, z: f64, w: f64, h: f64) -> Section {
     (v3(x, y, z), v3(w, 0., 0.), v3(0., h, 0.))
 }
@@ -95,38 +161,37 @@ pub fn build(name: &str) -> Option<Jet> {
         (1.8, 0., 1.),
         (2.7, 0., 0.98),
         (3.55, -0.03, 0.87),
-        (4.4, -0.12, 0.68),
-        (5.15, -0.19, 0.41),
-        (5.58, -0.2, 0.19),
-        (5.7, -0.2, 0.01),
+        (4.4, -0.1, 0.72),
+        (5.2, -0.15, 0.5),
+        (5.9, -0.19, 0.27),
+        (6.35, -0.2, 0.09),
+        (6.47, -0.2, 0.01),
     ]
     .map(|(z, y, r)| body(0., y, z, r * width, r * width * 1.15));
-    loft(&mut s, &sections, 32, |i, j| match j {
+    loft_fine(&mut s, &sections, 32, 3, 2, |i, j| match j {
         16 | 31 => accent,
         18..=29 => INK,
         _ if i == 11 => ALLOY,
         _ => PEARL,
     });
     // Bubble canopy with painted transverse bows, or a short cabin windshield.
-    let aft = if twin { 2.15 } else { -0.75 };
-    let top = if twin { 1.06 } else { 1.29 };
+    let aft = if twin { 2.15 } else { -1.35 };
+    let top = if twin { 1.0 } else { 1.13 };
+    let front = if twin { 4.3 } else { 4.15 };
     let mut hood = Vec::new();
-    for t in [0., 0.12, 0.16, 0.34, 0.50, 0.52, 0.70, 0.81, 0.83, 0.96, 1.] {
-        let scale = libm::sqrt(1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0)).max(0.03);
+    // a long teardrop: blunt behind, raked windshield in front
+    for t in [0., 0.08, 0.2, 0.34, 0.5, 0.52, 0.66, 0.8, 0.9, 0.97, 1.] {
+        let u: f64 = 2.0 * t - 1.0;
+        let scale = libm::sqrt(1.0 - u * u * if u > 0.0 { 1.0 } else { 0.92 }).max(0.03);
         hood.push(body(
             0.,
-            0.47,
-            aft + (4.26 - aft) * t,
-            width * 0.89 * scale,
-            (top - 0.47) * scale,
+            0.5,
+            aft + (front - aft) * t,
+            width * 0.66 * scale,
+            (top - 0.5) * scale,
         ));
     }
-    loft(
-        &mut s,
-        &hood,
-        24,
-        |i, _| if matches!(i, 1 | 5 | 7) { INK } else { GLASS },
-    );
+    loft_fine(&mut s, &hood, 24, 2, 2, |i, _| if i == 4 { INK } else { GLASS });
     for side in [-1., 1.] {
         let span = if twin { 7.15 } else { 5.35 };
         // Tapered wing with dihedral, a swept leading edge and coloured tips.
@@ -150,7 +215,7 @@ pub fn build(name: &str) -> Option<Jet> {
                 v3(0., chord * 0.115, 0.),
             )
         });
-        loft(&mut s, &wing, 20, |i, j| match (i, j) {
+        loft_fine(&mut s, &wing, 20, 3, 1, |i, j| match (i, j) {
             (3, _) => INK,
             (4.., _) => accent,
             (_, 0 | 19) => ALLOY,
@@ -165,7 +230,7 @@ pub fn build(name: &str) -> Option<Jet> {
                 v3(0., c * 0.11, 0.),
             )
         });
-        loft(&mut s, &tail, 12, |i, _| if i == 0 { PEARL } else { accent });
+        loft_fine(&mut s, &tail, 12, 2, 1, |i, _| if i == 0 { PEARL } else { accent });
         // Rolled intake lips and a recessed dark exhaust surrounded by metal.
         let (x, y, z, r) = if twin {
             (1.25 * side, 0.48, -2.7, 0.46)
@@ -187,7 +252,7 @@ pub fn build(name: &str) -> Option<Jet> {
             (1.06, 0.02),
         ]
         .map(|(dz, k)| body(x, y, z + dz, r * k, r * k));
-        loft(&mut s, &pod, 20, |i, _| match i {
+        loft_fine(&mut s, &pod, 20, 1, 1, |i, _| match i {
             0 | 10 => [13, 18, 23],
             1..=3 | 8 | 9 => ALLOY,
             6 => accent,
@@ -214,11 +279,20 @@ pub fn build(name: &str) -> Option<Jet> {
         (2.51, 0.025),
     ]
     .map(|(y, c)| (v3(0., y, -4.17 - y * 0.60), v3(c * 0.11, 0., 0.), v3(0., 0., c)));
-    loft(&mut s, &fin, 16, |i, _| match i {
+    loft_fine(&mut s, &fin, 16, 3, 1, |i, _| match i {
         2 => PEARL,
         3 | 4 => accent,
         _ => INK,
     });
+    // Navigation lights: red on the left wing tip, green on the right,
+    // white strobes on the tail and under the belly.
+    let span = if twin { 7.15 } else { 5.35 };
+    let sweep = if twin { 1.3 } else { 2.05 };
+    for (side, paint) in [(-1.0, [255, 30, 20]), (1.0, [40, 255, 90])] {
+        lamp(&mut s, v3(side * (span + 0.05), 0.2, -0.25 - sweep + 0.1), 0.07, paint);
+    }
+    lamp(&mut s, v3(0., 2.53, -5.72), 0.06, [255, 255, 255]);
+    lamp(&mut s, v3(0., -0.62 * width / 0.64, 0.6), 0.06, [255, 40, 30]);
     let mut extent = V3::default();
     for v in &s.v {
         extent.x = extent.x.max(v.p.x.abs());
@@ -260,4 +334,19 @@ pub fn build(name: &str) -> Option<Jet> {
         trainer,
         model: Rc::new(s),
     })
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn detailed_but_bounded() {
+        for n in ["Swift", "Meridian"] {
+            let j = super::build(n).unwrap();
+            let p = j.model.p.len();
+            assert!((3000..6000).contains(&p), "{n}: {p} polygons");
+            assert!(
+                j.model.p.iter().filter(|p| p.bright).count() >= 4 * 32,
+                "{n} has its lights"
+            );
+        }
+    }
 }

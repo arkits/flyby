@@ -489,7 +489,7 @@ fn flight_assist_levels_the_wings() {
     }
     // a short roll right banks the jet ...
     step(&mut e, &t, &keys(&[0x27]));
-    for _ in 0..15 {
+    for _ in 0..25 {
         step(&mut e, &t, &Input::default());
     }
     step(

@@ -226,8 +226,8 @@ pub fn registry() -> Vec<Cvar> {
         c(
             "sim_aircraft",
             Kind::Enum(crate::engine::game::AIRCRAFT_CHOICES),
-            0.0,
-            "Aircraft for the air show and free flight (random = a new one each flight)",
+            crate::engine::game::DEFAULT_AIRCRAFT as f64,
+            "Aircraft for the air show's formations and free flight (random = a new one each flight)",
         ),
         c(
             "sim_assist",

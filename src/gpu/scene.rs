@@ -153,12 +153,13 @@ fn rounded_midpoint(a: Vertex, b: Vertex, round: bool) -> Vertex {
 fn mesh_srf(out: &mut Vec<Vertex>, srf: &Srf, pos: &PosAtt, material: f32, refine: bool) {
     let axs = make_axis(pos);
     let wp: Vec<Point> = srf.v.iter().map(|v| conv_l2g(&v.p, &axs)).collect();
-    let wn: Vec<Point> = srf.v.iter().map(|v| rot_l2g(&v.n, &pos.a)).collect();
+    // (the axis's trigonometry once, not per vertex: same result)
+    let wn: Vec<Point> = srf.v.iter().map(|v| rot_fast_l2g(&v.n, &axs.t)).collect();
     for plg in &srf.p {
         if plg.vt.len() < 3 {
             continue;
         }
-        let face_n = rot_l2g(&plg.normal, &pos.a);
+        let face_n = rot_fast_l2g(&plg.normal, &axs.t);
         let c = col(&plg.col);
         let mat = if plg.bright { MAT_UNLIT } else { material };
         let vert = |k: usize| {
@@ -374,52 +375,7 @@ pub fn build_field(fld: &Field, id: u64, simulator: bool) -> FieldMesh {
         airport::build(&mut m, fld);
     }
     push_field(&mut m, fld, &BI_ORG_PA);
-    if simulator {
-        shelterbelts(&mut m.opaque);
-    }
     m
-}
-
-// Small stands on the flat perimeter. Build once with the field so the
-// crowns cast real shadows and don't move with the camera or simulation RNG.
-fn shelterbelts(out: &mut Vec<Vertex>) {
-    let mut seed = 417u32;
-    let mut random = || {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (seed >> 8) as f32 / 16777216.0
-    };
-    for side in [-1.0, 1.0] {
-        for end in [-1.0, 1.0] {
-            for _ in 0..16 {
-                let cx = side * (410.0 + 1820.0 * random());
-                let cz = end * (970.0 + 1700.0 * random());
-                for j in 0..32 {
-                    let x = cx + 36.0 * random();
-                    let z = cz + j as f32 * 6.0 + 12.0 * random();
-                    let h = 8.0 + 13.0 * random();
-                    let radius = h * (0.23 + 0.17 * random());
-                    let tint = random();
-                    let color = [0.09 + 0.10 * tint, 0.17 + 0.10 * tint, 0.085 + 0.025 * tint, MAT_MATTE];
-                    let tip = Vertex {
-                        pos: [x, h, z],
-                        normal: [0.0, 1.0, 0.0],
-                        color,
-                    };
-                    let ring =
-                        [(1.0, 0.0), (0.31, 0.95), (-0.81, 0.59), (-0.81, -0.59), (0.31, -0.95)].map(|(dx, dz)| {
-                            Vertex {
-                                pos: [x + radius * dx, 0.0, z + radius * dz],
-                                normal: [dx, 0.32, dz],
-                                color,
-                            }
-                        });
-                    for i in 0..5 {
-                        out.extend([tip, ring[(i + 1) % 5], ring[i]]);
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// `current_smoke_color` without the original's wrap-around quirks.

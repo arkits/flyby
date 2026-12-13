@@ -13,8 +13,8 @@ share cameras, photo mode, sound and graphics settings.
   browser, Metal / Vulkan / DX12 natively) with a depth buffer, 4× MSAA,
   smooth shading on the models' rounded vertices, specular highlights, a
   sky gradient with sun glow, a procedural cloud layer, distance fog, a
-  noise-textured ground, mountains around the airfield (meshed with
-  distance-based detail), translucent fading smoke, cascaded sun shadow
+  real terrain (USGS elevation and aerial photographs of Jackson Hole,
+  Wyoming, meshed with distance-based detail and sampled anisotropically), translucent fading smoke, cascaded sun shadow
   maps (aircraft and buildings shade themselves and the ground), bloom, HDR lighting with
   filmic (ACES) tone mapping and exposure, procedural asphalt / worn paint
   on the runway and concrete on the buildings, and camera-lens effects
@@ -105,7 +105,8 @@ picks what flies:
   AI formation displays every 45 simulation seconds. N skips to the next
   display (shown in the top-right corner with the GPU renderer). Choose the team size with `sim_formation`. Old `classic` and
   `airshow` commands start the same mode with solo or team flying first.
-* **flight** — you fly the selected aircraft (`sim_aircraft`, or random).  Arrow keys or WASD are the stick, Q/E the rudder,
+* **flight** — you fly the selected aircraft (`sim_aircraft`: Swift unless
+  you pick another, or random).  Arrow keys or WASD are the stick, Q/E the rudder,
   Shift/Z the throttle, B the brakes, Space the smoke.  A key legend stays
   in the top-right corner.  **Flight assist** (`sim_assist`, on by default,
   Options › Simulation) builds held keys up over about half a second and
@@ -131,8 +132,12 @@ The simulator (`src/sim/`) steps at a fixed 120 Hz, independent of the frame
 rate.  Its flight model has lift with stall, induced and wave drag, thrust
 lapse with altitude, engine spool lag and a fly-by-wire pitch law (stick
 centred holds 1 g; full aft pulls to the g limit or the stall), with an
-airframe table covering every model in the hangar.  Beyond 5 km from the
-field the ground rises into mountains (`sim_terrain`, `src/sim/terrain.rs`):
+airframe table covering every model in the hangar.  The world is a real
+place: the field sits on the floor of Jackson Hole, Wyoming, with the Teton
+Range to the west and north (USGS 3DEP elevation and NAIP orthophotos,
+public domain; see [`assets/terrain/README.md`](assets/terrain/README.md)).
+The ground is flat within 5 km of the field and follows the real relief from
+8.5 km (`sim_terrain`, `src/sim/terrain.rs`):
 flying into a slope is a crash, and the HUD calls PULL UP when the flight
 path meets one within eight seconds.  They exist where they are drawn, so
 only with the GPU renderer; the air shows stay over the flat ground.
