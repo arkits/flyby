@@ -716,6 +716,21 @@ fn legend_corner(e: &Engine, off: &[(f32, f32); 4]) -> (f32, f32) {
 
 const PERF_W: f32 = 300.0;
 
+/// The bottom of the frame-rate overlays in the top-right corner (0 when
+/// neither is shown there), for screens that lay themselves out below them.
+pub(super) fn corner_overlays_bottom(e: &Engine, off: &[(f32, f32); 4]) -> f32 {
+    let home = |i: usize| off[i] == (0.0, 0.0);
+    let mut b: f32 = 0.0;
+    if e.get("cl_showfps") >= 1.0 && home(OV_FPS) {
+        b = perf_top(e) - 4.0;
+    }
+    if e.get("cl_showperf") > 0.0 && home(OV_PERF) {
+        let top = if home(OV_FPS) { perf_top(e) } else { 12.0 };
+        b = b.max(top + perf_height(e));
+    }
+    b
+}
+
 pub(super) fn draw_perf(ui: &mut Ui, e: &Engine, off: &mut [(f32, f32); 4]) {
     let detailed = e.get("cl_showperf") >= 2.0;
     let (w, _) = ui.c.size();

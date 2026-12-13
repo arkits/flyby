@@ -692,3 +692,33 @@ fn crash_then_fly_again() {
     assert!(e.game.flight.crash.is_none());
     assert!(e.game.world.as_ref().unwrap().planes[0].wreck.is_none());
 }
+
+#[test]
+fn briefing_start_buttons_clear_of_the_frame_rate_overlays() {
+    // The performance panel used to sit over the start buttons and take
+    // their clicks.
+    let (mut e, t) = engine(800, 600);
+    e.exec("cl_showfps 2; cl_showperf 2; briefing");
+    for _ in 0..30 {
+        step(&mut e, &t, &Input::default());
+    }
+    step(&mut e, &t, &keys(&[0x09])); // TAB: the flight page
+    let click = |e: &mut Engine, x: f32, y: f32| {
+        for (pressed, released, down) in [(false, false, false), (true, false, true), (false, true, false)] {
+            let i = Input {
+                pointer: (x, y),
+                pressed,
+                released,
+                down,
+                ..Input::default()
+            };
+            step(e, &t, &i);
+        }
+    };
+    // panel x 390, content 406..750 (4 buttons of 86); below the overlays
+    // (perf panel 50..236, so the panel starts at 250, the buttons at 286)
+    click(&mut e, 535.0, 300.0); // RUNWAY
+    step(&mut e, &t, &keys(&[0x0D])); // ENTER: fly
+    assert!(e.shell.briefing.is_none());
+    assert_eq!(e.get("sim_start"), 1.0, "runway picked");
+}

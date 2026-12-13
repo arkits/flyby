@@ -612,10 +612,6 @@ impl Shell {
             }
             ui.c.opacity = 1.0;
         }
-        draw_fps(ui, e, &mut self.overlay_off);
-        if e.get("cl_showperf") > 0.0 {
-            draw_perf(ui, e, &mut self.overlay_off);
-        }
 
         if !self.menu_open {
             self.briefing = None;
@@ -634,6 +630,13 @@ impl Shell {
         }
         if self.console_open {
             self.draw_console(ui, e);
+        }
+        // the frame-rate overlays go over everything (menus, dialogs and
+        // the console included) so they are always readable; drawn last,
+        // the widgets under them take clicks first
+        draw_fps(ui, e, &mut self.overlay_off);
+        if e.get("cl_showperf") > 0.0 {
+            draw_perf(ui, e, &mut self.overlay_off);
         }
     }
 

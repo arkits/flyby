@@ -241,10 +241,19 @@ impl Shell {
         let pw = 380.0f32.min(w * 0.42);
         let px = w - pw - 34.0;
         let (title, role) = aircraft_label(AIRCRAFT_CHOICES[chosen]);
+        // (below the frame-rate overlays, which stay on top in the corner)
+        let ptop = top.max(super::hud::corner_overlays_bottom(e, &self.overlay_off) + 14.0);
         if o.tab == 0 {
-            draw_specs(ui, Rect::new(px, top, pw, h - top - 170.0), chosen, title, role);
+            draw_specs(
+                ui,
+                Rect::new(px, ptop, pw, (h - ptop - 170.0).max(200.0)),
+                chosen,
+                title,
+                role,
+            );
         } else {
-            draw_setup(ui, &mut o, Rect::new(px - 40.0, top + 24.0, pw + 40.0, 360.0));
+            let st = (top + 24.0).max(ptop);
+            draw_setup(ui, &mut o, Rect::new(px - 40.0, st, pw + 40.0, 360.0));
         }
 
         // the description, bottom left
