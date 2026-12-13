@@ -203,6 +203,21 @@ impl Engine {
                     w.respawn();
                 }
             }
+            "sim_goto" => {
+                // sim_goto X ALT Z [HEADING]: fly from anywhere (testing)
+                let n: Vec<f64> = a[1..].iter().filter_map(|s| s.parse().ok()).collect();
+                self.sync_world();
+                match (&mut self.game.world, n.len()) {
+                    (Some(w), 3 | 4) if w.mode == crate::sim::world::Mode::FreeFlight => {
+                        let ground = crate::sim::terrain::height(n[0], n[2]);
+                        w.goto(
+                            crate::sim::math::v3(n[0], ground + n[1], n[2]),
+                            n.get(3).copied().unwrap_or(0.0),
+                        );
+                    }
+                    _ => self.print("sim_goto X ALT Z [HEADING]: free flight only", Tone::Warn),
+                }
+            }
             "runway" => {
                 // (also right after `sim_mode flight` in the same line)
                 self.sync_world();

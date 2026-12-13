@@ -738,6 +738,7 @@ impl Engine {
             if !reuse {
                 let terrain = self.terrain_on();
                 let glow = self.on("r_drawglow");
+                let trees = self.on("r_drawtrees");
                 let Engine {
                     fb,
                     game,
@@ -800,6 +801,7 @@ impl Engine {
                     }
                     s.frozen = menu.then(|| std::rc::Rc::new(()));
                     s.terrain = terrain;
+                    s.trees = terrain && trees;
                     if terrain {
                         // clearer air: the mountains, not haze, make the horizon
                         s.fog_dist = 20000.0;

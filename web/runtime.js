@@ -43,7 +43,8 @@ async function loadPackage(params, offscreen) {
 // ground is flat colour.
 async function loadAerialPhotos(app) {
   try {
-    const files = ["jackson_near.jpg", "jackson_far.jpg"].map((f) =>
+    // layers: near (±8 km), far (±40 km), close (±2.56 km)
+    const files = ["jackson_near.jpg", "jackson_far.jpg", "jackson_close.jpg"].map((f) =>
       fetch(new URL("terrain/" + f, import.meta.url)).then((r) => {
         if (!r.ok) throw new Error(f + ": HTTP " + r.status);
         return r.blob();

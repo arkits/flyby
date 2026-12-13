@@ -26,7 +26,7 @@ struct Globals {
 @group(0) @binding(3) var scans: texture_2d_array<f32>;
 @group(0) @binding(4) var volume: texture_3d<f32>;
 @group(0) @binding(5) var repeat_sampler: sampler;
-// Aerial photographs of the real terrain (layer 0 near, 1 far), sampled
+// Aerial photographs of the real terrain (layer 0 near, 1 far, 2 close), sampled
 // anisotropically with gradients taken where control flow is uniform.
 @group(0) @binding(6) var aerial: texture_2d_array<f32>;
 @group(0) @binding(7) var aerial_sampler: sampler;
@@ -276,6 +276,8 @@ fn concrete(base: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 // north up (world +z north, +x east).  Past the far photograph the ground
 // fades to its average colour.
 const NEAR_HALF: f32 = 8000.0;
+// and ±2.56 km around the airfield at 1.25 m (layer 2)
+const CLOSE_HALF: f32 = 2560.0;
 const FAR_HALF: f32 = 40000.0;
 fn photo(p: vec2<f32>, half: f32, layer: i32) -> vec3<f32> {
     let k = 0.5 / half;
@@ -292,7 +294,26 @@ fn aerial_photo(p: vec2<f32>) -> vec3<f32> {
     if (edge < NEAR_HALF) {
         c = mix(photo(p, NEAR_HALF, 0), c, smoothstep(0.8 * NEAR_HALF, 0.97 * NEAR_HALF, edge));
     }
+    if (edge < CLOSE_HALF) {
+        c = mix(photo(p, CLOSE_HALF, 2), c, smoothstep(0.82 * CLOSE_HALF, 0.98 * CLOSE_HALF, edge));
+    }
     return c;
+}
+
+// Relief from the photograph: dark patches (trees, brush and their
+// shadows) stand up from the ground, so the sun lights one side of them.
+fn relief(n: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    let k = detail(world, 2200.0);
+    if (k <= 0.0) { return n; }
+    let p = world.xz;
+    let e = 1.6;
+    let w = vec3(0.30, 0.59, 0.11);
+    let h0 = dot(aerial_photo(p), w);
+    let hx = dot(aerial_photo(p + vec2(e, 0.0)), w);
+    let hz = dot(aerial_photo(p + vec2(0.0, e)), w);
+    // ~1.5 m of height per unit of darkness
+    let s = 1.5 * k / e;
+    return normalize(n + vec3(hx - h0, 0.0, hz - h0) * s);
 }
 
 // Terrain: the ground's noise, so hills blend with the plain.
@@ -326,7 +347,10 @@ fn shade(base_in: vec3<f32>, mat: f32, n_in: vec3<f32>, world: vec3<f32>) -> vec
     var n = normalize(n_in);
     if (m == 3u) { base = asphalt(base, world)*(1.0-g.extra.w*0.42); n = vec3(0.0, 1.0, 0.0); }
     else if (m == 4u) { base = concrete(base, world, n); }
-    else if (m == 5u) { base = terrain(base, world); }
+    else if (m == 5u) {
+        base = terrain(base, world);
+        if (simulator()) { n = relief(n, world); }
+    }
     let v = normalize(g.eye.xyz - world);
     if (dot(n, v) < 0.0) { n = -n; }
     let l = g.light.xyz;
@@ -608,4 +632,109 @@ fn fs_glow(i: SOut) -> @location(0) vec4<f32> {
     var c = edge * outer * (0.4 + 0.8 * ab) + inner * core * 1.8 + vec3(1.0, 0.85, 0.62) * diamonds * 2.4;
     c *= (0.85 + 0.15 * sin(t * 40.0 - time * 90.0 + seed)) * i.color.r * (1.0 - smoothstep(0.85, 1.0, t));
     return vec4(c * keep, 0.0);
+}
+
+// ---- trees (`trees.rs`) -----------------------------------------------------
+// A card facing the camera: upright from the side (a conifer's cone or a
+// broadleaf's round crown on a trunk), the crown's disc from above.
+struct TIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) height: f32,
+};
+struct TOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec3<f32>,
+    // x: broadleaf (0/1), y: seen from above (0..1), z: seed
+    @location(3) info: vec3<f32>,
+    @location(4) right: vec3<f32>,
+    @location(5) up: vec3<f32>,
+};
+
+fn hash2(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+// The photograph under a point, blurred a little (vertex stage).
+fn photo_at(p: vec2<f32>) -> vec3<f32> {
+    let edge = max(abs(p.x), abs(p.y));
+    if (edge < 0.95 * CLOSE_HALF) {
+        let k = 0.5 / CLOSE_HALF;
+        return textureSampleLevel(aerial, aerial_sampler, vec2(0.5 + p.x * k, 0.5 - p.y * k), 2, 2.0).rgb;
+    }
+    let k = 0.5 / NEAR_HALF;
+    return textureSampleLevel(aerial, aerial_sampler, vec2(0.5 + p.x * k, 0.5 - p.y * k), 0, 1.0).rgb;
+}
+
+@vertex
+fn vs_tree(t: TIn, @builtin(vertex_index) vi: u32) -> TOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+        vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+    let c = corners[vi];
+    let seed = hash2(t.pos.xz);
+    // conifers on the slopes, mostly broadleaf (cottonwood, aspen) below
+    let broad = select(0.0, 1.0, seed < select(0.12, 0.65, t.pos.y < 60.0));
+    let h = t.height * select(1.0, 0.75, broad > 0.5);
+    let w = h * select(0.24, 0.36, broad > 0.5);
+    let mid = t.pos + vec3(0.0, h * 0.5, 0.0);
+    let view = normalize(mid - g.eye.xyz);
+    var right = cross(view, vec3(0.0, 1.0, 0.0));
+    if (dot(right, right) < 1e-4) { right = vec3(1.0, 0.0, 0.0); }
+    right = normalize(right);
+    let up = normalize(cross(right, view));
+    let top = smoothstep(0.55, 0.95, -view.y);
+    let half_h = mix(h * 0.5, w, top);
+    var o: TOut;
+    o.world = mid + right * (c.x * w) + up * (c.y * half_h);
+    o.clip = g.view_proj * vec4(o.world, 1.0);
+    o.uv = c;
+    let p = photo_at(t.pos.xz);
+    // foliage, tinted by the photograph (its forest texel mixes crowns
+    // and their shadows, so it is darker than a crown)
+    let leaf = select(vec3(0.19, 0.27, 0.16), vec3(0.31, 0.39, 0.19), broad > 0.5);
+    o.color = mix(leaf, p * 1.5, 0.35) * (0.82 + 0.36 * fract(seed * 7.13));
+    o.info = vec3(broad, top, seed);
+    o.right = right;
+    o.up = up;
+    return o;
+}
+
+@fragment
+fn fs_tree(i: TOut) -> @location(0) vec4<f32> {
+    let x = i.uv.x;
+    let y = i.uv.y * 0.5 + 0.5; // 0 at the foot, 1 at the top
+    let seed = i.info.z;
+    // ragged edges: branches
+    let rag = 0.09 * sin(y * 37.0 + seed * 40.0) + 0.06 * sin(y * 71.0 + x * 9.0 + seed * 13.0);
+    var side: f32;
+    if (i.info.x > 0.5) {
+        let crown = length(vec2(x / 0.95, (y - 0.6) / 0.42)) - 1.0 + rag;
+        let trunk = max(abs(x) - 0.07, y - 0.4);
+        side = min(crown, trunk);
+    } else {
+        // a cone in tiers, on a short trunk
+        let tier = fract(y * 5.0 + seed) * 0.16;
+        let cone = abs(x) - (1.0 - y) * 0.95 * (0.85 + tier) + rag * 0.6;
+        let trunk = max(abs(x) - 0.06, y - 0.12);
+        side = min(max(cone, 0.08 - y), trunk);
+    }
+    let r = length(i.uv);
+    let disc = r - 0.92 + rag * 0.8;
+    let d = mix(side, disc, i.info.y);
+    if (d > 0.0) { discard; }
+    // a rounded crown: the normal leans out from the card's centre
+    let view = normalize(i.world - g.eye.xyz);
+    let bulge = sqrt(max(1.0 - x * x, 0.0));
+    let n = normalize(i.right * x * 0.75 + i.up * (i.uv.y * 0.35) - view * bulge * 0.6 + vec3(0.0, 0.85, 0.0));
+    // clumps of leaves; darker inside and underneath
+    let q = i.uv * vec2(7.0, 11.0) + vec2(seed * 31.0, seed * 17.0);
+    let clumps = 0.5 * vnoise(q) + 0.5 * vnoise(q * 2.3 + 5.1);
+    var base = i.color * (0.7 + 0.6 * clumps)
+        * mix(0.66, 1.08, clamp(y * 0.8 + 0.25 + i.info.y * 0.4, 0.0, 1.0)) * (0.85 - 0.3 * d);
+    let trunk_col = vec3(0.22, 0.18, 0.14);
+    if (i.info.y < 0.5 && y < select(0.12, 0.4, i.info.x > 0.5) && abs(x) < 0.08) { base = trunk_col; }
+    let c = shade(base, 1.0, n, i.world);
+    return vec4(rain(finish(fog(c, i.world)), i.clip.xy), depth_code(i.world));
 }

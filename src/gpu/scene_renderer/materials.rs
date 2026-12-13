@@ -3,7 +3,7 @@ use wgpu::util::{DeviceExt, TextureDataOrder};
 
 pub(super) struct Materials {
     pub surfaces: wgpu::TextureView,
-    /// Aerial photographs of the terrain: layer 0 near (±8 km), 1 far (±40 km).
+    /// Aerial photographs of the terrain: layer 0 near (±8 km), 1 far (±40 km), 2 close (±2.56 km).
     pub aerial: wgpu::TextureView,
     pub noise: wgpu::TextureView,
     pub sampler: wgpu::Sampler,
@@ -20,7 +20,11 @@ const PHOTOS: [&[u8]; 3] = [
 /// are not embedded: the page fetches them after start-up and the
 /// native build reads them from disk.  Until they arrive each layer is its
 /// photograph's mean colour.
-const AERIAL_MEAN: [[u8; 4]; 2] = [[105, 105, 90, 255], [86, 91, 77, 255]];
+const AERIAL_MEAN: [[u8; 4]; AERIAL_LAYERS] = [[105, 105, 90, 255], [86, 91, 77, 255], [110, 108, 94, 255]];
+/// Layers: 0 near (±8 km), 1 far (±40 km), 2 close (±2.56 km).
+pub const AERIAL_LAYERS: usize = 3;
+/// The photographs' files, by layer.
+pub const AERIAL_FILES: [&str; AERIAL_LAYERS] = ["jackson_near.jpg", "jackson_far.jpg", "jackson_close.jpg"];
 
 fn decode_rgba(jpeg: &[u8], side: usize) -> Vec<u8> {
     let mut decoder = jpeg_decoder::Decoder::new(jpeg);
@@ -63,7 +67,7 @@ fn pyramid(out: &mut Vec<u8>, mut start: usize, mut side: usize) {
 /// `assets/` beside the executable or two levels up (`target/release`), the
 /// working directory, or the source tree.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn aerial_from_disk() -> Option<[(u32, Vec<u8>); 2]> {
+pub fn aerial_from_disk() -> Option<[(u32, Vec<u8>); AERIAL_LAYERS]> {
     use std::path::PathBuf;
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(d) = std::env::var_os("FLYBY_ASSETS") {
@@ -96,16 +100,20 @@ pub fn aerial_from_disk() -> Option<[(u32, Vec<u8>); 2]> {
         }
         Some((info.width as u32, out))
     };
-    Some([load("jackson_near.jpg")?, load("jackson_far.jpg")?])
+    let mut out = Vec::new();
+    for f in AERIAL_FILES {
+        out.push(load(f)?);
+    }
+    out.try_into().ok()
 }
 
-/// Upload both photographs (RGBA, same power-of-two side) with their mip
+/// Upload the photographs (RGBA, same power-of-two side) with their mip
 /// chains.  Devices that cannot hold the full size (some WebGL2) get the
 /// pyramid from the first level that fits.
 pub(super) fn aerial_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    photos: [(u32, Vec<u8>); 2],
+    photos: [(u32, Vec<u8>); AERIAL_LAYERS],
 ) -> Option<wgpu::TextureView> {
     let full = photos[0].0;
     if !full.is_power_of_two()
@@ -130,7 +138,7 @@ pub(super) fn aerial_texture(
         size: wgpu::Extent3d {
             width: side,
             height: side,
-            depth_or_array_layers: 2,
+            depth_or_array_layers: AERIAL_LAYERS as u32,
         },
         sample_count: 1,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
@@ -244,7 +252,7 @@ impl Materials {
                 "aerial photographs",
                 wgpu::TextureDimension::D2,
                 1,
-                2,
+                AERIAL_LAYERS as u32,
                 1,
                 wgpu::TextureFormat::Rgba8Unorm,
                 &aerial,

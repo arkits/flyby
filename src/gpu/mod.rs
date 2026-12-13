@@ -18,6 +18,7 @@ mod scene_renderer;
 mod shadow;
 mod terrain;
 pub mod timer;
+pub mod trees;
 
 use wgpu::util::DeviceExt;
 

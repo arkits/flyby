@@ -106,7 +106,13 @@ and is kept outside the ported code:
   around the airfield). The photographs are separate files, not embedded:
   the web page fetches them after start-up and the native build reads them
   from `assets/terrain/`; until then, or without them, each layer is its
-  photograph's mean colour. The GPU rounds short
+  photograph's mean colour. A third, sharper photograph (1.25 m/px) covers
+  the 5 km around the field. Within about 2 km the photograph's shading
+  also tilts the ground's lighting, giving it some relief. Forests in
+  the photographs grow 3D trees (camera-facing conifer and broadleaf
+  cards, `gpu/trees.rs`, `r_drawtrees`) within 2.6 km of the camera
+  and below 3.5 km altitude. The terrain mesh's finest cell is 50 m.
+  The GPU rounds short
   smooth edges on aircraft within 150 m. Tone mapping adds sky reflections
   and treats saturated blue panels as glazing. Live simulator views use
   less lens blur than photo mode.

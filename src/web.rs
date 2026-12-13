@@ -150,7 +150,7 @@ impl WebApp {
         self.engine.load_model(name, bytes, &|_| None, None);
     }
 
-    /// Aerial photograph `layer` (0 near, 1 far, `assets/terrain/`), decoded
+    /// Aerial photograph `layer` (0 near, 1 far, 2 close; `assets/terrain/`), decoded
     /// by the page to `side`-square RGBA.  They are fetched after start-up so
     /// the download stays small; the terrain shows flat colour until then.
     pub fn set_aerial_photo(&mut self, layer: u32, side: u32, rgba: Vec<u8>) {

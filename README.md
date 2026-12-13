@@ -148,6 +148,9 @@ The ground is flat within 5 km of the field and follows the real relief from
 flying into a slope is a crash, and the HUD calls PULL UP when the flight
 path meets one within eight seconds.  They exist where they are drawn, so
 only with the GPU renderer; the air shows stay over the flat ground.
+Forests in the photographs grow 3D trees near the camera (`r_drawtrees`).
+`sim_goto X ALT Z [HDG]` puts your aircraft anywhere (metres east, up and
+north of the field).
 `runway` puts you on the runway threshold for a take-off.  The AI pilots fly
 manoeuvres written in a small text format, `assets/maneuvers.txt`:
 
@@ -223,7 +226,7 @@ scaling, post-processing) over Web Workers with rayon; `?threads=0` opts out.
 Any static server works without those headers, single-threaded.  `web/` is a static site; the only build steps are
 `wasm-bindgen` and copying the terrain photographs (`assets/terrain/*.jpg`)
 to `web/terrain/`.  They are not in the wasm: the page fetches them once the
-engine is running (about 9 MB, decoded by the browser), and the ground is
+engine is running (about 12 MB, decoded by the browser), and the ground is
 flat colour until they arrive.  The native build reads them from
 `assets/terrain/` (beside the executable, two levels up from it, the working
 directory, `$FLYBY_ASSETS`, or the source tree) and falls back to the same

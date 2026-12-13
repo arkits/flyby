@@ -34,6 +34,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Start on the runway / back in the air (free flight)",
     ),
     (
+        "sim_goto X ALT Z [HDG]",
+        "Fly from X east, Z north (m), ALT above ground, heading HDG (free flight)",
+    ),
+    (
         "sim_maneuvers / sim_maneuver <name>",
         "List / fly an air-show manoeuvre",
     ),
@@ -99,6 +103,7 @@ const COMMAND_NAMES: &[&str] = &[
     "smoke",
     "respawn",
     "runway",
+    "sim_goto",
     "sim_maneuvers",
     "sim_maneuver",
     "sim_loadmaneuvers",

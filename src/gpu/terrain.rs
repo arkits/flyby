@@ -12,11 +12,11 @@
 use super::scene::{Vertex, MAT_TERRAIN};
 use crate::sim::terrain;
 
-/// Cell size of the finest ring (metres).
-const CELL: f64 = 100.0;
+/// Cell size of the finest ring (metres; the elevation grid's is 62.5).
+const CELL: f64 = 50.0;
 /// Half-width of every ring in its own cells (even).
 const HALF: i64 = 16;
-const LEVELS: usize = 6;
+const LEVELS: usize = 7;
 
 /// What the mesh depends on: the snapped eye of the finest ring (the
 /// coarser rings snap to multiples of it) and the ground colour.
@@ -42,6 +42,53 @@ fn mix(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     ]
 }
 
+/// The ring centre of `level` for `eye`, in that ring's cells (even).
+fn ring_centre(eye: [f32; 3], level: usize) -> (i64, i64, f64) {
+    let cell = CELL * (1u64 << level) as f64;
+    let snap = 2.0 * cell;
+    (
+        2 * libm::round(eye[0] as f64 / snap) as i64,
+        2 * libm::round(eye[2] as f64 / snap) as i64,
+        cell,
+    )
+}
+
+/// The height of the mesh [`build`] makes for `eye` at (x, z): the finest
+/// ring's triangles there, as drawn (so things stand on what is seen).
+pub fn mesh_height(eye: [f32; 3], x: f64, z: f64) -> f64 {
+    for level in 0..LEVELS {
+        let (cx, cz, cell) = ring_centre(eye, level);
+        let (u, v) = (x / cell - (cx - HALF) as f64, z / cell - (cz - HALF) as f64);
+        let span = (2 * HALF) as f64;
+        if !(0.0..span).contains(&u) || !(0.0..span).contains(&v) {
+            continue;
+        }
+        let (i, j) = (u.floor() as i64, v.floor() as i64);
+        let (fu, fv) = (u - i as f64, v - j as f64);
+        let last = 2 * HALF;
+        // a lattice height, with the ring-edge stitching of `build`
+        let h = |i: i64, j: i64| -> f64 {
+            let (gx, gz) = (cx - HALF + i, cz - HALF + j);
+            let at = |gx: i64, gz: i64| terrain::height(gx as f64 * cell, gz as f64 * cell);
+            if (i == 0 || i == last) && gz.rem_euclid(2) == 1 {
+                0.5 * (at(gx, gz - 1) + at(gx, gz + 1))
+            } else if (j == 0 || j == last) && gx.rem_euclid(2) == 1 {
+                0.5 * (at(gx - 1, gz) + at(gx + 1, gz))
+            } else {
+                at(gx, gz)
+            }
+        };
+        let (a, b, c, d) = (h(i, j), h(i + 1, j), h(i, j + 1), h(i + 1, j + 1));
+        // triangles (a, c, b) and (b, c, d)
+        return if fu + fv <= 1.0 {
+            a + (b - a) * fu + (c - a) * fv
+        } else {
+            d + (c - d) * (1.0 - fu) + (b - d) * (1.0 - fv)
+        };
+    }
+    terrain::height(x, z)
+}
+
 /// Grass in the valleys (the ground's own colour, so the plain meets the
 /// mountains without a seam), rock on steep or high slopes, snow on top.
 fn colour(ground: [f32; 3], h: f64, n: [f64; 3]) -> [f32; 4] {
@@ -61,11 +108,8 @@ pub fn build(eye: [f32; 3], ground: [f32; 3]) -> Vec<Vertex> {
     let mut out = Vec::new();
     let mut inner: Option<(i64, i64, i64)> = None; // previous ring: centre (cells of this ring's size... in metres) and half-extent
     for level in 0..LEVELS {
-        let cell = CELL * (1u64 << level) as f64;
-        let snap = 2.0 * cell;
         // centre in units of `cell` (even)
-        let cx = 2 * libm::round(eye[0] as f64 / snap) as i64;
-        let cz = 2 * libm::round(eye[2] as f64 / snap) as i64;
+        let (cx, cz, cell) = ring_centre(eye, level);
         let n = (2 * HALF + 1) as usize;
         // heights on the ring's lattice; edge vertices between two coarser
         // ones follow the coarse edge (no cracks to the next ring)
@@ -161,6 +205,19 @@ mod tests {
             .sum();
         let side = 2.0 * HALF as f64 * CELL * (1u64 << (LEVELS - 1)) as f64;
         assert!(area <= side * side * 1.0001, "{area} > {}", side * side);
+        // the mesh height matches the drawn triangles
+        for t in tris.chunks(3).step_by(97) {
+            let (x, z) = (
+                (t[0].pos[0] + t[1].pos[0] + t[2].pos[0]) as f64 / 3.0,
+                (t[0].pos[2] + t[1].pos[2] + t[2].pos[2]) as f64 / 3.0,
+            );
+            let y = (t[0].pos[1] + t[1].pos[1] + t[2].pos[1]) as f64 / 3.0;
+            assert!(
+                (mesh_height(eye, x, z) - y).abs() < 0.05,
+                "{x},{z}: {} vs {y}",
+                mesh_height(eye, x, z)
+            );
+        }
         // nothing at all over the airfield
         assert!(build([0.0, 100.0, 0.0], [0.5, 0.55, 0.2])
             .iter()

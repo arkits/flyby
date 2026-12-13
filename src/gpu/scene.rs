@@ -97,6 +97,8 @@ pub struct Scene {
     pub draw_sky: bool,
     /// Draw the mountains around the field (`sim::terrain`).
     pub terrain: bool,
+    /// Trees on the photographs' forests (`trees`).
+    pub trees: bool,
     pub simulator: bool,
     /// Distance at which fog is ~63% (0 = no fog).
     pub fog_dist: f32,
@@ -706,6 +708,7 @@ pub fn build(
         ground: if simulator { [0.34, 0.39, 0.22] } else { col(&gnd) },
         draw_sky: draw.sky && parts.field.is_some(),
         terrain: false,
+        trees: false,
         fog_dist: 12000.0,
         time: parts.time as f32,
     }

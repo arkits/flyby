@@ -396,6 +396,20 @@ impl World {
     }
 
     /// Put the player on the runway threshold, engines idle.
+    /// Put the player in flight at `pos` (metres; y above the valley
+    /// floor), heading `heading_deg` (0 north, 90 east) at 140 m/s.
+    pub fn goto(&mut self, pos: V3, heading_deg: f64) {
+        if let Some(i) = self.planes.iter().position(|p| matches!(p.pilot, Pilot::Player)) {
+            let h = heading_deg.to_radians();
+            let f = v3(libm::sin(h), 0.0, libm::cos(h));
+            let body = Body::flying(pos, super::math::Frame::look(f, v3(0.0, 1.0, 0.0)), 140.0);
+            let p = &mut self.planes[i];
+            p.body = body;
+            p.prev = body;
+            p.smoke.clear();
+        }
+    }
+
     pub fn spawn_on_runway(&mut self) {
         if let Some(i) = self.planes.iter().position(|p| matches!(p.pilot, Pilot::Player)) {
             let body = Body {

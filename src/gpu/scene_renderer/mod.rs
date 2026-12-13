@@ -65,7 +65,7 @@ pub struct SceneRenderer {
     materials_loaded: bool,
     /// Aerial photographs handed over by the host (RGBA, side), uploaded
     /// once both have arrived and the simulator's materials are loaded.
-    aerial_pending: [Option<(u32, Vec<u8>)>; 2],
+    aerial_pending: [Option<(u32, Vec<u8>)>; materials::AERIAL_LAYERS],
     /// The photographs are uploaded, or there are none to wait for.
     aerial_done: bool,
     shadows: Shadows,
@@ -77,6 +77,11 @@ pub struct SceneRenderer {
     opaque: wgpu::RenderPipeline,
     smoke: wgpu::RenderPipeline,
     glow: wgpu::RenderPipeline,
+    tree: wgpu::RenderPipeline,
+    /// The forests (once the photographs are in) and their instances.
+    forest: Option<crate::gpu::trees::Forest>,
+    tree_buf: Dyn,
+    tree_count: u32,
     depth_code: wgpu::RenderPipeline,
     post: wgpu::RenderPipeline,
     post_prep: wgpu::RenderPipeline,
@@ -170,10 +175,14 @@ impl SceneRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                surface(6, wgpu::TextureViewDimension::D2Array),
+                // (the trees read the photographs in their vertex stage)
+                wgpu::BindGroupLayoutEntry {
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ..surface(6, wgpu::TextureViewDimension::D2Array)
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 7,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
@@ -383,6 +392,23 @@ impl SceneRenderer {
             samples,
         );
 
+        let tree_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32];
+        let tree = pipe(
+            "trees",
+            "vs_tree",
+            "fs_tree",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<crate::gpu::trees::Tree>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &tree_attrs,
+            })],
+            T::TriangleList,
+            true,
+            C::Less,
+            None,
+            samples,
+        );
+
         // Depth for the depth of field: a non-multisampled pass so thin
         // geometry keeps its own depth instead of an MSAA-averaged one.
         let depth_code = pipe(
@@ -469,7 +495,7 @@ impl SceneRenderer {
             globals_bind,
             materials,
             materials_loaded: false,
-            aerial_pending: [None, None],
+            aerial_pending: Default::default(),
             aerial_done: false,
             shadows,
             sky,
@@ -480,6 +506,10 @@ impl SceneRenderer {
             opaque,
             smoke,
             glow,
+            tree,
+            forest: None,
+            tree_buf: Dyn::new(device, "trees"),
+            tree_count: 0,
             depth_code,
             post,
             post_prep,
@@ -503,10 +533,10 @@ impl SceneRenderer {
         }
     }
 
-    /// Hand over aerial photograph `layer` (0 near, 1 far) as `side`-square
+    /// Hand over aerial photograph `layer` (0 near, 1 far, 2 close) as `side`-square
     /// RGBA; it is uploaded with the next simulator frame.
     pub fn set_aerial_photo(&mut self, layer: usize, side: u32, rgba: Vec<u8>) {
-        if layer < 2 {
+        if layer < materials::AERIAL_LAYERS {
             self.aerial_pending[layer] = Some((side, rgba));
             self.aerial_done = false;
         }
@@ -595,13 +625,18 @@ impl SceneRenderer {
             self.materials_loaded = true;
             #[cfg(not(target_arch = "wasm32"))]
             if self.aerial_pending.iter().all(Option::is_none) {
-                self.aerial_pending = materials::aerial_from_disk().map_or([None, None], |p| p.map(Some));
+                self.aerial_pending = materials::aerial_from_disk().map_or(Default::default(), |p| p.map(Some));
             }
         }
         let mut photos = false;
         if self.materials_loaded && !self.aerial_done && self.aerial_pending.iter().all(Option::is_some) {
-            let [a, b] = std::mem::take(&mut self.aerial_pending);
-            if let Some(view) = materials::aerial_texture(device, queue, [a.unwrap(), b.unwrap()]) {
+            let photos_in = std::mem::take(&mut self.aerial_pending).map(Option::unwrap);
+            // forest bitmaps: the close photograph first, then the near one
+            self.forest = Some(crate::gpu::trees::Forest::new(&[
+                (&photos_in[2].1, photos_in[2].0 as usize, 2560.0),
+                (&photos_in[0].1, photos_in[0].0 as usize, 8000.0),
+            ]));
+            if let Some(view) = materials::aerial_texture(device, queue, photos_in) {
                 self.materials.aerial = view;
                 photos = true;
             }
@@ -700,6 +735,16 @@ impl SceneRenderer {
         self.dynamic.write(device, queue, bytemuck::cast_slice(&dynv));
         self.smoke_buf.write(device, queue, bytemuck::cast_slice(&scene.smoke));
         self.glow_buf.write(device, queue, bytemuck::cast_slice(&scene.glow));
+        let trees = match &mut self.forest {
+            Some(f) if scene.trees && scene.simulator => {
+                if f.update(scene.eye, 12) {
+                    self.tree_buf.write(device, queue, bytemuck::cast_slice(&f.trees));
+                    self.tree_count = f.trees.len() as u32;
+                }
+                self.tree_count
+            }
+            _ => 0,
+        };
 
         if post.shadows {
             let mut draws = vec![(&self.dynamic.buf, air_at..grid_at)];
@@ -784,6 +829,11 @@ impl SceneRenderer {
             }
             if grid_at > air_at {
                 pass.draw(air_at..grid_at, 0..1);
+            }
+            if trees > 0 {
+                pass.set_pipeline(&self.tree);
+                pass.set_vertex_buffer(0, self.tree_buf.buf.slice(..));
+                pass.draw(0..6, 0..trees);
             }
             if !scene.smoke.is_empty() {
                 pass.set_pipeline(&self.smoke);
