@@ -33,6 +33,8 @@ if ! command -v wasm-bindgen >/dev/null 2>&1; then
   WB=$dir/wasm-bindgen
 fi
 rm -rf web/pkg
+# The terrain photographs are served beside the wasm, not embedded in it.
+rm -rf web/terrain && mkdir -p web/terrain && cp assets/terrain/*.jpg web/terrain/
 "$WB" --target web --no-typescript --out-dir web/pkg \
   target/wasm32-unknown-unknown/release/flyby2.wasm
 

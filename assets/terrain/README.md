@@ -15,3 +15,8 @@ easting 518876.66 m, northing 4825717.14 m (43.5842° N, 110.7662° W), on the
 valley floor south-west of Jackson Hole Airport.  The simulator's origin is
 that point: world +x is east, +z is north, and the valley floor there
 (1937 m) is height 0.  Rows run north to south.
+
+The elevation grid is compiled in (`src/sim/terrain.rs`: the flight model and
+collisions need it from the first frame).  The photographs are loaded at run
+time: `scripts/build-web.sh` copies them to `web/terrain/` for the page to
+fetch, and the native build reads them from this folder.

@@ -101,7 +101,10 @@ and is kept outside the ported code:
   and the same GPU material, lighting and lens settings. They share
   dynamic sun and moon lighting, aerial haze, cloud shadows, procedural asphalt,
   and the aerial photographs of the real terrain (with mown grass blended in
-  around the airfield). The GPU rounds short
+  around the airfield). The photographs are separate files, not embedded:
+  the web page fetches them after start-up and the native build reads them
+  from `assets/terrain/`; until then, or without them, each layer is its
+  photograph's mean colour. The GPU rounds short
   smooth edges on aircraft within 150 m. Tone mapping adds sky reflections
   and treats saturated blue panels as glazing. Live simulator views use
   less lens blur than photo mode.

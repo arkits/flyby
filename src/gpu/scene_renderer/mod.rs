@@ -63,6 +63,11 @@ pub struct SceneRenderer {
     globals_bind: wgpu::BindGroup,
     materials: materials::Materials,
     materials_loaded: bool,
+    /// Aerial photographs handed over by the host (RGBA, side), uploaded
+    /// once both have arrived and the simulator's materials are loaded.
+    aerial_pending: [Option<(u32, Vec<u8>)>; 2],
+    /// The photographs are uploaded, or there are none to wait for.
+    aerial_done: bool,
     shadows: Shadows,
     sky: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
@@ -436,6 +441,8 @@ impl SceneRenderer {
             globals_bind,
             materials,
             materials_loaded: false,
+            aerial_pending: [None, None],
+            aerial_done: false,
             shadows,
             sky,
             ground,
@@ -463,6 +470,15 @@ impl SceneRenderer {
             smoke_buf: Dyn::new(device, "smoke"),
             srgb,
             prev_camera: None,
+        }
+    }
+
+    /// Hand over aerial photograph `layer` (0 near, 1 far) as `side`-square
+    /// RGBA; it is uploaded with the next simulator frame.
+    pub fn set_aerial_photo(&mut self, layer: usize, side: u32, rgba: Vec<u8>) {
+        if layer < 2 {
+            self.aerial_pending[layer] = Some((side, rgba));
+            self.aerial_done = false;
         }
     }
 
@@ -547,12 +563,25 @@ impl SceneRenderer {
         if load {
             self.materials = materials::Materials::new(device, Some(queue));
             self.materials_loaded = true;
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.aerial_pending.iter().all(Option::is_none) {
+                self.aerial_pending = materials::aerial_from_disk().map_or([None, None], |p| p.map(Some));
+            }
+        }
+        let mut photos = false;
+        if self.materials_loaded && !self.aerial_done && self.aerial_pending.iter().all(Option::is_some) {
+            let [a, b] = std::mem::take(&mut self.aerial_pending);
+            if let Some(view) = materials::aerial_texture(device, queue, [a.unwrap(), b.unwrap()]) {
+                self.materials.aerial = view;
+                photos = true;
+            }
+            self.aerial_done = true;
         }
         let resize = self.shadows.size != want;
         if resize {
             self.shadows = Shadows::new(device, want, std::mem::size_of::<Vertex>() as u64);
         }
-        if resize || load {
+        if resize || load || photos {
             self.globals_bind = globals_bind_group(
                 device,
                 &self.globals_layout,

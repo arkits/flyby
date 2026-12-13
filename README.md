@@ -213,8 +213,14 @@ on the main thread, which is also the fallback.  On a cross-origin-isolated
 page (COOP/COEP headers, as `scripts/serve-web.py` sends) the worker loads the
 threaded build, which spreads the CPU image stages (supersample downsampling,
 scaling, post-processing) over Web Workers with rayon; `?threads=0` opts out.
-Any static server works without those headers, single-threaded.  `web/` is a static site; the only build step is
-`wasm-bindgen`.
+Any static server works without those headers, single-threaded.  `web/` is a static site; the only build steps are
+`wasm-bindgen` and copying the terrain photographs (`assets/terrain/*.jpg`)
+to `web/terrain/`.  They are not in the wasm: the page fetches them once the
+engine is running (about 9 MB, decoded by the browser), and the ground is
+flat colour until they arrive.  The native build reads them from
+`assets/terrain/` (beside the executable, two levels up from it, the working
+directory, `$FLYBY_ASSETS`, or the source tree) and falls back to the same
+flat colour without them.
 
 ### Native (macOS / Linux / Windows)
 

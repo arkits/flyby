@@ -37,6 +37,37 @@ async function loadPackage(params, offscreen) {
   return { pkg, wasm: await pkg.default(), shared: false, note };
 }
 
+// The terrain's aerial photographs (web/terrain/, copied from assets/terrain
+// by the build) are not in the wasm: they are fetched once the engine runs,
+// decoded by the browser and handed over as RGBA.  Until they arrive the
+// ground is flat colour.
+async function loadAerialPhotos(app) {
+  try {
+    const files = ["jackson_near.jpg", "jackson_far.jpg"].map((f) =>
+      fetch(new URL("terrain/" + f, import.meta.url)).then((r) => {
+        if (!r.ok) throw new Error(f + ": HTTP " + r.status);
+        return r.blob();
+      }),
+    );
+    for (let layer = 0; layer < files.length; layer++) {
+      const bmp = await createImageBitmap(await files[layer], {
+        colorSpaceConversion: "none",
+        premultiplyAlpha: "none",
+      });
+      const side = bmp.width;
+      const rows = bmp.height;
+      const c = new OffscreenCanvas(side, rows);
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.drawImage(bmp, 0, 0);
+      bmp.close();
+      const px = g.getImageData(0, 0, side, rows).data;
+      app.set_aerial_photo(layer, side, new Uint8Array(px.buffer, px.byteOffset, px.byteLength));
+    }
+  } catch (e) {
+    console.warn("FLYBY2: no aerial photographs:", e);
+  }
+}
+
 export async function start({ canvas, width, height, ratio, query, savedConfig, offscreen, post, freshCanvas }) {
   const params = new URLSearchParams(query);
   const { pkg, wasm, shared, note } = await loadPackage(params, offscreen);
@@ -157,6 +188,7 @@ export async function start({ canvas, width, height, ratio, query, savedConfig, 
     }
   }
   raf(tick);
+  if (app.backend()) loadAerialPhotos(app);
 
   return {
     canvas,
