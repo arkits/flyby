@@ -475,13 +475,20 @@ mod tests {
             let f = features(&srf).unwrap();
             assert!(f.left_tip.x < 0.0 && f.right_tip.x > 0.0, "{name}");
             assert_eq!(f.nozzles.len(), nozzles, "{name}: {:?}", f.nozzles);
-            // the nozzles are at the back, near the original's
+            // the nozzles are at the back, near the original's (or at the
+            // detailed model's own pipes, a few per cent of its length away:
+            // the Tu-160's nacelles sit further out than the original's)
             let o = features(&model(name)).unwrap();
+            let (z0, z1) = model(name)
+                .v
+                .iter()
+                .fold((f64::MAX, f64::MIN), |b, v| (b.0.min(v.p.z), b.1.max(v.p.z)));
+            let len = z1 - z0;
             for a in &f.nozzles {
                 let near = o
                     .nozzles
                     .iter()
-                    .any(|b| (a.z - b.z).abs() < 2.0 && (a.x - b.x).abs() < 0.6);
+                    .any(|b| (a.z - b.z).abs() < (0.06 * len).max(2.0) && (a.x - b.x).abs() < (0.04 * len).max(0.6));
                 assert!(near, "{name}: {a:?} vs {:?}", o.nozzles);
             }
             eprintln!(

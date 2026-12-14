@@ -663,7 +663,9 @@ if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else ["."]
     out_dir = argv[0]
     prev = argv[1] if len(argv) > 1 and not argv[1].isupper() else None
-    names = [a for a in argv[1:] if a.isupper()] or list(FLEET)
+    # the rest now come from public-domain models (cc0.py); name them to
+    # rebuild this script's versions
+    names = [a for a in argv[1:] if a.isupper()] or ["F1", "T2BLUE", "T4BLUE", "T400"]
     for name in names:
         jet = FLEET[name]()
         jets.build(jet, out_dir)
