@@ -170,6 +170,44 @@ pub struct Controls {
     pub g: Option<f64>,
 }
 
+/// Seconds from pressing the starter to a running engine at idle.
+pub const START_SECONDS: f64 = 12.0;
+
+/// Whether the engine runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum EngineState {
+    #[default]
+    Running,
+    /// Shut down: no thrust, the throttle does nothing.
+    Off,
+    /// Spooling up on the starter, seconds since it was pressed.
+    Starting(f64),
+}
+
+impl EngineState {
+    /// Core speed as a fraction of idle: 0 shut down, 1 running.
+    pub fn core(self) -> f64 {
+        match self {
+            EngineState::Running => 1.0,
+            EngineState::Off => 0.0,
+            EngineState::Starting(t) => {
+                // the starter turns it over, then light-off speeds it up
+                let x = (t / START_SECONDS).clamp(0.0, 1.0);
+                x * x * (3.0 - 2.0 * x)
+            }
+        }
+    }
+
+    /// The starter switch: start a stopped engine, stop a running one (or
+    /// abort a start).
+    pub fn toggled(self) -> EngineState {
+        match self {
+            EngineState::Off => EngineState::Starting(0.0),
+            _ => EngineState::Off,
+        }
+    }
+}
+
 /// The aircraft's state.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Body {
@@ -182,6 +220,7 @@ pub struct Body {
     pub r: f64,
     /// Engine output (follows the throttle with spool-up lag).
     pub spool: f64,
+    pub engine: EngineState,
     pub on_ground: bool,
 }
 
@@ -258,7 +297,18 @@ impl Body {
         let mut path_r = 0.0;
 
         // engine
-        let throttle = c.throttle.clamp(0.0, 1.0);
+        if let EngineState::Starting(t) = self.engine {
+            self.engine = if t + dt >= START_SECONDS {
+                EngineState::Running
+            } else {
+                EngineState::Starting(t + dt)
+            };
+        }
+        let throttle = if self.engine == EngineState::Running {
+            c.throttle.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let spool_rate = if throttle > self.spool { 0.7 } else { 1.2 };
         self.spool += (throttle - self.spool).clamp(-spool_rate * dt, spool_rate * dt);
         let thrust = self.spool * a.thrust * libm::pow(rho / RHO0, 0.7);

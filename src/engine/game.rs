@@ -14,7 +14,9 @@ use crate::sim::world::{Mode as WorldMode, Pilot, World, HANGAR};
 
 pub const SIM_MODES: &[&str] = &["show", "flight"];
 /// `sim_start`: where free flight (and its respawn) puts the player.
-pub const START_POSITIONS: &[&str] = &["air", "runway", "approach", "mountains"];
+/// ("cold": on the runway with the engine shut down; appended, so saved
+/// indices keep their meaning)
+pub const START_POSITIONS: &[&str] = &["air", "runway", "approach", "mountains", "cold"];
 /// `sim_aircraft` choices: "random", then every model but the hangar.
 pub const AIRCRAFT_CHOICES: &[&str] = &[
     "random", "A6", "ANGELS", "AV8B", "EA6B", "F1", "F117A", "F14SPRD", "F14SWBK", "F15", "F16", "F18", "F86BLUE",
@@ -117,6 +119,8 @@ pub struct FlightData {
     pub nose: Frame,
     /// The player crashed: why, the impact speed (m/s) and seconds since.
     pub crash: Option<(crate::sim::world::Cause, f64, f64)>,
+    /// Whether the engine runs, is starting or is shut down.
+    pub engine: crate::sim::fdm::EngineState,
 }
 
 impl FlightData {
@@ -509,7 +513,7 @@ impl Engine {
             return;
         }
         let throttle = match start {
-            "runway" => {
+            "runway" | "cold" => {
                 w.spawn_on_runway();
                 0.0
             }
@@ -532,7 +536,10 @@ impl Engine {
         };
         if let Some(p) = w.planes.first_mut() {
             p.body.spool = throttle;
-            p.prev.spool = throttle;
+            if start == "cold" {
+                p.body.engine = crate::sim::fdm::EngineState::Off;
+            }
+            p.prev = p.body;
         }
         w.input.throttle = throttle;
         self.game.throttle = throttle;
@@ -680,6 +687,7 @@ impl Engine {
                         vel: p.body.vel,
                         fwd: att.f,
                         power: p.body.spool,
+                        core: p.body.engine.core(),
                         inside: view.hide_target && focus == Some(p as *const _),
                     });
                 }
@@ -701,6 +709,7 @@ impl Engine {
                         vel: V3::default(),
                         fwd: att.f,
                         power: 0.8,
+                        core: 1.0,
                         inside: false,
                     });
                 }
@@ -829,6 +838,7 @@ impl Engine {
             vel_dir: plane.body.vel.norm(),
             nose: att,
             crash: plane.wreck.map(|k| (k.cause, k.vel.len(), w.time - k.time)),
+            engine: plane.body.engine,
         };
         if !gpu {
             let eye = view_posatt(&view);

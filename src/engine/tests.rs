@@ -715,10 +715,56 @@ fn briefing_start_buttons_clear_of_the_frame_rate_overlays() {
             step(e, &t, &i);
         }
     };
-    // panel x 390, content 406..750 (4 buttons of 86); below the overlays
-    // (perf panel 50..236, so the panel starts at 250, the buttons at 286)
-    click(&mut e, 535.0, 300.0); // RUNWAY
+    // panel x 390, content 406..750, below the overlays (perf panel
+    // 50..236, so the panel starts at 250): AIRBORNE / APPROACH /
+    // MOUNTAINS at y 286, RUNWAY / ENGINE OFF (172 wide) at 317
+    click(&mut e, 660.0, 331.0); // RUNWAY, ENGINE OFF
+    click(&mut e, 480.0, 331.0); // RUNWAY
+    click(&mut e, 600.0, 300.0); // MOUNTAINS
+    click(&mut e, 480.0, 331.0); // RUNWAY
     step(&mut e, &t, &keys(&[0x0D])); // ENTER: fly
     assert!(e.shell.briefing.is_none());
     assert_eq!(e.get("sim_start"), 1.0, "runway picked");
+}
+
+#[test]
+fn cold_start_on_the_runway() {
+    use crate::sim::fdm::{EngineState, START_SECONDS};
+    let (mut e, t) = engine(320, 240);
+    e.exec("sim_start cold; sim_mode flight; respawn");
+    step(&mut e, &t, &Input::default());
+    let plane = |e: &Engine| e.game.world.as_ref().unwrap().planes[0].body;
+    assert_eq!(plane(&e).engine, EngineState::Off);
+    assert!(plane(&e).on_ground);
+    // the throttle does nothing with the engine off
+    e.exec("+throttleup");
+    for _ in 0..120 {
+        step(&mut e, &t, &Input::default());
+    }
+    e.exec("-throttleup");
+    assert_eq!(plane(&e).spool, 0.0);
+    assert!(plane(&e).vel.len() < 0.5, "still parked");
+
+    e.exec("engine");
+    step(&mut e, &t, &Input::default());
+    assert!(matches!(plane(&e).engine, EngineState::Starting(_)));
+    assert!(matches!(e.game.flight.engine, EngineState::Starting(_)));
+    let frames = (START_SECONDS * 1000.0 / 16.0) as usize + 30;
+    for _ in 0..frames {
+        step(&mut e, &t, &Input::default());
+    }
+    assert_eq!(plane(&e).engine, EngineState::Running);
+    // now it pulls
+    e.exec("+throttleup");
+    for _ in 0..300 {
+        step(&mut e, &t, &Input::default());
+    }
+    assert!(plane(&e).spool > 0.5 && plane(&e).vel.len() > 5.0, "{:?}", plane(&e));
+    // shut it down again
+    e.exec("engine stop");
+    assert_eq!(plane(&e).engine, EngineState::Off);
+    // fly again starts cold again
+    e.exec("-throttleup; nextshow");
+    step(&mut e, &t, &Input::default());
+    assert_eq!(plane(&e).engine, EngineState::Off);
 }

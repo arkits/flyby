@@ -147,6 +147,74 @@ pub(super) fn draw_crash(ui: &mut Ui, e: &Engine, now: f64) {
     }
 }
 
+/// The engine is shut down or starting: what to press, and the start's
+/// progress.
+fn draw_engine_panel(ui: &mut Ui, e: &Engine, engine: crate::sim::fdm::EngineState, cx: f32, y: f32, now: f64) {
+    use crate::sim::fdm::{EngineState, START_SECONDS};
+    let r = Rect::new(cx - 150.0, y, 300.0, 74.0);
+    ui.c.fill(r, INK.with_alpha(215));
+    let key = e
+        .binds
+        .keys_for("engine")
+        .first()
+        .map(|k| cvar::key_name(*k))
+        .unwrap_or_else(|| "I".into());
+    match engine {
+        EngineState::Off => {
+            let blink = (now / 450.0) as i64 % 2 == 0;
+            ui.c.outline(r, if blink { HUD_RED } else { ORANGE });
+            ui.c.text(r.x + 14.0, r.y + 8.0, "停止", Face::Mincho, 14.0, ORANGE);
+            ui.text_centered(
+                Rect::new(r.x, r.y + 4.0, r.w, 34.0),
+                "ENGINE OFF",
+                Face::Bold,
+                28.0,
+                WHITE,
+            );
+            let label = "START ENGINE";
+            let kw = ui.c.measure(&key, Face::Bold, 10.5).max(10.0) + 12.0;
+            let lw = ui.c.measure(label, Face::Bold, 14.0);
+            let x = cx - (kw + 8.0 + lw) / 2.0;
+            let pulse = 0.6 + 0.4 * libm::sin(now / 300.0) as f32;
+            keycap(ui, x, r.y + 44.0, &key);
+            ui.c.text(
+                x + kw + 8.0,
+                r.y + 46.0,
+                label,
+                Face::Bold,
+                14.0,
+                OFF_WHITE.with_alpha((255.0 * pulse) as u8),
+            );
+        }
+        EngineState::Starting(t) => {
+            let core = engine.core();
+            ui.c.outline(r, ORANGE);
+            ui.c.text(r.x + 14.0, r.y + 8.0, "推力", Face::Mincho, 14.0, ORANGE);
+            ui.text_centered(
+                Rect::new(r.x, r.y + 4.0, r.w, 34.0),
+                "ENGINE START",
+                Face::Bold,
+                28.0,
+                ORANGE,
+            );
+            let bar = Rect::new(r.x + 16.0, r.y + 46.0, r.w - 96.0, 14.0);
+            ui.c.fill(bar, BEVEL_DARK);
+            ui.c.fill(Rect::new(bar.x, bar.y, bar.w * core as f32, bar.h), ORANGE);
+            // light-off at about a third of the way
+            let lit = START_SECONDS * 0.35;
+            ui.c.vline(
+                bar.x + bar.w * EngineState::Starting(lit).core() as f32,
+                bar.y - 3.0,
+                bar.h + 6.0,
+                OFF_WHITE,
+            );
+            let status = if t < lit { "CRANK" } else { "LIGHT" };
+            ui.c.text(bar.right() + 10.0, bar.y - 2.0, status, Face::Mono, 14.0, MINT);
+        }
+        EngineState::Running => {}
+    }
+}
+
 /// The flight HUD: pitch ladder and flight-path marker (cockpit and chase
 /// views), airspeed, altitude, heading, throttle, g and warnings.
 pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
@@ -322,18 +390,22 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
     ui.c.outline(strip, ORANGE);
     ui.c.text(26.0, by + 3.0, "推力", Face::Mincho, 14.0, ORANGE);
     ui.c.text(61.0, by + 4.0, "THR", Face::Bold, 14.0, ORANGE);
-    ui.c.text(
-        110.0,
-        by + 4.0,
-        &format!("{:3.0}%", 100.0 * f.throttle),
-        Face::Mono,
-        16.0,
-        MINT,
-    );
+    use crate::sim::fdm::EngineState;
+    let (readout, rcol) = match f.engine {
+        EngineState::Running => (format!("{:3.0}%", 100.0 * f.throttle), MINT),
+        EngineState::Off => (" OFF".to_string(), HUD_RED),
+        EngineState::Starting(_) => ("STRT".to_string(), ORANGE),
+    };
+    ui.c.text(110.0, by + 4.0, &readout, Face::Mono, 16.0, rcol);
+    // while starting the bars show the core winding up (orange)
+    let (level, starting) = match f.engine {
+        EngineState::Starting(_) => (f.engine.core(), true),
+        _ => (f.throttle, false),
+    };
     for k in 0..22 {
-        let col = if k as f64 + 0.5 > f.throttle * 22.0 {
+        let col = if k as f64 + 0.5 > level * 22.0 {
             BEVEL_DARK
-        } else if k >= 19 {
+        } else if starting || k >= 19 {
             ORANGE
         } else {
             MINT
@@ -401,6 +473,9 @@ pub(super) fn draw_flight_hud(ui: &mut Ui, e: &Engine, now: f64) {
             ui.stripes(Rect::new(x, alert.y + 4.0, 40.0, 28.0), color);
         }
         ui.text_centered(alert, t, Face::Bold, 26.0, WHITE);
+    }
+    if f.engine != EngineState::Running && f.crash.is_none() && warn.is_empty() {
+        draw_engine_panel(ui, e, f.engine, cx, h * 0.7, now);
     }
     let mut tags = Vec::new();
     if f.smoke {
@@ -569,6 +644,7 @@ pub(super) fn draw_hints(ui: &mut Ui, e: &Engine) {
             ("+pitchdown", "Fly"),
             ("+throttleup", "Throttle"),
             ("smoke", "Smoke"),
+            ("engine", "Engine"),
             ("incrementvar cam_mode 0 5 1", "Camera"),
             ("photomode", "Photo"),
             ("nextshow", "Respawn"),
@@ -897,6 +973,7 @@ pub(super) fn draw_shortcuts(ui: &mut Ui, e: &Engine, off: &mut [(f32, f32); 4])
             (pair("+rollleft", "+rollright"), "ROLL"),
             (pair("+yawleft", "+yawright"), "RUDDER"),
             (pair("+throttleup", "+throttledown"), "THROTTLE"),
+            (key("engine"), "ENGINE"),
             (key("nextshow"), "RESPAWN"),
         ]
     };

@@ -6,6 +6,14 @@
 //! grid (finer near the camera) and keeps those that land on forest.  The
 //! GPU draws each as a camera-facing card shaped and lit in `fs_tree`,
 //! coloured from the photograph under it.
+//!
+//! No pop-in: every tree has a fixed random `rank`, and the distant (coarse)
+//! chunks hold exactly the near chunks' trees of rank below `COARSE`, so a
+//! chunk changing its level of detail changes nothing on screen.  The
+//! shader thins the forest by distance from the eye (`tree_density` in
+//! `scene.wgsl`, which must stay at or below `COARSE` wherever a coarse
+//! chunk can be, and reach 0 inside `RADIUS`), fading each tree in or out
+//! as the density passes its rank.
 
 use std::collections::HashMap;
 
@@ -15,6 +23,8 @@ use std::collections::HashMap;
 pub struct Tree {
     pub pos: [f32; 3],
     pub height: f32,
+    /// 0..1: the tree is drawn where the forest's density exceeds this.
+    pub rank: f32,
 }
 
 /// Forest bitmap of one photograph (north-up square, `half` metres either
@@ -53,8 +63,17 @@ impl Map {
 const CHUNK: f64 = 250.0;
 /// Chunks within this of the camera have trees (metres).
 const RADIUS: f64 = 2600.0;
-/// Within this the grid is fine.
-const NEAR: f64 = 900.0;
+/// Chunks whose centre is within this hold every tree; farther ones only
+/// those ranked below `COARSE` (so a coarse tree is at least
+/// NEAR - CHUNK/sqrt 2 = 923 m away, where the shader's density is
+/// already down to `COARSE`).
+const NEAR: f64 = 1100.0;
+/// The share of the trees kept far away.
+const COARSE: f64 = 0.25;
+/// Spacing of the tree grid (metres).
+const STEP: f64 = 7.0;
+// a coarse tree is never nearer than the shader's thinning to COARSE
+const _: () = assert!(NEAR - CHUNK * std::f64::consts::FRAC_1_SQRT_2 >= 900.0);
 
 fn hash(x: i64, z: i64, salt: u32) -> f64 {
     let mut h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (z as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
@@ -101,7 +120,7 @@ impl Forest {
     }
 
     fn plant(&self, cx: i64, cz: i64, fine: bool) -> Vec<Tree> {
-        let step = if fine { 7.0 } else { 14.0 };
+        let step = STEP;
         let n = (CHUNK / step) as i64;
         let mut out = Vec::new();
         for j in 0..n {
@@ -110,6 +129,10 @@ impl Forest {
                 let gz = cz * n + j;
                 let x = (gx as f64 + hash(gx, gz, 1)) * step;
                 let z = (gz as f64 + hash(gx, gz, 2)) * step;
+                let rank = hash(gx, gz, 5);
+                if !fine && rank >= COARSE {
+                    continue;
+                }
                 // the airfield is kept clear
                 if (x + 60.0).abs() < 560.0 && z.abs() < 1850.0 {
                     continue;
@@ -122,6 +145,7 @@ impl Forest {
                     // (the height is the drawn mesh's, set per view)
                     pos: [x as f32, 0.0, z as f32],
                     height: h as f32,
+                    rank: rank as f32,
                 });
             }
         }
@@ -218,5 +242,18 @@ mod tests {
         // far above, none
         f.update([0.0, 9000.0, -2400.0], 10_000);
         assert!(f.trees.is_empty());
+    }
+
+    #[test]
+    fn coarse_chunks_are_the_fine_ones_thinned() {
+        let side = 64;
+        let px = [50u8, 70, 55, 255].repeat(side * side); // all forest
+        let f = Forest::new(&[(&px, side, 6400.0)]);
+        let fine = f.plant(9, -12, true);
+        let coarse = f.plant(9, -12, false);
+        assert!(!coarse.is_empty() && coarse.len() < fine.len() / 3);
+        let kept: Vec<&Tree> = fine.iter().filter(|t| (t.rank as f64) < COARSE).collect();
+        assert_eq!(coarse.len(), kept.len());
+        assert!(coarse.iter().zip(kept).all(|(a, b)| a == b));
     }
 }

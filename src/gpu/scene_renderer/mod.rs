@@ -392,7 +392,7 @@ impl SceneRenderer {
             samples,
         );
 
-        let tree_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32];
+        let tree_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32];
         let tree = pipe(
             "trees",
             "vs_tree",

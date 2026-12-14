@@ -206,6 +206,34 @@ impl Engine {
                     }
                 }
             }
+            "engine" => {
+                // the starter switch: start a shut-down engine, stop a
+                // running one (`engine start` / `engine stop` to be sure)
+                use crate::sim::fdm::EngineState;
+                if let Some(p) = self.game.world.as_mut().and_then(|w| {
+                    w.planes
+                        .iter_mut()
+                        .find(|p| matches!(p.pilot, crate::sim::world::Pilot::Player))
+                }) {
+                    let e = &mut p.body.engine;
+                    let next = match a.get(1).map(String::as_str) {
+                        Some("start") if *e == EngineState::Off => EngineState::Starting(0.0),
+                        Some("start") => *e,
+                        Some("stop") => EngineState::Off,
+                        _ => e.toggled(),
+                    };
+                    let msg = match (*e, next) {
+                        (EngineState::Off, EngineState::Starting(_)) => Some("Engine start"),
+                        (EngineState::Running, EngineState::Off) => Some("Engine shut down"),
+                        (EngineState::Starting(_), EngineState::Off) => Some("Engine start aborted"),
+                        _ => None,
+                    };
+                    *e = next;
+                    if let (Some(m), true) = (msg, self.in_bind) {
+                        self.toast = Some((m.to_string(), (self.now)()));
+                    }
+                }
+            }
             "respawn" => {
                 self.sync_world();
                 self.place_player();

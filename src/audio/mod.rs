@@ -148,6 +148,9 @@ pub struct Emitter {
     pub fwd: V3,
     /// Engine output 0..1.
     pub power: f64,
+    /// Core speed as a fraction of idle: 0 shut down (silent), rising
+    /// through an engine start, 1 running (`fdm::EngineState::core`).
+    pub core: f64,
     /// The listener sits in this aircraft's cockpit.
     pub inside: bool,
 }
@@ -187,15 +190,24 @@ pub fn mix(ear: &Listener, emitters: &[Emitter], master: f32, simulator: bool) -
 }
 
 fn voice(ear: &Listener, e: &Emitter, simulator: bool) -> Voice {
-    let rpm = e.power.clamp(0.0, 1.0);
-    let loud = 0.35 + 0.65 * rpm;
+    // below idle (an engine start) the tones sit lower than idle's and
+    // the roar fades out with the core
+    let core = e.core.clamp(0.0, 1.0);
+    let rpm = if core < 1.0 {
+        -0.22 * (1.0 - core)
+    } else {
+        e.power.clamp(0.0, 1.0)
+    };
+    let loud = (0.35 + 0.65 * rpm.max(0.0)) * core * libm::sqrt(core);
+    // the starter's whine carries over the quiet roar
+    let spin = 1.0 + 1.8 * (1.0 - core);
     if e.inside {
         return Voice {
             gain: (0.22 * loud) as f32,
             pitch: 1.0,
             pan: 0.0,
             cutoff: (350.0 + 540.0 * rpm) as f32,
-            whine: 0.5,
+            whine: (0.5 * spin) as f32,
             rpm: rpm as f32,
         };
     }
@@ -220,7 +232,7 @@ fn voice(ear: &Listener, e: &Emitter, simulator: bool) -> Voice {
         pitch: pitch as f32,
         pan: pan.clamp(-1.0, 1.0) as f32,
         cutoff: cutoff as f32,
-        whine: whine as f32,
+        whine: (whine * spin) as f32,
         rpm: rpm as f32,
     }
 }
@@ -620,8 +632,26 @@ mod tests {
             vel,
             fwd: vel.norm(),
             power: 1.0,
+            core: 1.0,
             inside: false,
         }
+    }
+
+    #[test]
+    fn a_shut_down_engine_is_silent_and_a_start_whines_up() {
+        let at = |core: f64| {
+            let e = Emitter {
+                core,
+                power: 0.0,
+                ..jet(v3(0.0, 0.0, 30.0), v3(0.0, 0.0, 1.0))
+            };
+            mix(&ear(), &[e], 1.0, true).voices[0]
+        };
+        assert_eq!(at(0.0).gain, 0.0);
+        let (half, idle) = (at(0.5), at(1.0));
+        assert!(half.gain > 0.0 && half.gain < idle.gain);
+        assert!(half.rpm < idle.rpm, "below idle on the way up");
+        assert!(half.whine > idle.whine, "the starter whine carries");
     }
 
     #[test]

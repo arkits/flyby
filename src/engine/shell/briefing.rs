@@ -39,13 +39,17 @@ fn aircraft_label(name: &str) -> (&'static str, &'static str) {
     }
 }
 
-const START_NAMES: &[&str] = &["Airborne", "Runway", "Approach", "Mountains"];
+/// Labels and hints by `sim_start` index.
+const START_NAMES: &[&str] = &["Airborne", "Runway", "Approach", "Mountains", "Runway · engine off"];
 const START_HINTS: &[&str] = &[
     "350 m over the airfield at display speed.",
     "Lined up on the runway, engines idle: full throttle, rotate at 80 m/s.",
     "4 km out on final, on the glide path: land on the main runway.",
     "Low up the valley, heading for the Grand Teton.",
+    "Lined up on the runway, engine shut down: press I to start it (about 12 s), then full throttle.",
 ];
+/// How the start buttons are laid out: rows of `sim_start` indices.
+const START_ROWS: &[&[usize]] = &[&[0, 2, 3], &[1, 4]];
 /// A few lines about each aircraft, for the showroom.
 fn aircraft_blurb(name: &str) -> &'static str {
     match name {
@@ -253,7 +257,7 @@ impl Shell {
             );
         } else {
             let st = (top + 24.0).max(ptop);
-            draw_setup(ui, &mut o, Rect::new(px - 40.0, st, pw + 40.0, 360.0));
+            draw_setup(ui, &mut o, Rect::new(px - 40.0, st, pw + 40.0, 392.0));
         }
 
         // the description, bottom left
@@ -424,16 +428,20 @@ fn draw_setup(ui: &mut Ui, o: &mut OptionsDialog, r: Rect) {
     ui.c.text(x, y, "[ START POSITION ]", Face::Mono, 13.0, DULL_WHITE);
     y += 22.0;
     let start = (o.get("sim_start") as usize).min(START_POSITIONS.len() - 1);
-    if let Some(i) = ui.segmented(
-        id("brief-start"),
-        Rect::new(x, y, cw, 28.0),
-        START_NAMES,
-        Some(start),
-        true,
-    ) {
-        o.set("sim_start", i as f64);
+    for (row, ids) in START_ROWS.iter().enumerate() {
+        let names: Vec<&str> = ids.iter().map(|&i| START_NAMES[i]).collect();
+        if let Some(k) = ui.segmented(
+            id("brief-start").wrapping_add(row as u64 * 16),
+            Rect::new(x, y, cw, 28.0),
+            &names,
+            ids.iter().position(|&i| i == start),
+            true,
+        ) {
+            o.set("sim_start", ids[k] as f64);
+        }
+        y += 31.0;
     }
-    y += 34.0;
+    y += 3.0;
     for line in wrap(ui, START_HINTS[start], Face::Regular, FONT_SMALL, cw) {
         ui.text(x, y, &line, FONT_SMALL, DULL_WHITE);
         y += 15.0;

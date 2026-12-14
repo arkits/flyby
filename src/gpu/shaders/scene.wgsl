@@ -688,17 +688,28 @@ fn fs_glow(i: SOut) -> @location(0) vec4<f32> {
 struct TIn {
     @location(0) pos: vec3<f32>,
     @location(1) height: f32,
+    @location(2) rank: f32,
 };
 struct TOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec3<f32>,
-    // x: broadleaf (0/1), y: seen from above (0..1), z: seed
-    @location(3) info: vec3<f32>,
+    // x: broadleaf (0/1), y: seen from above (0..1), z: seed, w: how far
+    // faded in (0..1)
+    @location(3) info: vec4<f32>,
     @location(4) right: vec3<f32>,
     @location(5) up: vec3<f32>,
 };
+
+// The share of the trees drawn at `d` metres from the eye: all of them
+// near, a quarter (`trees.rs` COARSE, all the distant chunks hold) from
+// 900 m, none by 2400 m (inside the chunks' reach, and above the forest
+// from high up).  Each tree shows where this exceeds its rank.
+fn tree_density(d: f32) -> f32 {
+    let near = mix(1.0, 0.25, smoothstep(560.0, 900.0, d));
+    return near * (1.0 - smoothstep(1500.0, 2400.0, d));
+}
 
 fn hash2(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
@@ -722,6 +733,8 @@ fn vs_tree(t: TIn, @builtin(vertex_index) vi: u32) -> TOut {
         vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
     let c = corners[vi];
     let seed = hash2(t.pos.xz);
+    // fade in / out as the density passes the tree's rank
+    let fade = clamp((tree_density(distance(t.pos, g.eye.xyz)) - t.rank) / 0.1, 0.0, 1.0);
     // conifers on the slopes, mostly broadleaf (cottonwood, aspen) below
     let broad = select(0.0, 1.0, seed < select(0.12, 0.65, t.pos.y < 60.0));
     let h = t.height * select(1.0, 0.75, broad > 0.5);
@@ -743,7 +756,11 @@ fn vs_tree(t: TIn, @builtin(vertex_index) vi: u32) -> TOut {
     // and their shadows, so it is darker than a crown)
     let leaf = select(vec3(0.19, 0.27, 0.16), vec3(0.31, 0.39, 0.19), broad > 0.5);
     o.color = mix(leaf, p * 1.5, 0.35) * (0.82 + 0.36 * fract(seed * 7.13));
-    o.info = vec3(broad, top, seed);
+    o.info = vec4(broad, top, seed, fade);
+    if (fade <= 0.0) {
+        // not drawn: a degenerate card
+        o.clip = vec4(0.0, 0.0, 2.0, 1.0);
+    }
     o.right = right;
     o.up = up;
     return o;
@@ -772,6 +789,8 @@ fn fs_tree(i: TOut) -> @location(0) vec4<f32> {
     let disc = r - 0.92 + rag * 0.8;
     let d = mix(side, disc, i.info.y);
     if (d > 0.0) { discard; }
+    // fading: a dither (stable on screen, different per tree)
+    if (i.info.w < 1.0 && hash2(floor(i.clip.xy) + vec2(seed * 97.0, seed * 61.0)) >= i.info.w) { discard; }
     // a rounded crown: the normal leans out from the card's centre
     let view = normalize(i.world - g.eye.xyz);
     let bulge = sqrt(max(1.0 - x * x, 0.0));

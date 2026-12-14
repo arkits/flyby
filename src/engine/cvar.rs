@@ -251,7 +251,7 @@ pub fn registry() -> Vec<Cvar> {
             "sim_start",
             Kind::Enum(crate::engine::game::START_POSITIONS),
             0.0,
-            "Where free flight starts: air (over the field), runway, approach (final, lined up) or mountains (towards the Tetons)",
+            "Where free flight starts: air (over the field), runway, approach (final, lined up), mountains (towards the Tetons) or cold (on the runway, engine off: I starts it)",
         ),
         c(
             "sim_assist",
@@ -521,6 +521,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("Throttle down", "+throttledown", "Z"),
     ("Brakes / airbrake", "+brake", "B"),
     ("Smoke on / off", "smoke", "SPACE"),
+    ("Engine start / shut down", "engine", "I"),
 ];
 
 /// Second keys for some actions (W/S/A/D fly like the arrow keys).
@@ -536,7 +537,7 @@ pub const EXTRA_BINDS: &[(&str, &str)] = &[
 /// Version of the default bindings, saved in the config as `bindversion`.
 /// Bump it when `ACTIONS` / `EXTRA_BINDS` gain an entry, so older configs
 /// pick up the new keys (`Binds::upgrade`).
-pub const BINDS_VERSION: u32 = 2;
+pub const BINDS_VERSION: u32 = 3;
 
 /// Commands that older configs may bind but that no longer do anything;
 /// `Binds::upgrade` frees their keys.

@@ -31,6 +31,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("cam_mode <camera>", "tower, chase, cockpit, orbit, free, director"),
     ("photomode", "Pause and frame a shot (orbit camera, lens settings)"),
     ("smoke", "Smoke on / off (free flight)"),
+    ("engine [start|stop]", "Engine starter: start / shut down (free flight)"),
     (
         "runway / respawn",
         "Start on the runway / back in the air (free flight)",
@@ -104,6 +105,7 @@ const COMMAND_NAMES: &[&str] = &[
     "quit",
     "photomode",
     "smoke",
+    "engine",
     "respawn",
     "runway",
     "sim_goto",
